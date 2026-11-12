@@ -359,10 +359,13 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         translated yet, or outside a trial / limited account): shown as one "还有 N 期" card, so every
         magazine is listed without a wall of locked covers. `more` is {series: {"closed": n, "todo": n}}:
         translated but not for this account / not translated yet (hidden by [reader] show_incomplete=false).
-        A series with nothing to open gets one placeholder card: its newest finished issue (`locked`), or
-        when nothing of it is translated, its newest issue ("即将上线")."""
+        A series with nothing to open (nothing of it translated yet) gets one placeholder card: its newest
+        issue, "即将上线". (Trial accounts always get one issue of every translated magazine, friends get all.)"""
         mags = store.magazines()
         cards = visible_mags(request, mags)
+        user = request.state.user or {}
+        if not is_admin(request) and user.get("mags") is not None:
+            return cards, {}, {}  # an account limited to named issues sees just those, as before
         # finished issues per series, for every account: the shelf leads with the magazines we read most
         ready: dict[str, int] = {}
         for m in mags:
@@ -380,11 +383,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         have, more = {m["series"] for m in cards}, {}
         for series, items in by_series.items():
             if series not in have:
-                pick = next((m for m in items if m["id"] in finished), items[0])
-                items = [m for m in items if m is not pick]
+                pick, items = items[0], items[1:]
                 cards.append({"id": pick["id"], "title": pick["title"], "series": series, "pages": pick["pages"],
-                              "done": 0, "available": False, "cover": 0, "placeholder": True,
-                              "locked": pick["id"] in finished})
+                              "done": 0, "available": False, "cover": 0, "placeholder": True})
             for m in items:
                 k = more.setdefault(series, {})
                 key = "closed" if m["id"] in finished else "todo"

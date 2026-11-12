@@ -3,7 +3,8 @@
 Accounts live in <data_dir>/auth.json (never in config.toml, which is checked in):
 
     {"secret": "<random hex>", "users": [{"name": "siri", "hash": "scrypt$...", "role": "admin"},
-                                         {"name": "trial", "hash": "...", "role": "reader", "mags": ["<mag id>"]}]}
+                                         {"name": "amy", "hash": "...", "role": "reader", "mags": ["<mag id>"]},
+                                         {"name": "trial", "hash": "...", "role": "reader", "trial": true}]}
 
 `mags` (optional) limits a reader to those issues; missing means every issue. `"trial": true` instead
 limits a reader to the newest translated issue of each magazine, following new issues by itself (the

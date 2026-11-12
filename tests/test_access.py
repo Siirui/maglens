@@ -235,18 +235,22 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     Auth(tmp_path / "b" / "auth.json").set_mags("t", None, trial=True)
     login(t2, "t")
     assert cards(t2) == {jan: True, mar: False} and t2.get("/api/library").json()["more"] == {"sample": {"todo": 1}}
-    assert [m.get("locked") for m in t2.get("/api/library").json()["magazines"] if m["id"] == mar] == [False]
 
-    # a magazine that is translated but outside a limited account's scope is "locked", not "即将上线"
-    app3, _ = make_app(twolib, tmp_path / "c", users=[("one", "reader")], translate=("1月", "2月", "3月"))
-    Auth(tmp_path / "c" / "auth.json").set_mags("one", [jan])
-    one = TestClient(app3)
-    login(one, "one")
-    lib3 = one.get("/api/library").json()
-    assert {m["id"]: m.get("locked") for m in lib3["magazines"]} == {jan: None, mar: True}
-    assert lib3["more"] == {"sample": {"closed": 1}} and one.get(f"/api/mag/{mar}").status_code == 404
-    app3.state.jobs.cfg.reader_show_incomplete = False               # hides untranslated issues, not locked ones
-    assert one.get("/api/library").json()["more"] == {"sample": {"closed": 1}}
+    # every translated magazine has a trial issue; an account limited to named issues keeps seeing just those
+    app3, _ = make_app(twolib, tmp_path / "c", users=[("t", "reader"), ("one", "reader")], translate=("1月", "2月", "3月"))
+    a3 = Auth(tmp_path / "c" / "auth.json")
+    a3.set_mags("t", None, trial=True), a3.set_mags("one", [jan])
+    t3, one = TestClient(app3), TestClient(app3)
+    login(t3, "t"), login(one, "one")
+    assert {m["id"]: m["available"] for m in t3.get("/api/library").json()["magazines"]} == {feb: True, mar: True}
+    a3.set_mags("t", [feb])
+    lib3 = t3.get("/api/library").json()
+    assert [m["id"] for m in lib3["magazines"]] == [feb] and lib3["more"] == {}   # named issues: just those
+    a3.set_mags("t", None, trial=True)
+    app3.state.jobs.cfg.reader_show_incomplete = False               # hides untranslated issues, not closed ones
+    assert t3.get("/api/library").json()["more"] == {"sample": {"closed": 1}}
+    lib1 = one.get("/api/library").json()                            # an account limited to named issues: as before
+    assert [m["id"] for m in lib1["magazines"]] == [jan] and lib1["more"] == {} and lib1["ready"] == {}
 
     # admin sets it from the web; it survives a password reset, not a switch to admin
     scope = lambda r: {u["name"]: (u.get("mags"), u.get("trial", False)) for u in r.json()["users"]}

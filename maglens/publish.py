@@ -42,6 +42,11 @@ def render_webp(pdf: Path, n: int, w: int, out: Path):
     return True
 
 
+def rendered(d: Path, pages: int) -> bool:
+    """Every page image of an issue is in `d` (a run can be interrupted halfway)."""
+    return all((d / f"{n:04d}_{w}.webp").exists() for n in range(pages) for w in WIDTHS)
+
+
 def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ()):
     """`catalog`: issues not exported (not translated yet). Only their names go in, so the shelf can list them."""
     tmp = dest.with_suffix(".tmp")
@@ -93,13 +98,13 @@ def main(argv=None):
     # the database always holds every exportable issue (and names the rest); --only just limits which
     # issues get their page images rendered now, so syncing one new issue never drops the others
     keep = (lambda m: True) if a.include_unfinished else available
-    exported = [m for m in everything if keep(m)]
-    mags = exported
+    mags = [m for m in everything if keep(m)]
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
-    skipped = [m["title"].strip() for m in everything if not keep(m)]
-    if skipped:
-        print("跳过未完成：" + "、".join(skipped))
+    else:
+        skipped = [m["title"].strip() for m in everything if not keep(m)]
+        if skipped:
+            print("跳过未完成：" + "、".join(skipped))
 
     out = Path(a.out).expanduser()
     (out / "pages").mkdir(parents=True, exist_ok=True)
@@ -112,7 +117,11 @@ def main(argv=None):
             made = sum(pool.map(lambda j: render_webp(pdf, j[0], j[1], d / f"{j[0]:04d}_{j[1]}.webp"), jobs))
         size = sum(f.stat().st_size for f in d.iterdir()) / 1e6
         print(f"{m['title'].strip()}: {m['pages']} 页，新渲染 {made} 张，{size:.0f} MB，{time.time() - t0:.0f}s")
-    build_db(src, exported, out / "maglens.sqlite3", [m for m in everything if not keep(m)])
+    # issues outside --only go in only if their page images are already complete from an earlier run;
+    # a finished but never-rendered issue is just named, so nobody (least of all a trial account, which
+    # always gets the newest issue) is sent to pages that don't exist
+    done = lambda m: m in mags or (keep(m) and rendered(out / "pages" / m["id"], m["pages"]))
+    build_db(src, [m for m in everything if done(m)], out / "maglens.sqlite3", [m for m in everything if not done(m)])
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
     print(f"完成：{len(mags)} 本 → {out}（页面图共 {total:.2f} GB）")
 
