@@ -197,7 +197,7 @@ async function showShelf() {
   // account that reads one issue of each still leads with POPEYE), then the biggest
   const groups = new Map();
   for (const m of lib.magazines) (groups.get(m.series) || groups.set(m.series, []).get(m.series)).push(m);
-  // lib.more: {series: {closed, todo}}, issues translated but not for this account / not translated yet
+  // lib.more: {series: {closed, todo}}, issues translated but not for this account / not online yet
   const more = lib.more || {}, closed = closedWord(lib.user);
   const extra = s => (more[s]?.closed || 0) + (more[s]?.todo || 0);
   const total = mags => mags.length + extra(mags[0].series);  // a group is real cards or one placeholder
@@ -207,7 +207,7 @@ async function showShelf() {
   const moreCard = mags => {
     const s = mags[0].series, n = extra(s), c = more[s]?.closed || 0, t = more[s]?.todo || 0;
     if (!n) return "";
-    const why = [c && (c === n ? closed : `${c} 期${closed}`), t && (t === n ? "还没翻译" : `${t} 期还没翻译`)]
+    const why = [c && (c === n ? closed : `${c} 期${closed}`), t && (t === n ? "即将上线" : `${t} 期即将上线`)]
       .filter(Boolean).join(" · ");
     return `<div class="card more">
       <div class="ph" aria-hidden="true"><span class="n">${n}</span><span>期</span></div>

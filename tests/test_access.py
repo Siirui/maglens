@@ -258,7 +258,7 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     assert trial.post("/api/users/friend/mags", json={"mags": None, "trial": True}).status_code == 403
     assert anon.post("/api/users/friend/mags", json={"mags": None, "trial": True}).status_code == 401
     assert admin.post("/api/users/friend/mags", json={"mags": [jan], "trial": True}).status_code == 400
-    assert scope(admin.post("/api/users/friend/mags", json={"mags": None, "trial": True}))["friend"] == (None, True)
+    assert scope(admin.post("/api/users/friend/mags", json={"trial": True}))["friend"] == (None, True)
     assert cards(friend) == {feb: True, mar: False}                  # applies to the live session
     assert scope(admin.post("/api/users/friend/password", json={"password": "friend-pw-2"}))["friend"] == (None, True)
     assert scope(admin.post("/api/users/friend/mags", json={"mags": [jan]}))["friend"] == ([jan], False)

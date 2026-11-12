@@ -308,7 +308,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return account_list()
 
     @app.post("/api/users/{name}/mags")
-    def users_mags(name: str, request: Request, mags: list[str] | None = Body(...), trial: bool = Body(False)):
+    def users_mags(name: str, request: Request, mags: list[str] | None = Body(None), trial: bool = Body(False)):
         accounts(request)
         u = existing(name)
         if u["role"] == "admin":
@@ -358,7 +358,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         """Cards for the shelf, plus per series how many more issues exist that this account can't open (not
         translated yet, or outside a trial / limited account): shown as one "还有 N 期" card, so every
         magazine is listed without a wall of locked covers. `more` is {series: {"closed": n, "todo": n}}:
-        translated but not for this account / not translated yet (hidden by [reader] show_incomplete=false).
+        translated but not for this account / not online yet: untranslated, or (published deployments) not
+        exported yet (hidden by [reader] show_incomplete=false).
         A series with nothing to open (nothing of it translated yet) gets one placeholder card: its newest
         issue, "即将上线". (Trial accounts always get one issue of every translated magazine, friends get all.)"""
         mags = store.magazines()

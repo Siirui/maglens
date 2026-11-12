@@ -68,7 +68,7 @@ deploy/sync.sh ubuntu@你的服务器IP               # 导出全部已翻完的
 deploy/sync.sh ubuntu@你的服务器IP 2026.12       # 只导出新的一期（已上传的其他期不受影响）
 ```
 - 一本约 177 页，三档清晰度的 WebP 合计约 80–100MB；首次同步全部 12 本约 1GB。
-- 还没翻完的杂志不会被导出页面，只导出名字（精简库的 `catalog` 表），书架上每种杂志的末尾是一张「还有 N 期 · 还没翻译」卡片，一期都没翻完的杂志显示「即将上线」。如果想直接隐藏，把 `config.toml` 里的 `[reader] show_incomplete` 改成 `false`。
+- 还没翻完的杂志不会被导出页面，只导出名字（精简库的 `catalog` 表），书架上每种杂志的末尾是一张「还有 N 期 · 即将上线」卡片，一期都没翻完的杂志显示「即将上线」。如果想直接隐藏，把 `config.toml` 里的 `[reader] show_incomplete` 改成 `false`。
 
 ## 4. 日常
 - 查看日志：`journalctl -u maglens -f`

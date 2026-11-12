@@ -48,7 +48,8 @@ def rendered(d: Path, pages: int) -> bool:
 
 
 def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ()):
-    """`catalog`: issues not exported (not translated yet). Only their names go in, so the shelf can list them."""
+    """`catalog`: issues not exported (not translated, or not rendered yet). Only their names go in, so the
+    shelf can list them as "即将上线"."""
     tmp = dest.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     db = sqlite3.connect(tmp)
@@ -101,10 +102,9 @@ def main(argv=None):
     mags = [m for m in everything if keep(m)]
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
-    else:
-        skipped = [m["title"].strip() for m in everything if not keep(m)]
-        if skipped:
-            print("跳过未完成：" + "、".join(skipped))
+    skipped = [m["title"].strip() for m in everything if not keep(m)]
+    if skipped:
+        print("跳过未完成（只导出名字）：" + "、".join(skipped))
 
     out = Path(a.out).expanduser()
     (out / "pages").mkdir(parents=True, exist_ok=True)
@@ -120,10 +120,14 @@ def main(argv=None):
     # issues outside --only go in only if their page images are already complete from an earlier run;
     # a finished but never-rendered issue is just named, so nobody (least of all a trial account, which
     # always gets the newest issue) is sent to pages that don't exist
-    done = lambda m: m in mags or (keep(m) and rendered(out / "pages" / m["id"], m["pages"]))
-    build_db(src, [m for m in everything if done(m)], out / "maglens.sqlite3", [m for m in everything if not done(m)])
+    now = {m["id"] for m in mags}
+    ship, names = [], []
+    for m in everything:
+        ok = m["id"] in now or (keep(m) and rendered(out / "pages" / m["id"], m["pages"]))
+        (ship if ok else names).append(m)
+    build_db(src, ship, out / "maglens.sqlite3", names)
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
-    print(f"完成：{len(mags)} 本 → {out}（页面图共 {total:.2f} GB）")
+    print(f"完成：可读 {len(ship)} 本（这次渲染 {len(mags)} 本），只有名字 {len(names)} 本 → {out}（页面图共 {total:.2f} GB）")
 
 
 if __name__ == "__main__":
