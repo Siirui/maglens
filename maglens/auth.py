@@ -138,8 +138,10 @@ class Auth:
             raw = json.loads(text)
             secret = bytes.fromhex(raw["secret"])
             guest, epoch = raw.get("guest", False), raw.get("guest_epoch", "")
-            if not isinstance(guest, bool) or not isinstance(epoch, str):
+            if not isinstance(guest, bool):
                 raise ValueError("guest 只能是 true 或 false")
+            if not isinstance(epoch, str):
+                raise ValueError("guest_epoch 应该是一串字符")
             users = {u["name"]: u for u in raw.get("users", [])}
             for u in users.values():
                 mags, trial = u.get("mags"), u.get("trial", False)
@@ -224,6 +226,12 @@ class Auth:
         u = self.users[user["name"]]
         return self._sign({"u": u["name"], "v": self._ver(u)}, days)
 
+    @property
+    def guest_open(self) -> bool:
+        """Guests may come in: accounts exist, guest mode is on, and it was switched on properly (with an
+        epoch; "guest": true typed into auth.json by hand without one stays closed)."""
+        return self.enabled and self.guest and bool(self.guest_epoch)
+
     def set_guest(self, on: bool):
         """Switch guest mode. Each real switch starts a new epoch, so guest cookies from before stay dead
         (switching it by hand in auth.json doesn't: use this, i.e. 账号 or `maglens.users guest`)."""
@@ -255,7 +263,7 @@ class Auth:
             return None
         if "g" in data:  # a guest session: valid while guest mode is on, and since it was last switched on
             gid = data["g"]
-            ok = (self.guest and data.get("e") == self.guest_epoch and isinstance(gid, str) and len(gid) == 12
+            ok = (self.guest_open and data.get("e") == self.guest_epoch and isinstance(gid, str) and len(gid) == 12
                   and data.get("exp", 0) >= time.time())
             return self.guest_user(gid) if ok else None
         u = self.users.get(data.get("u"))

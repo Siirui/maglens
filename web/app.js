@@ -24,7 +24,11 @@ function setUser(user, auth, model = ME.model) {
   $("#user").innerHTML = auth && user
     ? `<span class="uname">${esc(user.guest ? "游客" : user.name)}</span>` + (isAdmin() ? `<button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
       + (user.guest ? `<button id="logout" title="用账号登录">登录</button>` : `<button id="logout" title="退出登录">退出</button>`) : "";
-  if ($("#logout")) $("#logout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login.html"; };
+  // a guest's 「登录」 just opens the login page: the guest session stays until a real login replaces it
+  if ($("#logout")) $("#logout").onclick = async () => {
+    if (!ME.user?.guest) await fetch("/api/logout", { method: "POST" });
+    location.href = "/login.html";
+  };
   if ($("#btn-users")) $("#btn-users").onclick = openUsers;
   if ($("#btn-fb")) $("#btn-fb").onclick = openFeedback;
   setWatermark(auth && user ? `${user.name} · ${location.host}` : "");

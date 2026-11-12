@@ -8,7 +8,7 @@ fetch("/api/guest").then(r => r.json()).then(g => { document.getElementById("gue
 document.getElementById("guest-go").onclick = async e => {
   err.textContent = ""; e.target.disabled = true;
   try {
-    const r = await fetch("/api/guest", { method: "POST" });
+    const r = await fetch("/api/guest", { method: "POST", headers: { "X-MagLens": "guest" } });
     if (r.ok) return location.replace("/");
     const detail = (await r.json().catch(() => ({}))).detail;
     err.textContent = typeof detail === "string" ? detail : "进不去（" + r.status + "）";

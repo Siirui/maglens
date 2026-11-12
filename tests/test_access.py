@@ -273,6 +273,9 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     assert anon.post("/api/users", json={"name": "z", "password": "secret-123", "trial": True}).status_code == 401
 
 
+GH = {"x-maglens": "guest"}  # the login page's guest button sends this; a cross-site form can't
+
+
 def test_guest_mode(twolib, tmp_path, monkeypatch):
     """「先随便看看」: off by default; once the admin turns it on, anyone gets a per-browser trial session."""
     app, store = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader")], translate=("1月", "2月"))
@@ -282,7 +285,7 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     login(admin, "boss"), login(amy, "amy")
 
     assert anon.get("/api/guest").json() == {"enabled": False}       # off unless switched on
-    assert anon.post("/api/guest").status_code == 404
+    assert anon.post("/api/guest", headers=GH).status_code == 404
     assert anon.post("/api/guest/settings", json={"enabled": True}).status_code == 401
     assert amy.post("/api/guest/settings", json={"enabled": True}).status_code == 403
     r = admin.post("/api/guest/settings", json={"enabled": True})
@@ -291,10 +294,10 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
 
     g1, g2 = TestClient(app), TestClient(app)
     assert g1.get("/api/guest").json() == {"enabled": True}
-    for h in ({"origin": "https://evil.example"}, {"sec-fetch-site": "cross-site"}):   # not from our login page
+    for h in ({}, GH | {"origin": "https://evil.example"}, GH | {"sec-fetch-site": "cross-site"}):  # not our login page
         assert g1.post("/api/guest", headers=h).status_code == 403, h
-    u1 = g1.post("/api/guest", headers={"origin": "http://testserver", "sec-fetch-site": "same-origin"}).json()["user"]
-    u2 = g2.post("/api/guest").json()["user"]
+    u1 = g1.post("/api/guest", headers=GH | {"origin": "http://testserver", "sec-fetch-site": "same-origin"}).json()["user"]
+    u2 = g2.post("/api/guest", headers=GH).json()["user"]
     assert u1["name"].startswith("游客·") and u1["name"] != u2["name"]   # one identity per browser
     assert u1 | {"name": ""} == {"name": "", "role": "reader", "trial": True, "guest": True}
     assert g1.get("/api/me").json()["user"] == u1
@@ -313,16 +316,16 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     assert g1.post("/api/login", json={"name": "amy", "password": "pw-amy"}).status_code == 200  # can still log in
     assert g1.get("/api/me").json()["user"]["name"] == "amy"
 
-    assert amy.post("/api/guest").json()["user"]["name"] == "amy"    # a real session is never swapped out
+    assert amy.post("/api/guest", headers=GH).json()["user"]["name"] == "amy"    # a real session is never swapped out
     assert amy.get("/api/me").json()["user"]["name"] == "amy"
     app.state.limiter.rules["guest_new"] = [(3, 3600)]               # new guest sessions per IP are capped
-    codes = [TestClient(app).post("/api/guest").status_code for _ in range(3)]
+    codes = [TestClient(app).post("/api/guest", headers=GH).status_code for _ in range(3)]
     assert codes == [200, 429, 429]                                   # two were handed out above
 
     # switching it off ends every guest session at once, and switching it on again doesn't revive them
     assert admin.post("/api/guest/settings", json={"enabled": False}).json()["guest"] is False
     assert g2.get("/api/library").status_code == 401 and g2.get("/api/me").json()["user"] is None
-    assert anon.post("/api/guest").status_code == 404
+    assert anon.post("/api/guest", headers=GH).status_code == 404
     admin.post("/api/guest/settings", json={"enabled": True})
     assert g2.get("/api/library").status_code == 401
 
@@ -331,9 +334,14 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
         users.main(["--data-dir", str(tmp_path), "add", "游客·1a2b3c4d"])
     assert admin.post("/api/users", json={"name": "游客·1a2b3c4d", "password": "secret-123"}).status_code == 400
     users.main(["--data-dir", str(tmp_path), "guest", "off"])        # the CLI switch, for the server
-    assert Auth(tmp_path / "auth.json").guest is False and anon.post("/api/guest").status_code == 404
+    assert Auth(tmp_path / "auth.json").guest is False and anon.post("/api/guest", headers=GH).status_code == 404
     users.main(["--data-dir", str(tmp_path), "guest", "on"])
     assert anon.get("/api/guest").json() == {"enabled": True}
+    raw = json.loads((tmp_path / "auth.json").read_text())               # "guest": true typed in by hand,
+    raw.pop("guest_epoch")                                              # without an epoch: stays closed
+    (tmp_path / "auth.json").write_text(json.dumps(raw))
+    assert anon.get("/api/guest").json() == {"enabled": False} and anon.post("/api/guest", headers=GH).status_code == 404
+    assert admin.post("/api/guest/settings", json={"enabled": "on"}).status_code == 422   # true/false only
 
 
 def test_guest_rate_limits(libdir, tmp_path):
@@ -346,7 +354,7 @@ def test_guest_rate_limits(libdir, tmp_path):
     url = lambda n: f"/api/mag/{jan}/page/{n % 3}"
     a, b, c = TestClient(app), TestClient(app), TestClient(app)
     for g, origin in ((a, None), (b, "null"), (c, "http://TESTSERVER:80")):  # in-app browsers, odd but same site
-        assert g.post("/api/guest", headers={"origin": origin} if origin else {}).status_code == 200, origin
+        assert g.post("/api/guest", headers=GH | ({"origin": origin} if origin else {})).status_code == 200, origin
     assert [a.get(url(i)).status_code for i in range(4)] == [200, 200, 200, 429]   # one guest: a reader's limit
     assert [b.get(url(i)).status_code for i in range(3)] == [200, 200, 429]        # this IP's guests: 5 in all
     assert c.get(url(0)).status_code == 429

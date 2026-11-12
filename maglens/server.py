@@ -19,7 +19,7 @@ from typing import Any
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool
 
 from . import guard, library, render
 from .reading import ReadingState
@@ -77,6 +77,11 @@ FEEDBACK_LIST_DEFAULT, FEEDBACK_LIST_MAX = 200, 1000
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _PROMO = re.compile(r"我读网|wodu|阿静杂志|资源站|资源库|站长|推广页|非杂志内容|(?:不是|并非) ?(?:POPEYE|BRUTUS)|"
                     r"二维码名片|扫一扫|代找|微信.{0,12}二维码")
+
+
+class GuestSwitch(BaseModel):
+    """Body of POST /api/guest/settings: true / false only, no "on" or 1."""
+    enabled: StrictBool
 
 
 class Scope(BaseModel):
@@ -234,15 +239,18 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     # capped, so minting cookies doesn't buy more requests. (The session middleware already re-read auth.json.)
     @app.get("/api/guest")
     def guest_status():
-        return {"enabled": auth.enabled and auth.guest}
+        return {"enabled": auth.guest_open}
 
     @app.post("/api/guest")
     def guest_enter(request: Request):
-        if not (auth.enabled and auth.guest):
+        if not auth.guest_open:
             raise HTTPException(404, "现在不开放游客访问")
         # only from our own login page: a cross-site form can't swap someone's session for a guest one
         # (on such a POST the browser doesn't send the Lax session cookie, so we couldn't tell otherwise)
-        if request.headers.get("sec-fetch-site") == "cross-site" or not same_origin(request):
+        # A custom header is the sure part: a cross-site form can't send one, and a cross-site fetch with
+        # one needs a CORS preflight we never allow. Origin / Sec-Fetch-Site are a second check.
+        if (request.headers.get("x-maglens") != "guest" or request.headers.get("sec-fetch-site") == "cross-site"
+                or not same_origin(request)):
             raise HTTPException(403, "请从登录页进入")
         user = request.state.user
         if user and not user.get("guest"):  # already logged in with an account: keep it
@@ -262,9 +270,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return norm(origin.split("//", 1)[-1]) == norm(request.headers.get("host", ""))
 
     @app.post("/api/guest/settings")
-    def guest_settings(request: Request, enabled: bool = Body(..., embed=True)):
+    def guest_settings(request: Request, body: GuestSwitch):
         accounts(request)
-        auth.set_guest(enabled)
+        auth.set_guest(body.enabled)
         return account_list()
 
     @app.post("/api/logout")
@@ -595,7 +603,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if len(text) > FEEDBACK_MAX_CHARS:
             raise HTTPException(400, f"最多 {FEEDBACK_MAX_CHARS} 字")
         name, now = request.state.user["name"], time.monotonic()
-        key = (name, client_ip(request))
+        key = (name, guard.client_key(client_ip(request)))
         guest = bool(request.state.user.get("guest"))
         entry = {"time": guard.utc_now(), "user": name,
                  "mag_id": mag_id, "title": m["title"], "page": page, "text": text}
