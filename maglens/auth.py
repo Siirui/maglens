@@ -211,14 +211,29 @@ class Auth:
             raise ValueError(f"role must be one of {ROLES}")
         if name not in self.users and not name_ok(name):
             raise ValueError(BAD_NAME)
-        self.users[name] = {"name": name, "hash": hash_password(password), "role": role}
-        self._scope(self.users[name], mags, trial)
-        self.save()
+        pw_hash = hash_password(password)  # slow: outside the lock
+
+        def change():
+            self.users[name] = {"name": name, "hash": pw_hash, "role": role}
+            self._scope(self.users[name], mags, trial)
+        self._commit(change)
 
     def set_mags(self, name: str, mags: list[str] | None, trial: bool = False):
         """None (and not trial) = every issue."""
-        self._scope(self.users[name], mags, trial)
-        self.save()
+        self._commit(lambda: self._scope(self.users[name], mags, trial))
+
+    def set_role(self, name: str, role: str):
+        """An admin sees everything, so becoming one drops any issue limit."""
+        if role not in ROLES:
+            raise ValueError(f"role must be one of {ROLES}")
+
+        def change():
+            u = self.users[name]
+            u["role"] = role
+            if role == "admin":
+                u.pop("mags", None)
+                u.pop("trial", None)
+        self._commit(change)
 
     @staticmethod
     def _scope(u: dict, mags: list[str] | None, trial: bool):
@@ -242,7 +257,9 @@ class Auth:
         def change():
             if name not in self.users:
                 return False
-            del self.users[name]  # stays in its invite's `used`: the record of who came in, and the slot stays taken
+            del self.users[name]
+            for inv in self.invites.values():  # the record of who came in stays (and the slot stays taken),
+                inv["used"] = [f"{u}（已删除）" if u == name else u for u in inv["used"]]  # marked: the name may come back
             if not self.users:  # no accounts: no guest mode and no open invites, so a new first account
                 self.guest, self.guest_epoch = False, ""  # doesn't quietly reopen either
                 for inv in self.invites.values():
@@ -332,24 +349,27 @@ class Auth:
         return ("已停用" if inv["disabled"] else "已用完" if len(inv["used"]) >= inv["max"]
                 else "已过期" if now >= inv["expires"] else "可用")
 
-    def redeem(self, code: str, name: str, password: str) -> dict:
-        """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person)."""
+    def check_signup(self, code: str, name: str) -> dict:
+        """Would this sign-up work right now? Raises InviteError. Cheap: run it before hashing a password."""
         if not name_ok(name):
             raise InviteError(BAD_NAME)
-
-        def check():
+        with self._lock:
             inv = self.invites.get(norm_code(code))
             if not inv or not self.invite_open(inv):
                 raise InviteError("邀请码不对，或者已经用完 / 过期了")
             if name in self.users:
                 raise InviteError("这个用户名已经有人用了，换一个吧")
             return inv
-        with self._lock:
-            check()  # wrong codes and taken names never cost a password hash
-        pw_hash = hash_password(password)  # slow (scrypt): outside the lock every request takes
+
+    def redeem(self, code: str, name: str, password: str | None = None, pw_hash: str | None = None) -> dict:
+        """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person).
+        Pass `pw_hash` (from hash_password, done outside any lock) to keep the slow part out of the caller's lock."""
+        if pw_hash is None:
+            self.check_signup(code, name)  # wrong codes and taken names never cost a password hash
+            pw_hash = hash_password(password or "")
 
         def change():
-            inv = check()  # again: things may have changed while hashing
+            inv = self.check_signup(code, name)  # again: things may have changed while hashing
             self.users[name] = {"name": name, "hash": pw_hash, "role": "reader", "trial": True}
             inv["used"].append(name)
             return self.public(self.users[name])

@@ -1091,21 +1091,25 @@ $("#inv-add").onclick = async () => {
     const j = await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value, note: $("#inv-note").value });
     setUsers(j); U.newInvite = j.new;
     $("#inv-note").value = "";
-    umsg(`已生成邀请码 <code class="secret">${esc(U.newInvite)}</code>，可以复制链接发出去`);
-  } catch (err) { umsg(esc(err.message), true); }
+    imsg(`已生成邀请码 <code class="secret">${esc(U.newInvite)}</code>，可以复制链接发出去`);
+  } catch (err) { imsg(esc(err.message), true); }
 };
+// invite messages next to the invite list (the dialog may be scrolled down here)
+function imsg(html, err = false) { const m = $("#inv-msg"); m.innerHTML = html; m.classList.toggle("err", err); }
+for (const id of ["#inv-max", "#inv-days", "#inv-note"])  // Enter makes the code, not the dialog's 关闭
+  $(id).onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#inv-add").click(); } };
 $("#inv-list").onclick = async e => {
   const act = e.target.dataset.act, code = e.target.closest(".inv-row")?.dataset.code;
   if (!act || !code) return;
   if (act === "copy") {
     try { await navigator.clipboard.writeText(inviteLink(code)); e.target.textContent = "已复制"; }
-    catch { umsg(`复制失败，链接是：${esc(inviteLink(code))}`, true); }
+    catch { imsg(`复制失败，链接是：${esc(inviteLink(code))}`, true); }
     return;
   }
   try {
     setUsers(await uapi(`/api/invites/${encodeURIComponent(code)}`, "POST", { disabled: act === "disable" }));
-    umsg(act === "disable" ? `已停用 <b>${esc(code)}</b>，已经注册的账号不受影响` : `已启用 <b>${esc(code)}</b>`);
-  } catch (err) { umsg(esc(err.message), true); }
+    imsg(act === "disable" ? `已停用 <b>${esc(code)}</b>，已经注册的账号不受影响` : `已启用 <b>${esc(code)}</b>`);
+  } catch (err) { imsg(esc(err.message), true); }
 };
 $("#ua-guest").onchange = async e => {
   const on = e.target.checked;

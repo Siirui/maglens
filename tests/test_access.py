@@ -436,7 +436,8 @@ def test_invite_codes(twolib, tmp_path):
     assert inv["used"] == ["lily", "mia"] and not inv["open"] and inv["state"] == "已用完"
     admin.delete("/api/users/mia")                                    # the record (and the slot) stays
     [inv] = admin.get("/api/users").json()["invites"]
-    assert inv["used"] == ["lily", "mia"] and not inv["open"]
+    assert inv["used"] == ["lily", "mia（已删除）"] and not inv["open"]
+    assert admin.post(f"/api/invites/{code.lower()[:4]}-{code.lower()[4:]}", json={"disabled": True}).status_code == 200
     g = TestClient(app)                                               # a guest can sign up and becomes the account
     app.state.auth.set_guest(True)
     assert g.post("/api/guest", headers=GH).status_code == 200
@@ -468,8 +469,11 @@ def test_invite_signup_limits(libdir, tmp_path):
     assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
     clock.t += 24 * 3600
     assert sign("u9").status_code == 200
+    clock.t += 3600                                                   # earlier sign-ups out of the hour
     app.state.limiter.rules["register_try_ip"] = [(3, 3600)]         # guessing codes is capped too
-    assert [sign("x", k="GUESS" + str(i)).status_code for i in range(4)][-1] == 429
+    bad_pw = TestClient(app).post("/api/register", headers=RH, json={"code": code, "name": "z", "password": "short"})
+    assert bad_pw.status_code == 400                                  # typos in the form don't count
+    assert [sign("x", k="GUESS" + str(i)).status_code for i in range(4)] == [400, 400, 400, 429]
 
 
 def test_last_account_removed_closes_invites(tmp_path):

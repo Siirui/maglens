@@ -23,7 +23,7 @@ from pydantic import BaseModel, StrictBool
 
 from . import guard, library, render
 from .reading import ReadingState
-from .auth import BAD_NAME, COOKIE, ROLES, SESSION_DAYS, Auth, InviteError, name_ok
+from .auth import BAD_NAME, COOKIE, ROLES, SESSION_DAYS, Auth, InviteError, hash_password, name_ok, norm_code
 from .config import ROOT, Config
 from .extract import make_engine
 from .jobs import Jobs
@@ -293,19 +293,23 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if me_user and not me_user.get("guest"):  # logged in already: don't use up a slot or swap the session
             raise HTTPException(409, "已经登录了，先退出再注册新账号")
         ip = guard.client_key(client_ip(request))
-        if over := app.state.limiter.hit([("register_try_ip", (ip,))]):  # every attempt: codes can't be guessed
-            raise HTTPException(429, "试得太多了，请过一会儿再试", headers={"Retry-After": str(over[1])})
         name = name.strip()
-        check_password(password)
-        with register_lock:  # check, sign up and count as one step, so parallel requests can't slip past
-            if over := app.state.limiter.hit([("register_ip", (ip,))], record=False):
-                raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来",
-                                    headers={"Retry-After": str(over[1])})
-            try:
-                user = auth.redeem(code, name, password)
-            except InviteError as e:
-                raise HTTPException(400, str(e))
-            app.state.limiter.hit([("register_ip", (ip,))])  # counted once the account exists
+        check_password(password)  # typos in the form don't count as attempts below
+        if not name_ok(name):
+            raise HTTPException(400, BAD_NAME)
+        if over := app.state.limiter.hit([("register_try_ip", (ip,))]):  # every real try: codes can't be guessed
+            raise HTTPException(429, "试得太多了，请过一会儿再试", headers={"Retry-After": str(over[1])})
+        try:
+            auth.check_signup(code, name)  # wrong code / taken name: no password hash spent
+            pw_hash = hash_password(password)  # slow: outside both locks
+            with register_lock:  # daily cap check, sign-up and count as one step: parallel requests can't slip past
+                if over := app.state.limiter.hit([("register_ip", (ip,))], record=False):
+                    raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来",
+                                        headers={"Retry-After": str(over[1])})
+                user = auth.redeem(code, name, pw_hash=pw_hash)
+                app.state.limiter.hit([("register_ip", (ip,))])  # counted once the account exists
+        except InviteError as e:
+            raise HTTPException(400, str(e))
         log_access(request, "", -1, "register", name)
         return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
 
@@ -320,7 +324,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.post("/api/invites/{code}")
     def invites_switch(code: str, request: Request, body: InviteSwitch):
         accounts(request)
-        if not auth.set_invite_disabled(code, body.disabled):
+        if not auth.set_invite_disabled(norm_code(code), body.disabled):
             raise HTTPException(404, "没有这个邀请码")
         return account_list()
 
@@ -423,16 +427,12 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.post("/api/users/{name}/role")
     def users_role(name: str, request: Request, role: str = Body(..., embed=True)):
         me_name = accounts(request)
-        u = existing(name)
+        existing(name)
         if role not in ROLES:
             raise HTTPException(400, "角色只能是 reader 或 admin")
         if name == me_name and role != "admin":
             raise HTTPException(400, "不能取消自己的管理员身份")
-        u["role"] = role
-        if role == "admin":
-            u.pop("mags", None)
-            u.pop("trial", None)
-        auth.save()
+        auth.set_role(name, role)
         return account_list()
 
     @app.post("/api/users/{name}/mags")
