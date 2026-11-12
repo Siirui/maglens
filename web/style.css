@@ -333,7 +333,6 @@ dialog small { color: var(--ink3); font-weight: 400; }
 #acdlg { width: min(720px, 92vw); }
 #acdlg h3 { margin: 18px 0 8px; font-size: 14px; }
 .ac-range { gap: 6px; margin: 4px 0 0; }
-.ac-range button.on { background: var(--ink); color: var(--paper); }
 .ac-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
 .ac-stat { border: 2px solid var(--hard); border-radius: 8px; padding: 8px 10px; box-shadow: 3px 3px 0 var(--hard); }
 .ac-stat b { display: block; font-family: var(--display); font-weight: 400; font-size: 24px; line-height: 1.1; }

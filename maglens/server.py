@@ -690,9 +690,12 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def access_summary(hours: int = guard.SUMMARY_DEFAULT_HOURS):
         hours = max(1, min(hours, guard.SUMMARY_MAX_HOURS))
         s = guard.summarize(access_log.entries(include_old=True), hours)
-        titles = {m["id"]: (m["title"], m["series"]) for m in store.magazines() + store.catalog()}
+        mags = store.magazines()
+        titles = {m["id"]: (m["title"], m["series"]) for m in mags + store.catalog({m["id"] for m in mags})}
+        openable = {m["id"] for m in mags}
         for mag_id, m in s["mags"].items():
             m["title"], m["series"] = titles.get(mag_id, (mag_id, ""))
+            m["open"] = mag_id in openable  # still on this server: the admin can jump to it
         return s
 
     web = ROOT / "web"

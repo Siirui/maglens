@@ -4,7 +4,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，67 个测试通过（含 `tests/test_frontend.py`，需要本机有 node），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，68 个测试通过（含 `tests/test_frontend.py`，需要本机有 node），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：12 本 POPEYE（2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：POPEYE 12 本 2,113 页里有 2,112 页翻好（4 月号第 145 页每次都被内容过滤拦下，只能看原图）；BRUTUS 只翻了最新的 No.1061（115/115，$1.04）；2nd、FUDGE、MEN'S FUDGE、LIGHTNING 各只翻了最新一期（2026.11 / 2026.10 / 2026.11 / 2026.11，都已翻完）。其余期数按用户要求暂不翻（试读和游客也只看最新一期） |
 | 翻译花费 | Haiku，按标价折算约 $25，实际计入 Claude 订阅额度 |

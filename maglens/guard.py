@@ -221,7 +221,9 @@ def utc_now(ms: bool = False) -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds" if ms else "seconds")
 
 
-GUESTS = "游客"  # the one row all guests are added up under in a summary
+# the row all guests are added up under: GUEST_PREFIX contains 「·」, which no account name can, so a real
+# account (even one called 「游客」) never lands in it
+GUESTS = GUEST_PREFIX
 
 
 def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> dict:
@@ -245,17 +247,16 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             continue
         if t.tzinfo is None or t < cutoff:
             continue
-        row = user
-        if user.startswith(GUEST_PREFIX):
-            row = GUESTS
+        guest = user.startswith(GUEST_PREFIX)
+        row = GUESTS if guest else user
+        ips.setdefault(row, set()).add(str(e.get("ip")))  # str(): a hand-edited list mustn't 500
+        if guest:
             people.add(user)
-            if event == "guest":
+            if event == "guest":  # came in (「先随便看看」); counted even if they never open a page
                 arrived += 1
-                ips.setdefault(row, set()).add(str(e.get("ip")))  # where visitors come from, read or not
                 continue
         u = users.setdefault(row, {"views": 0, "distinct_pages": 0, "ips": 0, "last_seen": None,
                                    "limited": 0})
-        ips.setdefault(row, set()).add(str(e.get("ip")))  # str(): a hand-edited list mustn't 500
         if u["last_seen"] is None or t > datetime.fromisoformat(u["last_seen"]):
             u["last_seen"] = e["time"]
         if event == "view":
@@ -266,13 +267,13 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             readers.setdefault(mag, set()).add(user)
         elif event.startswith("limited:"):
             u["limited"] += 1
-            limited.append((t, e))
+            limited.append((t, {**e, "user": "游客"} if guest else e))  # no guest session ids in the list
     for row, u in users.items():
         u["distinct_pages"], u["ips"] = len(pages.get(row, ())), len(ips[row])
     for mag, m in mags.items():
         m["readers"] = len(readers[mag])
     guests = users.pop(GUESTS, {"views": 0, "distinct_pages": 0, "ips": 0, "last_seen": None, "limited": 0})
-    guests["ips"] = len(ips.get(GUESTS, ()))  # also when they only came in and never opened a page
+    guests["ips"] = len(ips.get(GUESTS, ()))  # also when they only came in, so no row was made
     limited.sort(key=lambda x: x[0], reverse=True)
     return {"hours": hours, "users": users, "guests": {**guests, "people": len(people), "arrived": arrived},
             "mags": mags, "recent_limited": [e for _, e in limited[:SUMMARY_RECENT_LIMITED]]}

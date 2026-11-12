@@ -824,15 +824,17 @@ async function openFeedback() {
 
 // ---------------------------------------------------------------- access summary (admin)
 // /api/access/summary: guests added up in one block, then what was read, then accounts and recent 429s
+let acReq = 0;  // the newest summary request: a slower older one must not overwrite it
 async function openAccess(hours) {
-  const body = $("#ac-body");
+  const body = $("#ac-body"), req = ++acReq;
   if (!$("#acdlg").open) $("#acdlg").showModal();
   for (const b of document.querySelectorAll(".ac-range button")) b.classList.toggle("on", +b.dataset.h === hours);
   body.textContent = "加载中…";
   let s;
-  try { s = await uapi(`/api/access/summary?hours=${hours}`); } catch (e) { body.textContent = e.message; return; }
+  try { s = await uapi(`/api/access/summary?hours=${hours}`); } catch (e) { if (req === acReq) body.textContent = e.message; return; }
+  if (req !== acReq) return;
   const g = s.guests, n = x => Number(x || 0).toLocaleString();
-  const when = t => t ? new Date(t).toLocaleString() : "—";
+  const when = t => { const d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleString() : "—"; };
   const stat = (v, k) => `<div class="ac-stat"><b>${n(v)}</b><span>${k}</span></div>`;
   const table = rows => `<div class="ac-table">${rows.join("")}</div>`;
   const mags = Object.entries(s.mags).sort((a, b) => b[1].views - a[1].views);
@@ -843,7 +845,8 @@ async function openAccess(hours) {
     <div class="ac-stats">${stat(g.arrived, "次点「先随便看看」")}${stat(g.people, "位游客")}${stat(g.views, "页浏览")}${stat(g.ips, "个 IP")}${stat(g.limited, "次被限速")}</div>
     <h3>看了什么</h3>
     ${mags.length ? table(mags.map(([id, m]) => `<div class="ac-row">
-      <a href="#/m/${encodeURIComponent(id)}" class="ac-name">${esc(magName(m))}</a>
+      ${m.open ? `<a href="#/m/${encodeURIComponent(id)}" class="ac-name">${esc(magName(m))}</a>`
+        : `<span class="ac-name">${esc(magName(m))}</span>`}
       <span>${n(m.views)} 页</span><span>${n(m.readers)} 人</span></div>`)) : `<div class="empty">还没有人看。</div>`}
     <h3>账号</h3>
     ${users.length ? table(users.map(([name, u]) => `<div class="ac-row">
@@ -851,7 +854,7 @@ async function openAccess(hours) {
       <span class="ac-when">${esc(when(u.last_seen))}${u.limited ? ` · 限速 ${n(u.limited)} 次` : ""}</span></div>`))
       : `<div class="empty">没有账号来看过。</div>`}
     ${s.recent_limited.length ? `<h3>最近被限速</h3>` + table(s.recent_limited.map(e => `<div class="ac-row">
-      <span class="ac-name">${esc(String(e.user).startsWith("游客·") ? "游客" : String(e.user))}</span>
+      <span class="ac-name">${esc(String(e.user))}</span>
       <span>${esc(String(e.event).replace("limited:", ""))}</span><span>${esc(String(e.ip))}</span>
       <span class="ac-when">${esc(when(e.time))}</span></div>`)) : ""}`;
   for (const a of body.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
