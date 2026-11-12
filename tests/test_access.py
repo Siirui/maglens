@@ -486,6 +486,22 @@ def test_last_account_removed_closes_invites(tmp_path):
         a.redeem(code, "x", "secret-123")
 
 
+def test_account_saves_never_drop_what_another_process_saved(tmp_path):
+    """The CLI holds an old copy (e.g. waiting at its password prompt) while the server signs someone up."""
+    server = Auth(tmp_path / "auth.json")
+    server.set_user("boss", "pw-boss-123", "admin")
+    code = server.create_invite(5, 7)["code"]
+    cli = Auth(tmp_path / "auth.json")                              # loaded before the sign-up
+    server.redeem(code, "lily", "secret-123")
+    cli.set_user("bob", "pw-bob-1234", "reader")                    # saves after it
+    again = Auth(tmp_path / "auth.json")
+    assert set(again.users) == {"boss", "lily", "bob"} and again.invites[code]["used"] == ["lily"]
+    with pytest.raises(ValueError):                                 # a name taken meanwhile isn't overwritten
+        Auth(tmp_path / "auth.json").redeem(code, "lily", "another-pw")
+    with pytest.raises(ValueError):
+        server.redeem(code, "nopw")                                  # no password: refused, not ""
+
+
 def test_hand_written_invite_codes_are_normalised(tmp_path):
     a = Auth(tmp_path / "auth.json")
     a.set_user("boss", "pw-boss-123", "admin")

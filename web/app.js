@@ -1089,9 +1089,9 @@ function drawInvites() {
 $("#inv-add").onclick = async () => {
   try {
     const j = await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value, note: $("#inv-note").value });
-    setUsers(j); U.newInvite = j.new;
+    setUsers(j);
     $("#inv-note").value = "";
-    imsg(`已生成邀请码 <code class="secret">${esc(U.newInvite)}</code>，可以复制链接发出去`);
+    imsg(`已生成邀请码 <code class="secret">${esc(j.new)}</code>，可以复制链接发出去`);
   } catch (err) { imsg(esc(err.message), true); }
 };
 // invite messages next to the invite list (the dialog may be scrolled down here)
@@ -1102,7 +1102,7 @@ $("#inv-list").onclick = async e => {
   const act = e.target.dataset.act, code = e.target.closest(".inv-row")?.dataset.code;
   if (!act || !code) return;
   if (act === "copy") {
-    try { await navigator.clipboard.writeText(inviteLink(code)); e.target.textContent = "已复制"; }
+    try { await navigator.clipboard.writeText(inviteLink(code)); imsg(`已复制 <b>${esc(code)}</b> 的链接`); }
     catch { imsg(`复制失败，链接是：${esc(inviteLink(code))}`, true); }
     return;
   }

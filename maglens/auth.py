@@ -209,11 +209,14 @@ class Auth:
     def set_user(self, name: str, password: str, role: str, mags: list[str] | None = None, trial: bool = False):
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
-        if name not in self.users and not name_ok(name):
+        new = name not in self.users
+        if new and not name_ok(name):
             raise ValueError(BAD_NAME)
         pw_hash = hash_password(password)  # slow: outside the lock
 
         def change():
+            if new and name in self.users:  # someone signed up with this name while we were hashing
+                raise ValueError(f"账号已存在：{name}")
             self.users[name] = {"name": name, "hash": pw_hash, "role": role}
             self._scope(self.users[name], mags, trial)
         self._commit(change)
@@ -305,8 +308,12 @@ class Auth:
 
     def _commit(self, change):
         """Apply `change()` and save, under the lock; if either fails, put everything back, so memory always
-        matches auth.json. `change` may raise to refuse (nothing is saved then)."""
+        matches auth.json. `change` may raise to refuse (nothing is saved then). auth.json is re-read first:
+        another process (the CLI, or the server while the CLI waits at its password prompt) may have
+        saved since we last looked, and saving our older copy would drop its accounts."""
         with self._lock:
+            if not self.refresh():
+                raise RuntimeError(f"{self.path} 读取失败，没有保存：先修好它")
             old = ({k: dict(v) for k, v in self.users.items()},
                    {k: {**v, "used": list(v["used"])} for k, v in self.invites.items()}, self.guest, self.guest_epoch)
             try:
@@ -321,7 +328,9 @@ class Auth:
 
     def create_invite(self, max_uses: int, days: int, note: str = "") -> dict:
         def change():
-            code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
+            code = ""
+            while not code or code in self.invites:  # never overwrite an existing code's record
+                code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
             now = int(time.time())
             inv = {"code": code, "note": note.strip()[:60], "max": int(max_uses), "used": [],
                    "expires": now + int(days) * 86400, "disabled": False, "created": now}
@@ -365,8 +374,10 @@ class Auth:
         """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person).
         Pass `pw_hash` (from hash_password, done outside any lock) to keep the slow part out of the caller's lock."""
         if pw_hash is None:
+            if not password or len(password) < 8:  # same minimum as the API, also for any other caller
+                raise InviteError("密码至少 8 位")
             self.check_signup(code, name)  # wrong codes and taken names never cost a password hash
-            pw_hash = hash_password(password or "")
+            pw_hash = hash_password(password)
 
         def change():
             inv = self.check_signup(code, name)  # again: things may have changed while hashing

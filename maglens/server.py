@@ -299,6 +299,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, BAD_NAME)
         if over := app.state.limiter.hit([("register_try_ip", (ip,))]):  # every real try: codes can't be guessed
             raise HTTPException(429, "试得太多了，请过一会儿再试", headers={"Retry-After": str(over[1])})
+        if over := app.state.limiter.hit([("register_ip", (ip,))], record=False):  # full today: no hash spent
+            raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来", headers={"Retry-After": str(over[1])})
         try:
             auth.check_signup(code, name)  # wrong code / taken name: no password hash spent
             pw_hash = hash_password(password)  # slow: outside both locks
