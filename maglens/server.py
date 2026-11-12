@@ -177,7 +177,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         name = user["name"]
         checks = [(bucket, (name, ip))]
         if user.get("guest"):  # also all guests on this IP, and all guests anywhere (guard.RULES)
-            checks += [(bucket + "_guests_ip", (ip,)), (bucket + "_guests", ())]
+            checks.append((bucket + "_guests_ip", (ip,)))
         elif bucket in ("img", "data"):
             checks.append((bucket + "_account", (name,)))
         over = app.state.limiter.hit(checks)
@@ -253,7 +253,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 or not same_origin(request)):
             raise HTTPException(403, "请从登录页进入")
         user = request.state.user
-        if user and not user.get("guest"):  # already logged in with an account: keep it
+        if user:  # already in (an account, or a guest: keep its id, so its limits don't start over)
             return {"user": user}
         if app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))]):
             raise HTTPException(429, "太频繁了，请过一会儿再试")
@@ -292,7 +292,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return request.state.user["name"]
 
     def account_list():
-        return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest,
+        return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
 
@@ -588,6 +588,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     # (user name, client IP) -> recent post times (monotonic). Keyed by IP too because the public
     # trial account is shared: one visitor hitting the limit must not silence everyone else on it.
     feedback_posts: dict[tuple[str, str], list[float]] = {}
+    feedback_pruned = [time.monotonic()]  # every guest is a new name: sweep idle keys now and then
 
     @app.post("/api/feedback")
     def feedback_add(request: Request, mag_id: Any = Body(None), page: Any = Body(None),
@@ -616,7 +617,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 raise HTTPException(429, "反馈太频繁了，请过一会儿再发")  # all guests on this IP together
             feedback_file.append(entry)
             feedback_posts[key] = recent + [now]
-            if len(feedback_posts) > 1000:  # every guest is a new name: drop the ones with nothing recent
+            if now - feedback_pruned[0] >= 60:  # at most once a minute, not on every post
+                feedback_pruned[0] = now
                 for k in [k for k, ts in feedback_posts.items() if not ts or now - ts[-1] >= FEEDBACK_WINDOW]:
                     del feedback_posts[k]
         return {"ok": True}

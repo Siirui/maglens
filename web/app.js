@@ -31,7 +31,8 @@ function setUser(user, auth, model = ME.model) {
   };
   if ($("#btn-users")) $("#btn-users").onclick = openUsers;
   if ($("#btn-fb")) $("#btn-fb").onclick = openFeedback;
-  setWatermark(auth && user ? `${user.name} · ${location.host}` : "");
+  // guests: just 「游客」, their session id never goes into screenshots
+  setWatermark(auth && user ? `${user.guest ? "游客" : user.name} · ${location.host}` : "");
 }
 // Faint diagonal "account · host" tiled over the page images: discourages reposting screenshots (not DRM).
 // White glyphs with a dark outline at low opacity read on both light and dark pages, with no blend mode

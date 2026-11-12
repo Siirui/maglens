@@ -50,17 +50,15 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "data_account": [(3000, HOUR)],
     "reading": [(60, MINUTE)],
     # Guests (login page 「先随便看看」): each guest is limited like a reader above, and on top of that all
-    # guests behind one IP together, and all guests anywhere together. What a guest can open (one issue
-    # per magazine) is a few thousand requests in all, so these can't stop a determined scraper; they keep
-    # the server up. Generous: carrier NAT puts thousands of phones on one address (the 小红书 audience).
+    # guests behind one IP together. What a guest can open (one issue per magazine) is a few thousand
+    # requests in all, so these can't stop a determined scraper; they keep one address from flooding the
+    # server. Generous: carrier NAT puts thousands of phones on one address (the 小红书 audience). There
+    # is deliberately no cap over all guests together: anyone with a few addresses (or one IPv6 range)
+    # could fill it and lock every real visitor out.
     "img_guests_ip": [(20000, HOUR)],
     "data_guests_ip": [(20000, HOUR)],
     "thumb_guests_ip": [(20000, 10 * MINUTE)],
     "reading_guests_ip": [(1000, MINUTE)],
-    "img_guests": [(200000, HOUR)],
-    "data_guests": [(200000, HOUR)],
-    "thumb_guests": [(500000, HOUR)],
-    "reading_guests": [(100000, HOUR)],
     "guest_new": [(2000, HOUR)],  # new guest sessions handed out per IP
     "feedback_guests_ip": [(20, HOUR)],  # all guests on one IP: fresh guest cookies don't buy more
 }
@@ -83,6 +81,14 @@ def client_key(ip: str) -> str:
     if addr.version == 6 and addr.ipv4_mapped is None:
         return str(ipaddress.ip_network(f"{addr}/64", strict=False))
     return str(getattr(addr, "ipv4_mapped", None) or addr)
+
+
+def _trim(q: deque, rules: list[tuple[int, float]], now: float) -> float:
+    """Drop hits no window of `rules` needs any more; returns the longest window."""
+    longest = max(w for _, w in rules)
+    while q and now - q[0] >= longest:
+        q.popleft()
+    return longest
 
 
 class RateLimiter:
@@ -112,9 +118,7 @@ class RateLimiter:
                 q = self._hits.get((bucket, key))
                 if not q:
                     continue
-                longest = max(w for _, w in rules)
-                while q and now - q[0] >= longest:  # drop what no window needs any more
-                    q.popleft()
+                longest = _trim(q, rules, now)
                 for limit, window in rules:
                     if window == longest:  # everything left is inside it: no scan (the global guest
                         n = len(q)         # buckets hold tens of thousands of hits)
@@ -139,9 +143,7 @@ class RateLimiter:
             for bucket, key in checks:
                 q = self._hits.setdefault((bucket, key), deque())
                 q.append(now)
-                longest = max(w for _, w in self.rules[bucket])
-                while q and now - q[0] >= longest:
-                    q.popleft()
+                _trim(q, self.rules[bucket], now)
             return None
 
     def _prune(self, now: float):

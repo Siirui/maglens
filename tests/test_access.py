@@ -301,6 +301,7 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     assert u1["name"].startswith("游客·") and u1["name"] != u2["name"]   # one identity per browser
     assert u1 | {"name": ""} == {"name": "", "role": "reader", "trial": True, "guest": True}
     assert g1.get("/api/me").json()["user"] == u1
+    assert g1.post("/api/guest", headers=GH).json()["user"] == u1    # coming in again keeps the same guest
     admin.post("/api/guest/settings", json={"enabled": True})       # ticking it again doesn't log guests out
     assert g1.get("/api/me").json()["user"] == u1
     cards = {m["id"]: m["available"] for m in g1.get("/api/library").json()["magazines"]}
@@ -341,6 +342,7 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     raw.pop("guest_epoch")                                              # without an epoch: stays closed
     (tmp_path / "auth.json").write_text(json.dumps(raw))
     assert anon.get("/api/guest").json() == {"enabled": False} and anon.post("/api/guest", headers=GH).status_code == 404
+    assert admin.get("/api/users").json()["guest"] is False          # the 账号 checkbox shows what really applies
     assert admin.post("/api/guest/settings", json={"enabled": "on"}).status_code == 422   # true/false only
 
 
@@ -348,7 +350,7 @@ def test_guest_rate_limits(libdir, tmp_path):
     """Each guest is limited like a reader; all guests on one IP, and all guests together, have a cap too,
     so fresh guest cookies don't buy more requests."""
     app, store, clock = guarded_app(libdir, tmp_path)
-    app.state.limiter.rules.update({"data_guests_ip": [(5, 60)], "data_guests": [(100, 3600)]})
+    app.state.limiter.rules.update({"data_guests_ip": [(5, 60)]})
     Auth(tmp_path / "auth.json").set_guest(True)
     jan, _ = ids(store)
     url = lambda n: f"/api/mag/{jan}/page/{n % 3}"
