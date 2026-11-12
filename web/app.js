@@ -1034,8 +1034,13 @@ function fillMagSelect() {
   let list = mags ? [...mags].sort(byIssue) : [{ id: S.mag.id, title: S.mag.title, done: 0, pages: S.mag.pages, available: true }];
   if (!isAdmin()) list = list.filter(m => m.available || m.id === S.mag.id);
   const withSeries = m => ({ ...m, series: m.series || S.mag.series });
+  const short = sheetOn();
+  // phones list only this series (other magazines are on the shelf), so "11月号" doesn't clash with another
+  // magazine's November issue and fall back to a full name too wide for the bar
+  const ser = m => (withSeries(m).series || "").toLowerCase();
+  if (short) list = list.filter(m => ser(m) === ser(S.mag) || m.id === S.mag.id);
   // short labels must stay unique: 2025年11月号 vs 2026年11月号 keep the year, two series in the same month the series
-  const short = sheetOn(), shorts = list.map(m => shortIssue(withSeries(m))), names = list.map(m => issueName(withSeries(m)));
+  const shorts = list.map(m => shortIssue(withSeries(m))), names = list.map(m => issueName(withSeries(m)));
   const clash = (arr, v) => arr.indexOf(v) !== arr.lastIndexOf(v);
   const label = m => {
     const mm = withSeries(m), full = `${seriesName(mm)} ${issueName(mm)}`, s = shortIssue(mm);
