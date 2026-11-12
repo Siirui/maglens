@@ -96,17 +96,28 @@ def main(argv=None):
     cfg = load_config(library_dir=a.dir, data_dir=a.data_dir)
     src = Store(cfg.db_path)
     everything = library.scan_all(cfg, src)
-    # the database always holds every exportable issue (and names the rest); --only just limits which
-    # issues get their page images rendered now, so syncing one new issue never drops the others
+    # The deploy database is rebuilt whole every time: it holds every finished issue (plus, with
+    # --include-unfinished, the unfinished ones being rendered now) and names the rest in `catalog`.
+    # --only just limits which issues get their page images rendered this run, so syncing one new issue
+    # never drops the others; those must already be fully rendered here, checked before rendering anything.
     keep = (lambda m: True) if a.include_unfinished else available
     mags = [m for m in everything if keep(m)]
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
-    skipped = [m["title"].strip() for m in everything if not keep(m)]
-    if skipped:
-        print("跳过未完成（只导出名字）：" + "、".join(skipped))
-
+    now = {m["id"] for m in mags}
+    ship = [m for m in everything if m["id"] in now or (a.only and available(m))]
+    shipped = {m["id"] for m in ship}
+    names = [m for m in everything if m["id"] not in shipped]
     out = Path(a.out).expanduser()
+    if a.only:
+        missing = [m["title"].strip() for m in ship
+                   if m["id"] not in now and not rendered(out / "pages" / m["id"], m["pages"])]
+        if missing:
+            raise SystemExit(f"{out} 里这些已翻完的期页面图不全：{'、'.join(missing)}。"
+                             "先跑一次不带 --only 的完整导出（deploy/sync.sh 不加关键字），免得它们在线上变成「即将上线」。")
+    if names:
+        print("跳过未完成（只导出名字）：" + "、".join(m["title"].strip() for m in names))
+
     (out / "pages").mkdir(parents=True, exist_ok=True)
     for m in mags:
         pdf, d = Path(m["path"]), out / "pages" / m["id"]
@@ -117,20 +128,6 @@ def main(argv=None):
             made = sum(pool.map(lambda j: render_webp(pdf, j[0], j[1], d / f"{j[0]:04d}_{j[1]}.webp"), jobs))
         size = sum(f.stat().st_size for f in d.iterdir()) / 1e6
         print(f"{m['title'].strip()}: {m['pages']} 页，新渲染 {made} 张，{size:.0f} MB，{time.time() - t0:.0f}s")
-    # issues outside --only go in only if their page images are already complete from an earlier run;
-    # a finished but never-rendered issue is just named, so nobody (least of all a trial account, which
-    # always gets the newest issue) is sent to pages that don't exist
-    now = {m["id"] for m in mags}
-    if a.only:  # the deploy database is rebuilt whole: every other finished issue must already be rendered here
-        missing = [m["title"].strip() for m in everything
-                   if keep(m) and m["id"] not in now and not rendered(out / "pages" / m["id"], m["pages"])]
-        if missing:
-            raise SystemExit(f"{out} 里这些已翻完的期页面图不全：{'、'.join(missing)}。"
-                             "先跑一次不带 --only 的完整导出（deploy/sync.sh 不加关键字），免得它们在线上变成「即将上线」。")
-    ship, names = [], []
-    for m in everything:
-        ok = m["id"] in now or (keep(m) and rendered(out / "pages" / m["id"], m["pages"]))
-        (ship if ok else names).append(m)
     build_db(src, ship, out / "maglens.sqlite3", names)
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
     print(f"完成：可读 {len(ship)} 本（这次渲染 {len(mags)} 本），只有名字 {len(names)} 本 → {out}（页面图共 {total:.2f} GB）")
