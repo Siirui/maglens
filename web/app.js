@@ -206,7 +206,7 @@ async function showShelf() {
   const more = lib.more || {}, closed = closedWord(lib.user);
   const extra = s => (more[s]?.closed || 0) + (more[s]?.todo || 0);
   const total = mags => mags.length + extra(mags[0].series);  // a group is real cards or one placeholder
-  const rank = s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
+  const rank = seriesRank(lib);
   const series = [...groups.values()].sort((a, b) => rank(a[0].series) - rank(b[0].series));
   const count = mags => `${total(mags)}`;
   const moreCard = mags => {
@@ -827,21 +827,28 @@ async function openFeedback() {
   }
 }
 
+// the server's series order (lib.order: most translated first, the same for every account)
+const seriesRank = lib => s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
+
 // ---------------------------------------------------------------- end of an issue
 // Turning past the last page: what to read next (one issue of every other magazine this account can
 // open, in shelf order) and a line to say what they'd like to read; that goes in as feedback 「想看：…」.
+let endFor = null;  // the issue the wish draft belongs to: kept while the card is closed and reopened
 async function openEnd() {
   const dlg = $("#enddlg"), mag = S.mag;
+  if (dlg.open) return;
   $("#end-title").textContent = `读完了！${seriesName(mag)} ${issueName(mag)}`;
-  $("#end-msg").textContent = ""; $("#end-wish").value = "";
+  $("#end-msg").textContent = "";
+  if (endFor !== mag.id) { $("#end-wish").value = ""; endFor = mag.id; }
   $("#end-next").innerHTML = "";
-  if (!dlg.open) dlg.showModal();
+  dlg.showModal();
+  $("#end-close").focus();  // not the text box: on a phone that would pop the keyboard over the covers
   let lib;
-  try { lib = await api("/api/library"); } catch { return; }
-  if (S.mag !== mag) return;
-  const rank = s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
+  try { lib = await api("/api/library"); } catch { $("#end-next").innerHTML = `<p class="hint">推荐没加载出来，回书架看看。</p>`; return; }
+  if (S.mag !== mag || !dlg.open) return;
+  const rank = seriesRank(lib);
   const seen = new Set([mag.series]), next = [];
-  for (const m of lib.magazines.filter(m => m.available).sort(byIssue)) {  // newest first
+  for (const m of lib.magazines.filter(canOpen).sort(byIssue)) {  // newest first; same rule as the shelf
     if (seen.has(m.series)) continue;
     seen.add(m.series); next.push(m);
   }
@@ -973,7 +980,7 @@ $("#prev").onclick = () => go(S.rtl ? 1 : -1);
 $("#next").onclick = () => go(S.rtl ? -1 : 1);
 $("#pageinput").onchange = e => { location.hash = `#/m/${S.mag.id}/${clampPage(+e.target.value - 1) + 1}`; };
 document.addEventListener("keydown", e => {
-  if ($("#reader").hidden || ["INPUT", "TEXTAREA"].includes(e.target.tagName) || $("#gloss").open || $("#users").open || $("#fbdlg").open) return;
+  if ($("#reader").hidden || ["INPUT", "TEXTAREA"].includes(e.target.tagName) || document.querySelector("dialog[open]")) return;
   if (e.key === "ArrowLeft") go(S.rtl ? 1 : -1);
   else if (e.key === "ArrowRight") go(S.rtl ? -1 : 1);
   else if (e.key === "s") $("#btn-spread").click();
