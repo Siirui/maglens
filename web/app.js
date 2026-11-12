@@ -841,15 +841,22 @@ async function openEnd() {
   $("#end-msg").textContent = "";
   if (endFor !== mag.id) { $("#end-wish").value = ""; endFor = mag.id; }
   $("#end-next").innerHTML = "";
+  // local no-account mode: nobody to send a wish to (same as the page feedback)
+  $("#end-wish-box").hidden = $("#end-send").hidden = !ME.auth;
   dlg.showModal();
   $("#end-close").focus();  // not the text box: on a phone that would pop the keyboard over the covers
   let lib;
-  try { lib = await api("/api/library"); } catch { $("#end-next").innerHTML = `<p class="hint">推荐没加载出来，回书架看看。</p>`; return; }
+  try { lib = await api("/api/library"); } catch {
+    if (S.mag === mag && dlg.open) $("#end-next").innerHTML = `<p class="hint">推荐没加载出来，回书架看看。</p>`;
+    return;
+  }
   if (S.mag !== mag || !dlg.open) return;
   const rank = seriesRank(lib);
-  const seen = new Set([mag.series]), next = [];
+  // the newest issue of every magazine this account can open, this one's own magazine too (its next
+  // issue is the obvious read), but not the issue just finished
+  const seen = new Set(), next = [];
   for (const m of lib.magazines.filter(canOpen).sort(byIssue)) {  // newest first; same rule as the shelf
-    if (seen.has(m.series)) continue;
+    if (m.id === mag.id || seen.has(m.series)) continue;
     seen.add(m.series); next.push(m);
   }
   next.sort((a, b) => rank(a.series) - rank(b.series));
