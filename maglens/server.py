@@ -46,7 +46,8 @@ SECURITY_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
 }
 HSTS = "max-age=31536000"  # HTTPS only for a year; only sent over HTTPS (Caddy passes the scheme through)
-PUBLIC = {"/login.html", "/login.js", "/style.css", "/robots.txt", "/api/login", "/api/me", "/favicon.ico", "/favicon.svg"}
+PUBLIC = {"/login.html", "/login.js", "/style.css", "/robots.txt", "/api/login", "/api/me", "/favicon.ico", "/favicon.svg",
+          "/api/guest"}  # GET: is guest mode on; POST: come in as a guest (only while it is on)
 # home-screen install: browsers fetch the manifest and its icons (iOS: apple-touch-icon) without cookies
 PUBLIC |= {"/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"}
 ADMIN_ONLY = [  # (method, path regex)
@@ -61,7 +62,9 @@ ADMIN_ONLY = [  # (method, path regex)
     ("DELETE", r"/api/users/.*"),
     ("GET", r"/api/feedback"),
     ("GET", r"/api/access/summary"),
+    ("POST", r"/api/guest/settings"),
 ]
+GUEST_PER_IP = (30, 60 * 60)  # new guest sessions per IP (carrier NAT puts many phones behind one address)
 USERNAME = re.compile(r"[\w.\-]{1,32}")  # \w includes CJK, so Chinese names are fine
 MIN_PASSWORD = 8
 WIDTHS = (360, 1600, 2400)
@@ -162,14 +165,19 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         except OSError as e:
             print(f"access log write failed: {e}", file=sys.stderr)
 
+    def rate_name(user: dict) -> str:
+        """Who a rate limit counts: the account, or for guests "游客" (all guests on one IP are one reader)."""
+        return "游客" if user.get("guest") else user["name"]
+
     def throttle(request: Request, mag_id: str, n: int, bucket: str):
         """Count a reader request against its bucket (per account + IP; large images and page data also per
         account). Runs before the issue lookup, so probing hidden issues counts too."""
         if is_admin(request):
             return
-        name = request.state.user["name"]
+        user = request.state.user
+        name = rate_name(user)
         checks = [(bucket, (name, guard.client_key(client_ip(request))))]
-        if bucket in ("img", "data"):
+        if bucket in ("img", "data") and not user.get("guest"):  # guests: per IP only, not one shared cap
             checks.append((bucket + "_account", (name,)))
         over = app.state.limiter.hit(checks)
         if over:
@@ -221,6 +229,39 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                         samesite="lax", secure=request.url.scheme == "https")
         return resp
 
+    # ------------------------------------------------------------------ guests
+    # With guest mode on (auth.json "guest": true, switched in 账号), the login page offers 「先随便看看」:
+    # a signed per-browser session with trial rights, no account. Rate limits treat every guest on one
+    # IP as one reader, so minting new guest cookies doesn't buy more requests.
+    guest_new: dict[str, list[float]] = {}  # client IP -> recent guest sessions handed out
+
+    @app.get("/api/guest")
+    def guest_status():
+        auth.refresh()
+        return {"enabled": auth.enabled and auth.guest}
+
+    @app.post("/api/guest")
+    def guest_enter(request: Request):
+        auth.refresh()
+        if not (auth.enabled and auth.guest):
+            raise HTTPException(404, "现在不开放游客访问")
+        ip, now = guard.client_key(client_ip(request)), time.time()
+        recent = [t for t in guest_new.get(ip, []) if now - t < GUEST_PER_IP[1]]
+        if len(recent) >= GUEST_PER_IP[0]:
+            raise HTTPException(429, "太频繁了，请过一会儿再试")
+        guest_new[ip] = recent + [now]
+        token = auth.make_guest_token()
+        resp = JSONResponse({"user": auth.read_token(token)})
+        resp.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
+                        samesite="lax", secure=request.url.scheme == "https")
+        return resp
+
+    @app.post("/api/guest/settings")
+    def guest_settings(request: Request, enabled: bool = Body(..., embed=True)):
+        accounts(request)
+        auth.set_guest(enabled)
+        return account_list()
+
     @app.post("/api/logout")
     def logout():
         resp = JSONResponse({"ok": True})
@@ -238,7 +279,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return request.state.user["name"]
 
     def account_list():
-        return {"users": [Auth.public(u) for u in auth.users.values()],
+        return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
 
@@ -550,7 +591,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if len(text) > FEEDBACK_MAX_CHARS:
             raise HTTPException(400, f"最多 {FEEDBACK_MAX_CHARS} 字")
         name, now = request.state.user["name"], time.monotonic()
-        key = (name, client_ip(request))
+        key = (rate_name(request.state.user), client_ip(request))
         entry = {"time": guard.utc_now(), "user": name,
                  "mag_id": mag_id, "title": m["title"], "page": page, "text": text}
         with feedback_lock:

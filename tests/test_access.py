@@ -273,6 +273,71 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     assert anon.post("/api/users", json={"name": "z", "password": "secret-123", "trial": True}).status_code == 401
 
 
+def test_guest_mode(twolib, tmp_path, monkeypatch):
+    """「先随便看看」: off by default; once the admin turns it on, anyone gets a per-browser trial session."""
+    app, store = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader")], translate=("1月", "2月"))
+    t_ = {m["title"]: m["id"] for m in store.magazines()}
+    jan, feb, mar = t_["SAMPLE 2026年1月号"], t_["SAMPLE 2026年2月号"], t_["OTHER 2026年3月号"]
+    admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+
+    assert anon.get("/api/guest").json() == {"enabled": False}       # off unless switched on
+    assert anon.post("/api/guest").status_code == 404
+    assert anon.post("/api/guest/settings", json={"enabled": True}).status_code == 401
+    assert amy.post("/api/guest/settings", json={"enabled": True}).status_code == 403
+    r = admin.post("/api/guest/settings", json={"enabled": True})
+    assert r.status_code == 200 and r.json()["guest"] is True
+    assert json.loads((tmp_path / "auth.json").read_text())["guest"] is True
+
+    g1, g2 = TestClient(app), TestClient(app)
+    assert g1.get("/api/guest").json() == {"enabled": True}
+    u1 = g1.post("/api/guest").json()["user"]
+    u2 = g2.post("/api/guest").json()["user"]
+    assert u1["name"].startswith("游客·") and u1["name"] != u2["name"]   # one identity per browser
+    assert u1 | {"name": ""} == {"name": "", "role": "reader", "trial": True, "guest": True}
+    assert g1.get("/api/me").json()["user"] == u1
+    cards = {m["id"]: m["available"] for m in g1.get("/api/library").json()["magazines"]}
+    assert cards == {feb: True, mar: False}                          # trial rights
+    assert g1.get(f"/api/mag/{feb}/page/0").status_code == 200
+    assert g1.get(f"/api/mag/{jan}/page/0").status_code == 404
+    for method, url, kw in [("get", "/api/users", {}), ("post", "/api/guest/settings", {"json": {"enabled": False}}),
+                            ("post", "/api/library/rescan", {}), ("get", "/api/feedback", {})]:
+        assert getattr(g1, method)(url, **kw).status_code == 403, url
+    assert g1.get("/api/reading").json() == {"last": None, "pages": {}}   # position stays in the browser
+    assert g1.post("/api/feedback", json={"mag_id": feb, "page": 0, "text": "好"}).status_code == 200
+    assert admin.get("/api/feedback").json()["feedback"][0]["user"] == u1["name"]
+    assert g1.post("/api/login", json={"name": "amy", "password": "pw-amy"}).status_code == 200  # can still log in
+    assert g1.get("/api/me").json()["user"]["name"] == "amy"
+
+    import maglens.server as server
+    monkeypatch.setattr(server, "GUEST_PER_IP", (3, 3600))           # new guest sessions per IP are capped
+    codes = [TestClient(app).post("/api/guest").status_code for _ in range(3)]
+    assert codes == [200, 429, 429]                                   # two were handed out above
+
+    # switching it off ends every guest session at once
+    assert admin.post("/api/guest/settings", json={"enabled": False}).json()["guest"] is False
+    assert g2.get("/api/library").status_code == 401 and g2.get("/api/me").json()["user"] is None
+    assert anon.post("/api/guest").status_code == 404
+
+
+def test_guests_share_one_rate_limit_per_ip(libdir, tmp_path):
+    """Fresh guest cookies don't buy more requests: every guest on one IP counts as one reader."""
+    app, store, clock = guarded_app(libdir, tmp_path)
+    Auth(tmp_path / "auth.json").set_guest(True)
+    jan, _ = ids(store)
+    limit = app.state.limiter.rules["data"][0][0]
+    for i in range(limit):
+        g = TestClient(app)
+        assert g.post("/api/guest").status_code == 200
+        assert g.get(f"/api/mag/{jan}/page/{i % 3}").status_code == 200, i
+    g = TestClient(app)
+    g.post("/api/guest")
+    assert g.get(f"/api/mag/{jan}/page/0").status_code == 429
+    amy = TestClient(app)                                             # a real account isn't affected
+    login(amy, "amy")
+    assert amy.get(f"/api/mag/{jan}/page/0").status_code == 200
+
+
 def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):
     make_app(libdir, tmp_path, users=[("boss", "admin"), ("t", "reader")])
     from maglens import users

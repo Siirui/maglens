@@ -215,6 +215,9 @@ dialog small { color: var(--ink3); font-weight: 400; }
 .ur button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 .ur button:disabled, .ur select:disabled { opacity: .45; cursor: not-allowed; }
 .uadd { display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 6px; }
+.guest-sw { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 0 0 14px; padding: 10px 12px;
+  border: 2px dashed var(--line); border-radius: 8px; cursor: pointer; }
+.guest-sw input { margin-top: 2px; flex: none; }
 .uadd #ua-role { grid-column: 1; } .uadd #ua-mags { grid-column: 2; } .uadd #ua-add { grid-column: 3; }
 .umsg { min-height: 1.4em; margin-top: 10px; font-size: 13px; color: var(--ink2); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .umsg.err { color: #c62828; }

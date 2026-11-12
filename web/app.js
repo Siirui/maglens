@@ -22,8 +22,8 @@ function setUser(user, auth, model = ME.model) {
   document.documentElement.classList.toggle("role-reader", !isAdmin());
   document.documentElement.classList.toggle("no-model", !ME.model);
   $("#user").innerHTML = auth && user
-    ? `<span class="uname">${esc(user.name)}</span>` + (isAdmin() ? `<button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
-      + `<button id="logout" title="退出登录">退出</button>` : "";
+    ? `<span class="uname">${esc(user.guest ? "游客" : user.name)}</span>` + (isAdmin() ? `<button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
+      + (user.guest ? `<button id="logout" title="用账号登录">登录</button>` : `<button id="logout" title="退出登录">退出</button>`) : "";
   if ($("#logout")) $("#logout").onclick = async () => { await fetch("/api/logout", { method: "POST" }); location.href = "/login.html"; };
   if ($("#btn-users")) $("#btn-users").onclick = openUsers;
   if ($("#btn-fb")) $("#btn-fb").onclick = openFeedback;
@@ -964,7 +964,17 @@ async function openUsers() {
   try { setUsers(await uapi("/api/users")); fillScope($("#ua-mags"), null); drawUsers(); }
   catch (e) { umsg(esc(e.message), true); }
 }
-function setUsers(j) { U.list = j.users; U.mags = (j.magazines || []).slice().sort(byIssue); }
+function setUsers(j) {
+  U.list = j.users; U.mags = (j.magazines || []).slice().sort(byIssue);
+  $("#ua-guest").checked = !!j.guest;
+}
+$("#ua-guest").onchange = async e => {
+  const on = e.target.checked;
+  try {
+    setUsers(await uapi("/api/guest/settings", "POST", { enabled: on }));
+    umsg(on ? "已开放游客访问：登录页会出现「先随便看看」" : "已关闭游客访问，游客会被退出");
+  } catch (err) { e.target.checked = !on; umsg(esc(err.message), true); }
+};
 // what a reader may open: "" = every issue, "trial" = the newest issue of each magazine (public trial
 // account, follows new issues), else one issue id (several ids only come from the CLI)
 const TRIAL_LABEL = "试读：每种最新一期";

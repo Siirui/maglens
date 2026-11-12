@@ -10,6 +10,10 @@ Accounts live in <data_dir>/auth.json (never in config.toml, which is checked in
 limits a reader to the newest translated issue of each magazine, following new issues by itself (the
 public 小红书 trial account). A reader has at most one of the two. Admins ignore both.
 
+`"guest": true` at the top level lets anyone in without an account (the login page's 「先随便看看」): each
+browser gets its own signed guest session ("游客·xxxxxxxx", not stored here) with trial-account rights.
+Turning it off ends every guest session at once.
+
 No auth.json -> auth is off and every request is treated as the local admin (the old behaviour).
 Manage accounts with `python -m maglens.users`.
 """
@@ -27,6 +31,7 @@ from pathlib import Path
 ROLES = ("admin", "reader")
 COOKIE = "maglens_session"
 SESSION_DAYS = 30
+GUEST_PREFIX = "游客·"  # "·" can't appear in an account name (USERNAME in server.py), so no clash
 _N, _R, _P = 2 ** 14, 8, 1
 
 
@@ -61,6 +66,7 @@ class Auth:
         self.path = path
         self.secret = b""
         self.users: dict[str, dict] = {}
+        self.guest = False  # anyone may come in as a guest (trial rights); off unless auth.json says so
         self._mtime: tuple | None = None
         self.ok = True  # False while auth.json is missing/unreadable but accounts are still loaded
         self._lock = threading.RLock()
@@ -117,10 +123,13 @@ class Auth:
                 raise
             text = None
         if text is None:
-            secret, users = b"", {}
+            secret, users, guest = b"", {}, False
         else:
             raw = json.loads(text)
             secret = bytes.fromhex(raw["secret"])
+            guest = raw.get("guest", False)
+            if not isinstance(guest, bool):
+                raise ValueError("guest 只能是 true 或 false")
             users = {u["name"]: u for u in raw.get("users", [])}
             for u in users.values():
                 mags, trial = u.get("mags"), u.get("trial", False)
@@ -128,12 +137,14 @@ class Auth:
                         and (mags is None or (isinstance(mags, list) and all(isinstance(x, str) for x in mags)))
                         and isinstance(trial, bool) and not (trial and mags is not None)):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
-        self.secret, self.users, self.ok = secret, users, True
+        self.secret, self.users, self.guest, self.ok = secret, users, guest, True
 
     def save(self):
         if not self.secret:
             self.secret = secrets.token_bytes(32)
         data = {"secret": self.secret.hex(), "users": sorted(self.users.values(), key=lambda u: u["name"])}
+        if self.guest:
+            data["guest"] = True
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -197,6 +208,19 @@ class Auth:
         sig = _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
         return f"{body}.{sig}"
 
+    def set_guest(self, on: bool):
+        self.guest = bool(on)
+        self.save()
+
+    def make_guest_token(self, days: int = SESSION_DAYS) -> str:
+        body = _b64(json.dumps({"g": secrets.token_hex(4), "exp": int(time.time()) + days * 86400}).encode())
+        sig = _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
+        return f"{body}.{sig}"
+
+    @staticmethod
+    def guest_user(gid: str) -> dict:
+        return {"name": GUEST_PREFIX + gid, "role": "reader", "trial": True, "guest": True}
+
     def read_token(self, token: str | None) -> dict | None:
         """Valid, unexpired token for a user that still exists -> {name, role[, mags]} (read fresh)."""
         if not token or "." not in token or not self.secret:
@@ -209,6 +233,12 @@ class Auth:
             data = json.loads(_unb64(body))
         except ValueError:
             return None
+        if not isinstance(data, dict) or not isinstance(data.get("exp", 0), (int, float)):
+            return None
+        if "g" in data:  # a guest session: valid while guest mode is on
+            gid = data["g"]
+            ok = self.guest and isinstance(gid, str) and len(gid) == 8 and data["exp"] >= time.time()
+            return self.guest_user(gid) if ok else None
         u = self.users.get(data.get("u"))
         if not u or data.get("exp", 0) < time.time() or data.get("v") != self._ver(u):
             return None

@@ -2,6 +2,18 @@
 "use strict";
 const f = document.getElementById("f"), err = document.getElementById("err");
 fetch("/api/me").then(r => r.json()).then(me => { if (me.user) location.replace("/"); }).catch(() => {});
+// guest mode (switched on by the admin): come in without an account, with trial rights
+fetch("/api/guest").then(r => r.json()).then(g => { document.getElementById("guest").hidden = !g.enabled; }).catch(() => {});
+document.getElementById("guest-go").onclick = async e => {
+  err.textContent = ""; e.target.disabled = true;
+  try {
+    const r = await fetch("/api/guest", { method: "POST" });
+    if (r.ok) return location.replace("/");
+    const detail = (await r.json().catch(() => ({}))).detail;
+    err.textContent = typeof detail === "string" ? detail : "进不去（" + r.status + "）";
+  } catch { err.textContent = "连不上服务器"; }
+  e.target.disabled = false;
+};
 f.onsubmit = async e => {
   e.preventDefault(); err.textContent = "";
   const btn = f.querySelector("button"); btn.disabled = true;

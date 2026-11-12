@@ -34,6 +34,9 @@
   button { width: 100%; margin-top: 24px; padding: 12px; font-family: var(--display); font-size: 16px; color: #fff;
     background: #111; border: 2px solid #111; border-radius: 10px; box-shadow: 3px 3px 0 var(--red); }
   .err { color: var(--accent); font-size: 13px; min-height: 18px; margin-top: 12px; }
+  .guest { margin-top: 26px; padding-top: 20px; border-top: 2px dashed var(--line); text-align: center; }
+  .guest button { margin-top: 0; color: #111; background: var(--yellow); box-shadow: 3px 3px 0 #111; }
+  .guest p { margin: 10px 0 0; font-size: 12px; color: var(--ink2); }
 </style>
 </head>
 <body class="login">
@@ -54,6 +57,10 @@
   <input id="pw" type="password" autocomplete="current-password" required>
   <button class="primary" type="submit">登录</button>
   <div class="err" id="err"></div>
+  <div class="guest" id="guest" hidden>
+    <button type="button" id="guest-go">先随便看看</button>
+    <p>不用注册，每种杂志的最新一期都能看</p>
+  </div>
 </form>
 <script src="login.js"></script>
 </body>
