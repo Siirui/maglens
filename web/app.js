@@ -95,7 +95,7 @@ async function route() {
 const RS = { server: null, timer: 0, pending: null, skew: 0, SAVE_AFTER: 1500 };
 // local single-user mode and issue-limited accounts (the shared public trial account, used by many
 // strangers) keep the position in this browser only
-const syncOn = () => ME.auth && !!ME.user && (ME.user.role === "admin" || ME.user.mags == null);  // same rule as the server
+const syncOn = () => ME.auth && !!ME.user && (ME.user.role === "admin" || (ME.user.mags == null && !ME.user.trial));  // same rule as the server
 const atMs = e => (e && Date.parse(e.at)) || 0;
 const newer = (a, b) => (!a ? b : !b ? a : atMs(b) > atMs(a) ? b : a);
 function noteSkew(r) { const d = Date.parse(r.headers.get("date")); if (d) RS.skew = d - Date.now(); }
@@ -164,14 +164,14 @@ async function showShelf() {
   const ready = lib.magazines.filter(m => m.available).length;
   $("#status").textContent = "";
   $("#shelf-head").innerHTML = isAdmin()
-    ? `${lib.magazines.length} 本` + (lib.mock ? ` · <span class="warn">模拟模式：未检测到 ANTHROPIC_API_KEY</span>` : "") +
+    ? `${lib.magazines.filter(m => !m.placeholder).length} 本` + (lib.mock ? ` · <span class="warn">模拟模式：未检测到 ANTHROPIC_API_KEY</span>` : "") +
       ` <button id="rescan" title="杂志目录：${esc(lib.dir)}">重新扫描</button>`
     : `${ready} 本可以阅读`;
   if ($("#rescan")) $("#rescan").onclick = async () => { await api("/api/library/rescan", { method: "POST" }); showShelf(); };
 
   // continue reading: the magazine read last (on this browser or, when logged in, on any device of
   // this account), at the newest page known for it
-  const openable = id => lib.magazines.find(m => m.id === id && (isAdmin() || m.available));
+  const openable = id => lib.magazines.find(m => m.id === id && canOpen(m));
   const cand = [localPos(store.get("lastMag")), server?.last].filter(e => e && openable(e.mag_id))
     .reduce((a, b) => newer(a, b), null);
   const last = cand && openable(cand.mag_id);
@@ -197,26 +197,25 @@ async function showShelf() {
   // account that reads one issue of each still leads with POPEYE), then the biggest
   const groups = new Map();
   for (const m of lib.magazines) (groups.get(m.series) || groups.set(m.series, []).get(m.series)).push(m);
-  const more = lib.more || {}, limited = !isAdmin() && (lib.user?.trial || lib.user?.mags != null);
-  const readable = mags => mags.filter(m => m.available).length;
+  const more = lib.more || {};
+  // what this account is told about issues it can't open
+  closedWord = isAdmin() ? "还没翻译" : lib.user?.trial ? "试读不开放" : lib.user?.mags != null ? "不开放" : "还没翻译";
   const total = mags => mags.filter(m => !m.placeholder).length + (more[mags[0].series] || 0) + (mags.some(m => m.placeholder) ? 1 : 0);
   const finished = s => (lib.ready || {})[s] || 0;
   const series = [...groups.values()].sort((a, b) => finished(b[0].series) - finished(a[0].series) || total(b) - total(a));
   const count = mags => `${total(mags)}`;
   const moreCard = mags => {
     const n = more[mags[0].series];
-    if (!n) return "";
-    const has = mags.some(m => !m.placeholder);  // a real cover in front of it: "往期", else "还有"
-    return `<div class="card more" aria-label="${has ? "往期" : "还有"} ${n} 期，${limited ? "试读不开放" : "还没翻译"}">
+    return n ? `<div class="card more" aria-label="还有 ${n} 期，${closedWord}">
       <div class="ph"><span class="n">${n}</span><span>期</span></div>
-      <div class="t">${has ? "往期" : "还有"} ${n} 期</div>
-      <div class="s">${limited ? "试读不开放" : "还没翻译"}</div>
-    </div>`;
+      <div class="t">还有 ${n} 期</div>
+      <div class="s">${closedWord}</div>
+    </div>` : "";
   };
   $("#grid").innerHTML = series.length ? `
     <nav class="mags" aria-label="杂志目录">
       <div class="mags-k">${series.length} 种杂志</div>
-      <div class="chips">${series.map((mags, i) => `<button type="button" class="chip${isAdmin() || readable(mags) ? "" : " soon"}"
+      <div class="chips">${series.map((mags, i) => `<button type="button" class="chip${mags.some(canOpen) ? "" : " soon"}"
         data-to="ser-${i}">${esc(seriesName(mags[0]))}<span class="n">${count(mags)}</span></button>`).join("")}</div>
     </nav>` + series.map((mags, i) => `
     <section class="series" id="ser-${i}">
@@ -230,13 +229,17 @@ async function showShelf() {
     b.onclick = () => document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+// placeholders are known by name only (no pages here); `locked` ones are translated but not for this account
+const canOpen = m => m.available || (isAdmin() && !m.placeholder);
+let closedWord = "还没翻译";
 function card(m) {
-  const open = m.available || (isAdmin() && !m.placeholder);  // placeholders: known by name only
+  const open = canOpen(m);
   return `
     <${open ? "a" : "div"} class="card${open ? "" : " soon"}" data-id="${m.id}" ${open ? `href="#/m/${m.id}"` : ""}>
-      ${open ? `<img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">` : `<div class="ph">COMING SOON</div>`}
+      ${open ? `<img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">`
+        : `<div class="ph">${m.locked ? esc(closedWord) : "COMING SOON"}</div>`}
       <div class="t">${esc(issueName(m))}</div>
-      <div class="s">${cardLine(m)}</div>
+      <div class="s">${m.locked ? `${esc(seriesName(m))} · ${esc(closedWord)}` : cardLine(m)}</div>
       ${isAdmin() && !m.available ? `<div class="prog"><i style="width:${(100 * m.done / m.pages).toFixed(1)}%"></i></div>` : ""}
     </${open ? "a" : "div"}>`;
 }

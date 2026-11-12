@@ -76,9 +76,10 @@ class Store:
         return [r for r in rows if (r["path"] and Path(r["path"]).exists())
                 or (self.pages_dir and (self.pages_dir / r["id"]).is_dir())]
 
-    def catalog(self) -> list[dict]:
-        """Issues known only by name (published deployments): never openable, shown as not translated yet."""
-        have = {m["id"] for m in self.magazines()}
+    def catalog(self, have: set[str] | None = None) -> list[dict]:
+        """Issues known only by name (published deployments): never openable, shown as not translated yet.
+        `have`: ids of self.magazines() if the caller already has them."""
+        have = {m["id"] for m in self.magazines()} if have is None else have
         return [r for r in self._q("SELECT id, title, series, pages FROM catalog ORDER BY title") if r["id"] not in have]
 
     def covers(self) -> dict[str, int]:

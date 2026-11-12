@@ -169,24 +169,27 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 log_access(request, mag_id, n, "limited:" + over[0])
             raise HTTPException(429, guard.TOO_FAST, headers={"Retry-After": str(over[1])})
 
-    def trial_ids() -> set[str]:
+    def trial_ids(mags: list[dict]) -> set[str]:
         """The newest finished issue of each series: all a trial account may open (follows new issues)."""
         best: dict[str, tuple] = {}
-        for m in store.magazines():
+        for m in mags:
             if available(m):
                 k = (library.issue_key(m["title"]), m["title"])
                 if m["series"] not in best or k > best[m["series"]][0]:
                     best[m["series"]] = (k, m["id"])
         return {v[1] for v in best.values()}
 
-    def can_see(request: Request, mag_id: str) -> bool:
+    def can_see(request: Request, mag_id: str, mags: list[dict] | None = None) -> bool:
         """Readers can be limited to some issues (auth.json `mags`) or be a trial account (`trial`: the newest
-        issue of each magazine); admins see everything."""
+        issue of each magazine); admins see everything. `mags`: store.magazines() if the caller has it."""
         user = request.state.user or {}
         if user.get("role") == "admin":
             return True
         if user.get("trial"):
-            return mag_id in trial_ids()
+            ids = getattr(request.state, "trial_ids", None)  # once per request
+            if ids is None:
+                ids = request.state.trial_ids = trial_ids(store.magazines() if mags is None else mags)
+            return mag_id in ids
         return user.get("mags") is None or mag_id in user["mags"]
 
     @app.get("/api/me")
@@ -334,8 +337,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if not m:
             raise HTTPException(404, "magazine not found")
         if request is not None and not is_admin(request):
-            info = next((x for x in store.magazines() if x["id"] == mag_id), None)
-            if not info or not available(info) or not can_see(request, mag_id):
+            mags = store.magazines()
+            info = next((x for x in mags if x["id"] == mag_id), None)
+            if not info or not available(info) or not can_see(request, mag_id, mags):
                 raise HTTPException(404, "magazine not available yet")
         return m
 
@@ -343,29 +347,32 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return {"id": m["id"], "title": m["title"], "series": m["series"], "pages": m["pages"],
                 "aspect": m["aspect"], "done": m["done"], "available": available(m), "cover": m.get("cover", 0)}
 
-    def visible_mags(request: Request) -> list[dict]:
+    def visible_mags(request: Request, mags: list[dict] | None = None) -> list[dict]:
         """Issues this account can open (admins: every issue on this machine, finished or not)."""
+        mags = store.magazines() if mags is None else mags
         covers = store.covers()
-        mags = [{**m, "cover": covers.get(m["id"], 0)} for m in store.magazines()]
         if is_admin(request):
-            return [{**m, "available": available(m)} for m in mags]
-        return [reader_mag(m) for m in mags if available(m) and can_see(request, m["id"])]
+            return [{**m, "cover": covers.get(m["id"], 0), "available": available(m)} for m in mags]
+        return [reader_mag({**m, "cover": covers.get(m["id"], 0)}) for m in mags
+                if available(m) and can_see(request, m["id"], mags)]
 
     def shelf(request: Request) -> tuple[list[dict], dict[str, int], dict[str, int]]:
         """Cards for the shelf, plus per series how many more issues exist that this account can't open (not
-        translated yet, or outside a trial / limited account): shown as one "往期 N 期" card, so every
+        translated yet, or outside a trial / limited account): shown as one "还有 N 期" card, so every
         magazine is listed without a wall of locked covers. A series with nothing to open gets one
-        placeholder card (its newest issue, "即将上线")."""
-        cards = visible_mags(request)
+        placeholder card (its newest issue): "即将上线" when nothing of it is translated, `locked` when it is
+        but this account may not open it."""
+        mags = store.magazines()
+        cards = visible_mags(request, mags)
         # finished issues per series, for every account: the shelf leads with the magazines we read most
         ready: dict[str, int] = {}
-        for m in store.magazines():
+        for m in mags:
             if available(m):
                 ready[m["series"]] = ready.get(m["series"], 0) + 1
         if not is_admin(request) and not cfg.reader_show_incomplete:
             return cards, {}, ready
         shown = {m["id"] for m in cards}
-        rest = store.catalog() + [m for m in store.magazines() if m["id"] not in shown]
+        rest = store.catalog({m["id"] for m in mags}) + [m for m in mags if m["id"] not in shown]
         have, more = {m["series"] for m in cards}, {}
         for m in sorted(rest, key=lambda m: (library.issue_key(m["title"]), m["title"]), reverse=True):
             if m["series"] in have:
@@ -373,7 +380,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             else:
                 have.add(m["series"])
                 cards.append({"id": m["id"], "title": m["title"], "series": m["series"], "pages": m["pages"],
-                              "done": 0, "available": False, "cover": 0, "placeholder": True})
+                              "done": 0, "available": False, "cover": 0, "placeholder": True,
+                              "locked": bool(ready.get(m["series"]))})
         return cards, more, ready
 
     @app.get("/api/library")

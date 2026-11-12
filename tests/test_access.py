@@ -235,6 +235,16 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     Auth(tmp_path / "b" / "auth.json").set_mags("t", None, trial=True)
     login(t2, "t")
     assert cards(t2) == {jan: True, mar: False} and t2.get("/api/library").json()["more"] == {"sample": 1}
+    assert [m.get("locked") for m in t2.get("/api/library").json()["magazines"] if m["id"] == mar] == [False]
+
+    # a magazine that is translated but outside a limited account's scope is "locked", not "即将上线"
+    app3, _ = make_app(twolib, tmp_path / "c", users=[("one", "reader")], translate=("1月", "2月", "3月"))
+    Auth(tmp_path / "c" / "auth.json").set_mags("one", [jan])
+    one = TestClient(app3)
+    login(one, "one")
+    lib3 = one.get("/api/library").json()
+    assert {m["id"]: m.get("locked") for m in lib3["magazines"]} == {jan: None, mar: True}
+    assert lib3["more"] == {"sample": 1} and one.get(f"/api/mag/{mar}").status_code == 404
 
     # admin sets it from the web; it survives a password reset, not a switch to admin
     scope = lambda r: {u["name"]: (u.get("mags"), u.get("trial", False)) for u in r.json()["users"]}
