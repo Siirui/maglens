@@ -437,12 +437,13 @@ def test_invite_codes(twolib, tmp_path):
     admin.delete("/api/users/mia")                                    # the record (and the slot) stays
     [inv] = admin.get("/api/users").json()["invites"]
     assert inv["used"] == ["lily", "mia（已删除）"] and not inv["open"]
+    assert sign(TestClient(app), "Lily").status_code == 400            # looks like an existing account
     assert admin.post(f"/api/invites/{code.lower()[:4]}-{code.lower()[4:]}", json={"disabled": True}).status_code == 200
     g = TestClient(app)                                               # a guest can sign up and becomes the account
     app.state.auth.set_guest(True)
     assert g.post("/api/guest", headers=GH).status_code == 200
     big = admin.post("/api/invites", json={"max": 5, "days": 7}).json()
-    assert big["new"] == big["invites"][0]["code"] or big["new"] in {i["code"] for i in big["invites"]}
+    assert big["new"] == big["invites"][0]["code"]                  # newest first, and the one just made
     assert sign(g, "mia2", k=big["new"]).status_code == 200 and g.get("/api/me").json()["user"]["name"] == "mia2"
 
     # the admin can widen a signed-up account, and stop a code (accounts made with it stay)
@@ -500,6 +501,18 @@ def test_account_saves_never_drop_what_another_process_saved(tmp_path):
         Auth(tmp_path / "auth.json").redeem(code, "lily", "another-pw")
     with pytest.raises(ValueError):
         server.redeem(code, "nopw")                                  # no password: refused, not ""
+
+
+def test_removed_account_cant_sign_up_again_with_the_same_code(tmp_path):
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("boss", "pw-boss-123", "admin")
+    code = a.create_invite(5, 7)["code"]
+    a.redeem(code, "mia", "secret-123")
+    a.remove_user("mia")
+    with pytest.raises(ValueError):
+        a.redeem(code, "mia", "secret-123")
+    with pytest.raises(KeyError):                                     # a reset can't bring a removed account back
+        a.set_mags("mia", None)
 
 
 def test_hand_written_invite_codes_are_normalised(tmp_path):

@@ -23,7 +23,8 @@ from pydantic import BaseModel, StrictBool
 
 from . import guard, library, render
 from .reading import ReadingState
-from .auth import BAD_NAME, COOKIE, ROLES, SESSION_DAYS, Auth, InviteError, hash_password, name_ok, norm_code
+from .auth import (BAD_NAME, COOKIE, INVITE_MAX, MIN_PASSWORD, ROLES, SESSION_DAYS, Auth, InviteError, hash_password,
+                   name_ok, norm_code)
 from .config import ROOT, Config
 from .extract import make_engine
 from .jobs import Jobs
@@ -66,7 +67,6 @@ ADMIN_ONLY = [  # (method, path regex)
     ("POST", r"/api/guest/settings"),
     ("POST", r"/api/invites(/.*)?"),
 ]
-MIN_PASSWORD = 8
 WIDTHS = (360, 1600, 2400)
 LOGIN_MAX_FAILURES, LOGIN_WINDOW = 10, 15 * 60  # per client IP
 FEEDBACK_MAX_CHARS = 1000
@@ -299,15 +299,15 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, BAD_NAME)
         if over := app.state.limiter.hit([("register_try_ip", (ip,))]):  # every real try: codes can't be guessed
             raise HTTPException(429, "试得太多了，请过一会儿再试", headers={"Retry-After": str(over[1])})
-        if over := app.state.limiter.hit([("register_ip", (ip,))], record=False):  # full today: no hash spent
-            raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来", headers={"Retry-After": str(over[1])})
+        def daily_cap():  # accounts made from this network today
+            if over := app.state.limiter.hit([("register_ip", (ip,))], record=False):
+                raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来", headers={"Retry-After": str(over[1])})
+        daily_cap()  # full today: no password hash spent
         try:
             auth.check_signup(code, name)  # wrong code / taken name: no password hash spent
             pw_hash = hash_password(password)  # slow: outside both locks
             with register_lock:  # daily cap check, sign-up and count as one step: parallel requests can't slip past
-                if over := app.state.limiter.hit([("register_ip", (ip,))], record=False):
-                    raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来",
-                                        headers={"Retry-After": str(over[1])})
+                daily_cap()
                 user = auth.redeem(code, name, pw_hash=pw_hash)
                 app.state.limiter.hit([("register_ip", (ip,))])  # counted once the account exists
         except InviteError as e:
@@ -318,8 +318,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.post("/api/invites")
     def invites_add(request: Request, body: NewInvite):
         accounts(request)
-        if not (1 <= body.max <= 1000 and 1 <= body.days <= 365):
-            raise HTTPException(400, "名额 1–1000 个，有效期 1–365 天")
+        if not (1 <= body.max <= INVITE_MAX and 1 <= body.days <= 365):
+            raise HTTPException(400, f"名额 1–{INVITE_MAX} 个，有效期 1–365 天")
         new = auth.create_invite(body.max, body.days, body.note)
         return {**account_list(), "new": new["code"]}
 
@@ -364,7 +364,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def account_list():
         now = time.time()
         invites = [{**i, "used": list(i["used"]), "open": Auth.invite_open(i, now), "state": Auth.invite_state(i, now)}
-                   for i in sorted(auth.invites.values(), key=lambda i: i["created"], reverse=True)]
+                   for i in reversed(sorted(auth.invites.values(), key=lambda i: i["created"]))]  # newest first, also in one second
         return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open, "invites": invites,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
@@ -412,7 +412,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if role not in ROLES:
             raise HTTPException(400, "角色只能是 reader 或 admin")
         check_password(password)
-        auth.set_user(name, password, role, *check_scope(mags, trial, role))
+        try:
+            auth.set_user(name, password, role, *check_scope(mags, trial, role))
+        except ValueError as e:  # e.g. someone signed up with this name just now
+            raise HTTPException(409, str(e))
         return account_list()
 
     @app.post("/api/users/{name}/password")
@@ -420,7 +423,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         me_name = accounts(request)
         u = existing(name)
         check_password(password)
-        auth.set_user(name, password, u["role"], u.get("mags"), u.get("trial", False))  # also logs out old sessions
+        try:  # also logs out old sessions
+            auth.set_user(name, password, u["role"], u.get("mags"), u.get("trial", False))
+        except KeyError:
+            raise HTTPException(404, f"没有这个账号：{name}")
         resp = JSONResponse(account_list())
         if name == me_name:  # keep the admin who changed their own password logged in
             with_session(resp, request, auth.make_token(u))
@@ -434,7 +440,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "角色只能是 reader 或 admin")
         if name == me_name and role != "admin":
             raise HTTPException(400, "不能取消自己的管理员身份")
-        auth.set_role(name, role)
+        try:
+            auth.set_role(name, role)
+        except KeyError:
+            raise HTTPException(404, f"没有这个账号：{name}")
         return account_list()
 
     @app.post("/api/users/{name}/mags")
@@ -446,7 +455,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         u = existing(name)
         if u["role"] == "admin":
             raise HTTPException(400, "管理员可以看所有杂志")
-        auth.set_mags(name, *check_scope(mags, trial, u["role"]))
+        try:
+            auth.set_mags(name, *check_scope(mags, trial, u["role"]))
+        except KeyError:
+            raise HTTPException(404, f"没有这个账号：{name}")
         return account_list()
 
     @app.delete("/api/users/{name}")

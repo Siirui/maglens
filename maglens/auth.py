@@ -31,6 +31,7 @@ import re
 import secrets
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 ROLES = ("admin", "reader")
@@ -38,10 +39,17 @@ COOKIE = "maglens_session"
 SESSION_DAYS = 30
 USERNAME = re.compile(r"[\w.\-]{1,32}")  # \w includes CJK, so Chinese names are fine
 BAD_NAME = "用户名 1–32 个字符，只能用中英文、数字和 . _ -"
+MIN_PASSWORD = 8
+INVITE_MAX, INVITE_NOTE = 1000, 60  # bounds for an invite: people per code, note length
 
 
 def name_ok(name: str) -> bool:
     return bool(USERNAME.fullmatch(name))
+
+
+def name_key(name: str) -> str:
+    """How a name looks: 'Boss' and fullwidth 'ｂｏｓｓ' both look like 'boss' (not every look-alike)."""
+    return unicodedata.normalize("NFKC", name).casefold()
 
 
 GUEST_PREFIX = "游客·"  # "·" can't appear in an account name (USERNAME), so a guest never looks like one
@@ -64,8 +72,9 @@ def _valid_invite(inv) -> bool:
     if not isinstance(inv, dict):
         return False
     used = inv.get("used", [])
-    return (isinstance(inv.get("code"), str) and norm_code(inv["code"]) != "" and isinstance(inv.get("note", ""), str)
-            and isinstance(inv.get("max"), int) and not isinstance(inv["max"], bool) and inv["max"] >= 1
+    return (isinstance(inv.get("code"), str) and norm_code(inv["code"]) != ""
+            and isinstance(inv.get("note", ""), str) and len(inv.get("note", "")) <= INVITE_NOTE
+            and isinstance(inv.get("max"), int) and not isinstance(inv["max"], bool) and 1 <= inv["max"] <= INVITE_MAX
             and num(inv.get("expires")) and num(inv.get("created", 0))
             and isinstance(used, list) and all(isinstance(x, str) for x in used)
             and isinstance(inv.get("disabled", False), bool))
@@ -214,16 +223,24 @@ class Auth:
             raise ValueError(BAD_NAME)
         pw_hash = hash_password(password)  # slow: outside the lock
 
-        def change():
+        def change():  # auth.json was just re-read: check again what we decided above
             if new and name in self.users:  # someone signed up with this name while we were hashing
                 raise ValueError(f"账号已存在：{name}")
+            if not new and name not in self.users:  # removed meanwhile: a password reset mustn't bring it back
+                raise KeyError(name)
             self.users[name] = {"name": name, "hash": pw_hash, "role": role}
             self._scope(self.users[name], mags, trial)
         self._commit(change)
 
     def set_mags(self, name: str, mags: list[str] | None, trial: bool = False):
         """None (and not trial) = every issue."""
-        self._commit(lambda: self._scope(self.users[name], mags, trial))
+        self._commit(lambda: self._scope(self._user(name), mags, trial))
+
+    def _user(self, name: str) -> dict:
+        """An account that must exist; KeyError if another process removed it meanwhile."""
+        if name not in self.users:
+            raise KeyError(name)
+        return self.users[name]
 
     def set_role(self, name: str, role: str):
         """An admin sees everything, so becoming one drops any issue limit."""
@@ -231,7 +248,7 @@ class Auth:
             raise ValueError(f"role must be one of {ROLES}")
 
         def change():
-            u = self.users[name]
+            u = self._user(name)
             u["role"] = role
             if role == "admin":
                 u.pop("mags", None)
@@ -349,8 +366,7 @@ class Auth:
 
     @staticmethod
     def invite_open(inv: dict, now: float | None = None) -> bool:
-        return (not inv["disabled"] and len(inv["used"]) < inv["max"]
-                and (now if now is not None else time.time()) < inv["expires"])
+        return Auth.invite_state(inv, now) == "可用"
 
     @staticmethod
     def invite_state(inv: dict, now: float | None = None) -> str:
@@ -366,16 +382,19 @@ class Auth:
             inv = self.invites.get(norm_code(code))
             if not inv or not self.invite_open(inv):
                 raise InviteError("邀请码不对，或者已经用完 / 过期了")
-            if name in self.users:
+            key = name_key(name)
+            if any(name_key(u) == key for u in self.users):  # also 'Boss' / 'ｂｏｓｓ' next to 'boss'
                 raise InviteError("这个用户名已经有人用了，换一个吧")
+            if any(u.endswith("（已删除）") and name_key(u[:-len("（已删除）")]) == key for u in inv["used"]):
+                raise InviteError("这个邀请码不能再用这个名字注册")  # removed by the admin: not back in the same way
             return inv
 
     def redeem(self, code: str, name: str, password: str | None = None, pw_hash: str | None = None) -> dict:
         """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person).
         Pass `pw_hash` (from hash_password, done outside any lock) to keep the slow part out of the caller's lock."""
         if pw_hash is None:
-            if not password or len(password) < 8:  # same minimum as the API, also for any other caller
-                raise InviteError("密码至少 8 位")
+            if not password or len(password) < MIN_PASSWORD:  # same minimum as the API, for any caller
+                raise InviteError(f"密码至少 {MIN_PASSWORD} 位")
             self.check_signup(code, name)  # wrong codes and taken names never cost a password hash
             pw_hash = hash_password(password)
 
