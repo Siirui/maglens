@@ -148,7 +148,8 @@ html.has-wm .pg::before { content: ""; position: absolute; inset: 0; pointer-eve
 .phead .kind { font-size: 11px; color: var(--ink3); border: 1px solid var(--line); padding: 1px 6px; border-radius: 10px; }
 .phead .meta { margin-left: auto; font-size: 11px; color: var(--ink3); }
 .summary { font-size: 13px; color: var(--ink2); background: var(--bg); padding: 8px 12px; border-radius: 6px; margin-bottom: 16px; }
-.blk { padding: 8px 10px; margin: 0 -10px 4px; border-radius: 6px; border-left: 3px solid transparent; cursor: pointer; }
+.blk { padding: 8px 10px; margin: 0 -10px 4px; border-radius: 6px; border-left: 3px solid transparent; cursor: pointer;
+  overflow-wrap: break-word; overflow-wrap: anywhere; }  /* long unspaced runs, e.g. "UK5.0(23.5cm)/UK5.5(24.0cm)/…" */
 .blk:hover { background: var(--bg); }
 .blk.active { background: var(--hl); border-left-color: var(--hl-line); }
 .blk .tag { font-size: 10.5px; color: var(--ink3); letter-spacing: .05em; margin-bottom: 2px; }
@@ -329,7 +330,8 @@ html.sheet-ui .phead { margin-top: 0; }
 
 /* tap mode: a bubble with the passage's translation, right on the page */
 #bubble { position: absolute; left: 10px; right: 10px; z-index: 5; max-height: 45%; overflow: auto; padding: 10px 14px 12px;
-  background: var(--paper); color: var(--ink); border: 2px solid var(--hard); border-radius: 14px; box-shadow: 4px 4px 0 var(--hard); }
+  background: var(--paper); color: var(--ink); border: 2px solid var(--hard); border-radius: 14px; box-shadow: 4px 4px 0 var(--hard);
+  overflow-wrap: break-word; overflow-wrap: anywhere; }
 #bubble .bt { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; }
 #bubble .bt .grow { flex: 1; }
 #bubble .x { border: 0; padding: 2px 4px; font-size: 16px; color: var(--ink2); }

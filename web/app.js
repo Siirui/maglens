@@ -46,6 +46,8 @@ function setWatermark(text) {
   root.style.setProperty("--wm", `url("data:image/svg+xml,${encodeURIComponent(svg)}")`);
 }
 const esc = s => (s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+// passage text: escaped, and long slash lists ("UK5.0(23.5cm)/UK5.5(24.0cm)/…") may wrap after each slash
+const txt = s => esc(s).replace(/[/／]/g, "$&<wbr>");
 const store = {
   get(k, d) { try { const v = localStorage.getItem("maglens." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
   set(k, v) { try { localStorage.setItem("maglens." + k, JSON.stringify(v)); } catch {} },
@@ -585,9 +587,9 @@ function drawPanel(n, r) {
   const blocks = d.blocks.filter(b => !trivial(b)).map(b => `
     <div class="blk t-${b.type}" data-id="${b.id}" data-page="${n}">
       <div class="tag">${TYPE_LABEL[b.type] || b.type}${b.supplement ? `<span class="sup">补漏</span>` : ""}</div>
-      <div class="zh">${esc(b.zh)}</div>
-      ${showJa(b) ? `<div class="ja" lang="ja">${esc(b.ja)}</div>` : ""}
-      ${showNote(b.note) ? `<div class="note">${esc(b.note)}</div>` : ""}
+      <div class="zh">${txt(b.zh)}</div>
+      ${showJa(b) ? `<div class="ja" lang="ja">${txt(b.ja)}</div>` : ""}
+      ${showNote(b.note) ? `<div class="note">${txt(b.note)}</div>` : ""}
     </div>`).join("");
   // readers only get the AI page summary when the page has no text of its own (e.g. a photo page)
   const hasText = d.blocks.some(readable);
@@ -707,9 +709,9 @@ function showBubble(n, id, el) {
   bub.innerHTML = `<div class="bt"><span>P.${n + 1}</span><span class="grow"></span><button type="button" class="x" aria-label="关闭">✕</button></div>
     <div class="zh"></div>${hasJa ? `<div class="ja" lang="ja" hidden></div><div class="more">点一下看原文</div>` : ""}
     ${showNote(b.note) ? `<div class="note"></div>` : ""}`;
-  bub.querySelector(".zh").textContent = b.zh;
-  if (hasJa) bub.querySelector(".ja").textContent = b.ja;
-  if (bub.querySelector(".note")) bub.querySelector(".note").textContent = b.note;
+  bub.querySelector(".zh").innerHTML = txt(b.zh);
+  if (hasJa) bub.querySelector(".ja").innerHTML = txt(b.ja);
+  if (bub.querySelector(".note")) bub.querySelector(".note").innerHTML = txt(b.note);
   left.appendChild(bub);
   const r = el.getBoundingClientRect(), L = left.getBoundingClientRect();
   const room = L.height - (parseFloat($("#reader").style.getPropertyValue("--peek")) || 64);
