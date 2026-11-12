@@ -42,7 +42,8 @@ def render_webp(pdf: Path, n: int, w: int, out: Path):
     return True
 
 
-def build_db(src: Store, mags: list[dict], dest: Path):
+def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ()):
+    """`catalog`: issues not exported (not translated yet). Only their names go in, so the shelf can list them."""
     tmp = dest.with_suffix(".tmp")
     tmp.unlink(missing_ok=True)
     db = sqlite3.connect(tmp)
@@ -64,6 +65,9 @@ def build_db(src: Store, mags: list[dict], dest: Path):
             if s == "error":
                 db.execute("INSERT INTO pages (mag_id,page,status,error,cost,updated) VALUES (?,?,?,?,0,?)",
                            (m["id"], p, "error", "no translation", time.time()))
+    for m in catalog:
+        db.execute("INSERT OR REPLACE INTO catalog (id,title,series,pages) VALUES (?,?,?,?)",
+                   (m["id"], m["title"].strip(), m["series"], m["pages"]))
     for series in {m["series"] for m in mags}:
         for t in src.glossary(series):
             db.execute("INSERT OR REPLACE INTO glossary VALUES (?,?,?,?,?,?)",
@@ -86,6 +90,7 @@ def main(argv=None):
     cfg = load_config(library_dir=a.dir, data_dir=a.data_dir)
     src = Store(cfg.db_path)
     mags = library.scan_all(cfg, src)
+    unfinished = [m for m in mags if not available(m)]
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
     if not a.include_unfinished:
@@ -105,7 +110,8 @@ def main(argv=None):
             made = sum(pool.map(lambda j: render_webp(pdf, j[0], j[1], d / f"{j[0]:04d}_{j[1]}.webp"), jobs))
         size = sum(f.stat().st_size for f in d.iterdir()) / 1e6
         print(f"{m['title'].strip()}: {m['pages']} 页，新渲染 {made} 张，{size:.0f} MB，{time.time() - t0:.0f}s")
-    build_db(src, mags, out / "maglens.sqlite3")
+    exported = {m["id"] for m in mags}
+    build_db(src, mags, out / "maglens.sqlite3", [m for m in unfinished if m["id"] not in exported])
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
     print(f"完成：{len(mags)} 本 → {out}（页面图共 {total:.2f} GB）")
 

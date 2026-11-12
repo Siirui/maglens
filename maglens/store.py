@@ -24,6 +24,11 @@ CREATE TABLE IF NOT EXISTS glossary (
 CREATE TABLE IF NOT EXISTS batches (
   id TEXT PRIMARY KEY, mag_id TEXT, status TEXT, created REAL, pages TEXT
 );
+-- Published deployments only: issues that exist but aren't exported yet (no pages, no images), so the
+-- shelf can still show every magazine and how many issues it has.
+CREATE TABLE IF NOT EXISTS catalog (
+  id TEXT PRIMARY KEY, title TEXT, series TEXT, pages INTEGER
+);
 """
 
 
@@ -70,6 +75,11 @@ class Store:
                        "WHERE p.mag_id=m.id) AS cost FROM magazines m ORDER BY title")
         return [r for r in rows if (r["path"] and Path(r["path"]).exists())
                 or (self.pages_dir and (self.pages_dir / r["id"]).is_dir())]
+
+    def catalog(self) -> list[dict]:
+        """Issues known only by name (published deployments): never openable, shown as not translated yet."""
+        have = {m["id"] for m in self.magazines()}
+        return [r for r in self._q("SELECT id, title, series, pages FROM catalog ORDER BY title") if r["id"] not in have]
 
     def covers(self) -> dict[str, int]:
         """Front-cover page per magazine: page 0 if the model called it a cover, otherwise the first

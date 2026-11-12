@@ -45,6 +45,7 @@ def main(argv=None):
     s = sub.add_parser("scope", help="限定读者能看的杂志（不填 id 就是全部）")
     s.add_argument("name")
     s.add_argument("mags", nargs="*", help="杂志 id（list 里能看到）")
+    s.add_argument("--trial", action="store_true", help="试读：只能看每种杂志最新翻完的一期，出新刊自动跟着换")
     sub.add_parser("list", help="列出账号和杂志 id")
     args = ap.parse_args(argv)
 
@@ -52,14 +53,16 @@ def main(argv=None):
     auth = Auth(cfg.data_dir / "auth.json")
     if args.cmd == "add":
         old = auth.users.get(args.name, {})
-        mags = old.get("mags") if args.role == "reader" else None  # re-adding keeps an issue limit
-        auth.set_user(args.name, _ask_password(), args.role, mags)
-        print(f"已保存 {args.name}（{args.role}） → {auth.path}" + ("" if mags is None else f"，仍然只能看：{' '.join(mags) or '（无）'}"))
+        reader = args.role == "reader"  # re-adding keeps an issue limit
+        mags, trial = (old.get("mags"), old.get("trial", False)) if reader else (None, False)
+        auth.set_user(args.name, _ask_password(), args.role, mags, trial)
+        print(f"已保存 {args.name}（{args.role}） → {auth.path}" + ("，仍然是试读账号" if trial else
+              "" if mags is None else f"，仍然只能看：{' '.join(mags) or '（无）'}"))
     elif args.cmd == "passwd":
         if args.name not in auth.users:
             sys.exit(f"没有这个账号：{args.name}")
         u = auth.users[args.name]
-        auth.set_user(args.name, _ask_password(), u["role"], u.get("mags"))
+        auth.set_user(args.name, _ask_password(), u["role"], u.get("mags"), u.get("trial", False))
         print("密码已更新")
     elif args.cmd == "remove":
         if auth.remove_user(args.name):
@@ -72,6 +75,8 @@ def main(argv=None):
             sys.exit(f"没有这个账号：{args.name}")
         if auth.users[args.name]["role"] == "admin":
             sys.exit("管理员可以看所有杂志，不需要限定")
+        if args.trial and args.mags:
+            sys.exit("--trial 和杂志 id 只能二选一")
         if args.mags:
             from .store import Store, available
             known = ({m["id"] for m in Store(cfg.db_path, pages_dir=cfg.data_dir / "pages").magazines()
@@ -79,13 +84,14 @@ def main(argv=None):
             bad = [x for x in args.mags if x not in known]
             if bad:
                 sys.exit(f"没有这些已翻完的杂志 id：{' '.join(bad)}（用 list 查看）")
-        auth.set_mags(args.name, args.mags or None)
-        print(f"{args.name} 可以看：{' '.join(args.mags) if args.mags else '全部'}")
+        auth.set_mags(args.name, args.mags or None, args.trial)
+        print(f"{args.name} 可以看：" + ("每种杂志最新的一期（试读）" if args.trial else ' '.join(args.mags) if args.mags else '全部'))
     else:
         if not auth.users:
             print("还没有账号（未启用登录，本地访问时所有人都是管理员）")
         for u in auth.users.values():
-            print(f"{u['name']}\t{u['role']}\t{'全部' if u.get('mags') is None else ' '.join(u['mags']) or '（无）'}")
+            scope = "试读（每种最新一期）" if u.get("trial") else "全部" if u.get("mags") is None else " ".join(u["mags"]) or "（无）"
+            print(f"{u['name']}\t{u['role']}\t{scope}")
         if cfg.db_path.exists():
             from .store import Store
             print("\n杂志 id：")

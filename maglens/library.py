@@ -35,6 +35,17 @@ def guess_series(title: str) -> str:
     return re.split(r"[\s_\-\d（(]", title.strip(), maxsplit=1)[0].lower() or title.lower()
 
 
+def issue_key(title: str) -> tuple[int, int, int]:
+    """'popeye2026.11' / 'POPEYE 2026.08' / '2026年 06月号' -> (2026, 11, 0); 'BRUTUS No.1061' -> (0, 0, 1061).
+    Neither (specials) -> (0, 0, 0). Sorting descending puts the newest issue first. Keep in step with
+    issueKey/issueNo in web/app.js."""
+    m = re.search(r"(20\d\d)\D{0,3}?(\d{1,2})(?!\d)", title)
+    if m:
+        return int(m.group(1)), int(m.group(2)), 0
+    n = re.search(r"\bNo\.?\s*(\d+)", title, re.I)
+    return 0, 0, int(n.group(1)) if n else 0
+
+
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
 
 

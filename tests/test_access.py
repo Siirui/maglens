@@ -159,7 +159,8 @@ def test_reader_vs_admin(libdir, tmp_path):
     assert lib["user"] == {"name": "amy", "role": "reader"}
     assert not {"dir", "total_cost", "model"} & lib.keys()
     by_id = {m["id"]: m for m in lib["magazines"]}
-    assert by_id[done]["available"] and not by_id[todo]["available"] and "cost" not in by_id[done]
+    assert by_id[done]["available"] and "cost" not in by_id[done]
+    assert todo not in by_id and lib["more"] == {"sample": 1}            # unfinished: counted, not a card
     page = c.get(f"/api/mag/{done}/page/1").json()
     assert page["status"] == "done" and "cost" not in page
     assert c.get(f"/api/mag/{todo}/page/0").status_code == 404           # unfinished issue: not openable
@@ -194,6 +195,79 @@ def test_reader_hide_incomplete(libdir, tmp_path):
     assert [m["title"] for m in c.get("/api/library").json()["magazines"]] == ["SAMPLE 2026年1月号"]
 
 
+@pytest.fixture(scope="module")
+def twolib(tmp_path_factory):
+    """Two magazines: SAMPLE (Jan, Feb) and OTHER (Mar)."""
+    d = tmp_path_factory.mktemp("twolib")
+    build_pdf([page1(), page2()], d / "SAMPLE 2026年1月号.pdf", [True, True])
+    build_pdf([page1()], d / "SAMPLE 2026年2月号.pdf", [True])
+    build_pdf([page2()], d / "OTHER 2026年3月号.pdf", [True])
+    return d
+
+
+def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
+    """The public trial account: newest finished issue per magazine, everything else counted but hidden."""
+    app, store = make_app(twolib, tmp_path, users=[("boss", "admin"), ("friend", "reader"), ("t", "reader")],
+                          translate=("1月", "2月"))
+    t_ = {m["title"]: m["id"] for m in store.magazines()}
+    jan, feb, mar = t_["SAMPLE 2026年1月号"], t_["SAMPLE 2026年2月号"], t_["OTHER 2026年3月号"]
+    Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    admin, friend, trial, anon = TestClient(app), TestClient(app), TestClient(app), TestClient(app)
+    for c, n in ((admin, "boss"), (friend, "friend"), (trial, "t")):
+        login(c, n)
+    cards = lambda c: {m["id"]: m["available"] for m in c.get("/api/library").json()["magazines"]}
+
+    lib = trial.get("/api/library").json()
+    assert lib["user"] == {"name": "t", "role": "reader", "trial": True}
+    assert cards(trial) == {feb: True, mar: False}                   # OTHER: one "即将上线" placeholder
+    assert lib["more"] == {"sample": 1}                              # Jan: counted, not shown
+    assert lib["ready"] == {"sample": 2}                             # shelf order: finished issues per series
+    assert {m["id"] for m in trial.get("/api/progress").json()["magazines"]} == {feb}
+    assert trial.get(f"/api/mag/{feb}/page/0").status_code == 200
+    for path in (f"/api/mag/{jan}", f"/api/mag/{jan}/page/0", f"/api/mag/{jan}/page/0.png", f"/api/mag/{mar}"):
+        assert trial.get(path).status_code == 404, path              # hidden, not just "forbidden"
+    assert friend.get(f"/api/mag/{jan}/page/0").status_code == 200
+    assert cards(friend) == {jan: True, feb: True, mar: False} and friend.get("/api/library").json()["more"] == {}
+    assert trial.get("/api/reading").json() == {"last": None, "pages": {}}   # shared: no server position
+
+    # a new issue that isn't translated yet doesn't take the old one away; once finished, the trial follows it
+    t2 = TestClient(make_app(twolib, tmp_path / "b", users=[("t", "reader")])[0])  # only Jan finished
+    Auth(tmp_path / "b" / "auth.json").set_mags("t", None, trial=True)
+    login(t2, "t")
+    assert cards(t2) == {jan: True, mar: False} and t2.get("/api/library").json()["more"] == {"sample": 1}
+
+    # admin sets it from the web; it survives a password reset, not a switch to admin
+    scope = lambda r: {u["name"]: (u.get("mags"), u.get("trial", False)) for u in r.json()["users"]}
+    assert scope(admin.get("/api/users"))["t"] == (None, True)
+    assert trial.post("/api/users/friend/mags", json={"mags": None, "trial": True}).status_code == 403
+    assert anon.post("/api/users/friend/mags", json={"mags": None, "trial": True}).status_code == 401
+    assert admin.post("/api/users/friend/mags", json={"mags": [jan], "trial": True}).status_code == 400
+    assert scope(admin.post("/api/users/friend/mags", json={"mags": None, "trial": True}))["friend"] == (None, True)
+    assert cards(friend) == {feb: True, mar: False}                  # applies to the live session
+    assert scope(admin.post("/api/users/friend/password", json={"password": "friend-pw-2"}))["friend"] == (None, True)
+    assert scope(admin.post("/api/users/friend/mags", json={"mags": [jan]}))["friend"] == ([jan], False)
+    assert scope(admin.post("/api/users/friend/mags", json={"mags": None}))["friend"] == (None, False)
+    r = admin.post("/api/users", json={"name": "xhs", "password": "secret-123", "trial": True})
+    assert r.status_code == 200 and scope(r)["xhs"] == (None, True)
+    assert scope(admin.post("/api/users/xhs/role", json={"role": "admin"}))["xhs"] == (None, False)
+    assert anon.post("/api/users", json={"name": "z", "password": "secret-123", "trial": True}).status_code == 401
+
+
+def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):
+    make_app(libdir, tmp_path, users=[("boss", "admin"), ("t", "reader")])
+    from maglens import users
+    monkeypatch.setattr(users, "_ask_password", lambda: "new-trial-pw")
+    users.main(["--data-dir", str(tmp_path), "scope", "t", "--trial"])
+    assert Auth(tmp_path / "auth.json").users["t"].get("trial") is True
+    users.main(["--data-dir", str(tmp_path), "add", "t"])                 # re-add = new password, still trial
+    assert Auth(tmp_path / "auth.json").users["t"].get("trial") is True
+    jan, _ = ids(make_app(libdir, tmp_path)[1])
+    with pytest.raises(SystemExit):
+        users.main(["--data-dir", str(tmp_path), "scope", "t", "--trial", jan])
+    users.main(["--data-dir", str(tmp_path), "scope", "t"])                 # back to every issue
+    assert "trial" not in Auth(tmp_path / "auth.json").users["t"]
+
+
 def test_publish_and_serve_without_pdfs(libdir, tmp_path):
     src = tmp_path / "src"
     src.mkdir()
@@ -211,8 +285,12 @@ def test_publish_and_serve_without_pdfs(libdir, tmp_path):
     # serve it: no library dir, no PDFs
     cfg = load_config(library_dir=tmp_path / "nowhere", data_dir=out, manual=True)
     c = TestClient(create_app(cfg, extract.ManualEngine(cfg)))
-    mags = c.get("/api/library").json()["magazines"]
-    assert [m["id"] for m in mags] == [done] and mags[0]["available"]
+    lib = c.get("/api/library").json()
+    assert [m["id"] for m in lib["magazines"]] == [done] and lib["magazines"][0]["available"]
+    assert lib["more"] == {"sample": 1}                  # the unfinished issue is known by name only
+    assert db.execute("SELECT id FROM catalog").fetchall() == [(todo,)]
+    assert db.execute("SELECT COUNT(*) FROM pages WHERE mag_id=?", (todo,)).fetchone() == (0,)
+    assert c.get(f"/api/mag/{todo}").status_code == 404 and not (out / "pages" / todo).exists()
     r = c.get(f"/api/mag/{done}/page/1.png?w=1600")
     assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
     assert c.get(f"/api/mag/{done}/page/1").json()["data"]["blocks"][0]["zh"] == "测"

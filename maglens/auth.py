@@ -5,7 +5,9 @@ Accounts live in <data_dir>/auth.json (never in config.toml, which is checked in
     {"secret": "<random hex>", "users": [{"name": "siri", "hash": "scrypt$...", "role": "admin"},
                                          {"name": "trial", "hash": "...", "role": "reader", "mags": ["<mag id>"]}]}
 
-`mags` (optional) limits a reader to those issues; missing means every issue. Admins ignore it.
+`mags` (optional) limits a reader to those issues; missing means every issue. `"trial": true` instead
+limits a reader to the newest translated issue of each magazine, following new issues by itself (the
+public 小红书 trial account). A reader has at most one of the two. Admins ignore both.
 
 No auth.json -> auth is off and every request is treated as the local admin (the old behaviour).
 Manage accounts with `python -m maglens.users`.
@@ -120,9 +122,10 @@ class Auth:
             secret = bytes.fromhex(raw["secret"])
             users = {u["name"]: u for u in raw.get("users", [])}
             for u in users.values():
-                mags = u.get("mags")
+                mags, trial = u.get("mags"), u.get("trial", False)
                 if not (isinstance(u["name"], str) and isinstance(u.get("hash"), str) and u.get("role") in ROLES
-                        and (mags is None or (isinstance(mags, list) and all(isinstance(x, str) for x in mags)))):
+                        and (mags is None or (isinstance(mags, list) and all(isinstance(x, str) for x in mags)))
+                        and isinstance(trial, bool) and not (trial and mags is not None)):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
         self.secret, self.users, self.ok = secret, users, True
 
@@ -138,28 +141,33 @@ class Auth:
         self._mtime = self._stat()
 
     # accounts --------------------------------------------------------------
-    def set_user(self, name: str, password: str, role: str, mags: list[str] | None = None):
+    def set_user(self, name: str, password: str, role: str, mags: list[str] | None = None, trial: bool = False):
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
         self.users[name] = {"name": name, "hash": hash_password(password), "role": role}
-        if mags is not None:
-            self.users[name]["mags"] = list(mags)
+        self._scope(self.users[name], mags, trial)
         self.save()
 
-    def set_mags(self, name: str, mags: list[str] | None):
-        """None = every issue."""
-        u = self.users[name]
-        if mags is None:
-            u.pop("mags", None)
-        else:
-            u["mags"] = list(mags)
+    def set_mags(self, name: str, mags: list[str] | None, trial: bool = False):
+        """None (and not trial) = every issue."""
+        self._scope(self.users[name], mags, trial)
         self.save()
+
+    @staticmethod
+    def _scope(u: dict, mags: list[str] | None, trial: bool):
+        u.pop("mags", None), u.pop("trial", None)
+        if trial:
+            u["trial"] = True
+        elif mags is not None:
+            u["mags"] = list(mags)
 
     @staticmethod
     def public(u: dict) -> dict:
         out = {"name": u["name"], "role": u["role"]}
         if u.get("mags") is not None:
             out["mags"] = list(u["mags"])
+        if u.get("trial"):
+            out["trial"] = True
         return out
 
     def remove_user(self, name: str) -> bool:

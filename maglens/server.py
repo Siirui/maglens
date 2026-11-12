@@ -169,10 +169,25 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 log_access(request, mag_id, n, "limited:" + over[0])
             raise HTTPException(429, guard.TOO_FAST, headers={"Retry-After": str(over[1])})
 
+    def trial_ids() -> set[str]:
+        """The newest finished issue of each series: all a trial account may open (follows new issues)."""
+        best: dict[str, tuple] = {}
+        for m in store.magazines():
+            if available(m):
+                k = (library.issue_key(m["title"]), m["title"])
+                if m["series"] not in best or k > best[m["series"]][0]:
+                    best[m["series"]] = (k, m["id"])
+        return {v[1] for v in best.values()}
+
     def can_see(request: Request, mag_id: str) -> bool:
-        """Readers can be limited to some issues (auth.json `mags`); admins see everything."""
+        """Readers can be limited to some issues (auth.json `mags`) or be a trial account (`trial`: the newest
+        issue of each magazine); admins see everything."""
         user = request.state.user or {}
-        return user.get("role") == "admin" or user.get("mags") is None or mag_id in user["mags"]
+        if user.get("role") == "admin":
+            return True
+        if user.get("trial"):
+            return mag_id in trial_ids()
+        return user.get("mags") is None or mag_id in user["mags"]
 
     @app.get("/api/me")
     def me(request: Request):
@@ -219,6 +234,15 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
 
+    def check_scope(mags: list[str] | None, trial: bool, role: str) -> tuple[list[str] | None, bool]:
+        if role == "admin":
+            return None, False
+        if trial:
+            if mags is not None:
+                raise HTTPException(400, "试读和指定杂志只能二选一")
+            return None, True
+        return check_mags(mags, role), False
+
     def check_mags(mags: list[str] | None, role: str) -> list[str] | None:
         if mags is None or role == "admin":
             return None
@@ -243,7 +267,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     @app.post("/api/users")
     def users_add(request: Request, name: str = Body(...), password: str = Body(...), role: str = Body("reader"),
-                  mags: list[str] | None = Body(None)):
+                  mags: list[str] | None = Body(None), trial: bool = Body(False)):
         accounts(request)
         name = name.strip()
         if not USERNAME.fullmatch(name):
@@ -253,7 +277,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if role not in ROLES:
             raise HTTPException(400, "角色只能是 reader 或 admin")
         check_password(password)
-        auth.set_user(name, password, role, check_mags(mags, role))
+        auth.set_user(name, password, role, *check_scope(mags, trial, role))
         return account_list()
 
     @app.post("/api/users/{name}/password")
@@ -261,7 +285,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         me_name = accounts(request)
         u = existing(name)
         check_password(password)
-        auth.set_user(name, password, u["role"], u.get("mags"))  # also logs out that user's existing sessions
+        auth.set_user(name, password, u["role"], u.get("mags"), u.get("trial", False))  # also logs out old sessions
         resp = JSONResponse(account_list())
         if name == me_name:  # keep the admin who changed their own password logged in
             resp.set_cookie(COOKIE, auth.make_token(u), max_age=SESSION_DAYS * 86400, httponly=True,
@@ -278,17 +302,17 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "不能取消自己的管理员身份")
         u["role"] = role
         if role == "admin":
-            u.pop("mags", None)
+            u.pop("mags", None), u.pop("trial", None)
         auth.save()
         return account_list()
 
     @app.post("/api/users/{name}/mags")
-    def users_mags(name: str, request: Request, mags: list[str] | None = Body(..., embed=True)):
+    def users_mags(name: str, request: Request, mags: list[str] | None = Body(...), trial: bool = Body(False)):
         accounts(request)
         u = existing(name)
         if u["role"] == "admin":
             raise HTTPException(400, "管理员可以看所有杂志")
-        auth.set_mags(name, check_mags(mags, u["role"]))
+        auth.set_mags(name, *check_scope(mags, trial, u["role"]))
         return account_list()
 
     @app.delete("/api/users/{name}")
@@ -320,16 +344,42 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 "aspect": m["aspect"], "done": m["done"], "available": available(m), "cover": m.get("cover", 0)}
 
     def visible_mags(request: Request) -> list[dict]:
+        """Issues this account can open (admins: every issue on this machine, finished or not)."""
         covers = store.covers()
         mags = [{**m, "cover": covers.get(m["id"], 0)} for m in store.magazines()]
         if is_admin(request):
             return [{**m, "available": available(m)} for m in mags]
-        out = [reader_mag(m) for m in mags if can_see(request, m["id"])]
-        return out if cfg.reader_show_incomplete else [m for m in out if m["available"]]
+        return [reader_mag(m) for m in mags if available(m) and can_see(request, m["id"])]
+
+    def shelf(request: Request) -> tuple[list[dict], dict[str, int], dict[str, int]]:
+        """Cards for the shelf, plus per series how many more issues exist that this account can't open (not
+        translated yet, or outside a trial / limited account): shown as one "往期 N 期" card, so every
+        magazine is listed without a wall of locked covers. A series with nothing to open gets one
+        placeholder card (its newest issue, "即将上线")."""
+        cards = visible_mags(request)
+        # finished issues per series, for every account: the shelf leads with the magazines we read most
+        ready: dict[str, int] = {}
+        for m in store.magazines():
+            if available(m):
+                ready[m["series"]] = ready.get(m["series"], 0) + 1
+        if not is_admin(request) and not cfg.reader_show_incomplete:
+            return cards, {}, ready
+        shown = {m["id"] for m in cards}
+        rest = store.catalog() + [m for m in store.magazines() if m["id"] not in shown]
+        have, more = {m["series"] for m in cards}, {}
+        for m in sorted(rest, key=lambda m: (library.issue_key(m["title"]), m["title"]), reverse=True):
+            if m["series"] in have:
+                more[m["series"]] = more.get(m["series"], 0) + 1
+            else:
+                have.add(m["series"])
+                cards.append({"id": m["id"], "title": m["title"], "series": m["series"], "pages": m["pages"],
+                              "done": 0, "available": False, "cover": 0, "placeholder": True})
+        return cards, more, ready
 
     @app.get("/api/library")
     def get_library(request: Request):
-        base = {"magazines": visible_mags(request), "user": request.state.user, "auth": auth.enabled}
+        cards, more, ready = shelf(request)
+        base = {"magazines": cards, "more": more, "ready": ready, "user": request.state.user, "auth": auth.enabled}
         if not is_admin(request):
             return base
         return {**base, "dir": str(cfg.library_dir), "mock": type(engine).__name__ == "MockEngine",
@@ -494,7 +544,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         """Issue-limited readers are shared trial accounts (posted publicly, used by many people), so a
         server-side position would leak one stranger's place to the next: keep theirs per browser."""
         user = request.state.user or {}
-        return user.get("role") != "admin" and user.get("mags") is not None
+        return user.get("role") != "admin" and (user.get("mags") is not None or bool(user.get("trial")))
 
     @app.get("/api/reading")
     def reading_get(request: Request):

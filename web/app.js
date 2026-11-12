@@ -166,7 +166,7 @@ async function showShelf() {
   $("#shelf-head").innerHTML = isAdmin()
     ? `${lib.magazines.length} 本` + (lib.mock ? ` · <span class="warn">模拟模式：未检测到 ANTHROPIC_API_KEY</span>` : "") +
       ` <button id="rescan" title="杂志目录：${esc(lib.dir)}">重新扫描</button>`
-    : `${ready} 本可以阅读` + (ready < lib.magazines.length ? ` · ${lib.magazines.length - ready} 本即将上线` : "");
+    : `${ready} 本可以阅读`;
   if ($("#rescan")) $("#rescan").onclick = async () => { await api("/api/library/rescan", { method: "POST" }); showShelf(); };
 
   // continue reading: the magazine read last (on this browser or, when logged in, on any device of
@@ -191,13 +191,28 @@ async function showShelf() {
     </a>`;
   })() : "";
 
-  // one row per series, with a sticker index on top so every magazine is visible at a glance;
-  // series with the most readable issues first (stable sort: ties keep the newest-issue-first order)
+  // one row per series, with a sticker index on top so every magazine is visible at a glance. Issues this
+  // account can't open come as a count per series (lib.more) and close the row as one "往期 N 期" card.
+  // Series with the most finished issues first (lib.ready: the same order for every account, so a trial
+  // account that reads one issue of each still leads with POPEYE), then the biggest
   const groups = new Map();
   for (const m of lib.magazines) (groups.get(m.series) || groups.set(m.series, []).get(m.series)).push(m);
+  const more = lib.more || {}, limited = !isAdmin() && (lib.user?.trial || lib.user?.mags != null);
   const readable = mags => mags.filter(m => m.available).length;
-  const series = [...groups.values()].sort((a, b) => readable(b) - readable(a));
-  const count = mags => isAdmin() ? `${mags.length}` : readable(mags) ? `${readable(mags)}` : "即将上线";
+  const total = mags => mags.filter(m => !m.placeholder).length + (more[mags[0].series] || 0) + (mags.some(m => m.placeholder) ? 1 : 0);
+  const finished = s => (lib.ready || {})[s] || 0;
+  const series = [...groups.values()].sort((a, b) => finished(b[0].series) - finished(a[0].series) || total(b) - total(a));
+  const count = mags => `${total(mags)}`;
+  const moreCard = mags => {
+    const n = more[mags[0].series];
+    if (!n) return "";
+    const has = mags.some(m => !m.placeholder);  // a real cover in front of it: "往期", else "还有"
+    return `<div class="card more" aria-label="${has ? "往期" : "还有"} ${n} 期，${limited ? "试读不开放" : "还没翻译"}">
+      <div class="ph"><span class="n">${n}</span><span>期</span></div>
+      <div class="t">${has ? "往期" : "还有"} ${n} 期</div>
+      <div class="s">${limited ? "试读不开放" : "还没翻译"}</div>
+    </div>`;
+  };
   $("#grid").innerHTML = series.length ? `
     <nav class="mags" aria-label="杂志目录">
       <div class="mags-k">${series.length} 种杂志</div>
@@ -207,16 +222,16 @@ async function showShelf() {
     <section class="series" id="ser-${i}">
       <div class="series-head">
         <h2>${esc(seriesName(mags[0]))}</h2>
-        <span class="sub">${mags.length} 期</span>
+        <span class="sub">${total(mags)} 期</span>
       </div>
-      <div class="issues">${mags.map(card).join("")}</div>
+      <div class="issues">${mags.map(card).join("")}${moreCard(mags)}</div>
     </section>`).join("") : `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
   for (const b of document.querySelectorAll("#grid .chip"))
     b.onclick = () => document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function card(m) {
-  const open = isAdmin() || m.available;
+  const open = m.available || (isAdmin() && !m.placeholder);  // placeholders: known by name only
   return `
     <${open ? "a" : "div"} class="card${open ? "" : " soon"}" data-id="${m.id}" ${open ? `href="#/m/${m.id}"` : ""}>
       ${open ? `<img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">` : `<div class="ph">COMING SOON</div>`}
@@ -944,15 +959,18 @@ async function openUsers() {
   catch (e) { umsg(esc(e.message), true); }
 }
 function setUsers(j) { U.list = j.users; U.mags = (j.magazines || []).slice().sort(byIssue); }
-// what a reader may open: "" = every issue, else one issue id (several ids only come from the CLI)
-function scopeOptions(mags) {
-  const opts = [["", "全部杂志"], ...U.mags.map(m => [m.id, `仅 ${seriesName(m)} ${issueName(m)}`])];
-  let v = mags == null ? "" : mags.length === 1 ? mags[0] : "multi";
+// what a reader may open: "" = every issue, "trial" = the newest issue of each magazine (public trial
+// account, follows new issues), else one issue id (several ids only come from the CLI)
+const TRIAL_LABEL = "试读：每种最新一期";
+function scopeOptions(mags, trial) {
+  const opts = [["", "全部杂志"], ["trial", TRIAL_LABEL], ...U.mags.map(m => [m.id, `仅 ${seriesName(m)} ${issueName(m)}`])];
+  let v = trial ? "trial" : mags == null ? "" : mags.length === 1 ? mags[0] : "multi";
   if (v !== "" && !opts.some(o => o[0] === v)) v = "multi";  // several issues, or one not on the shelf
   if (v === "multi") opts.push(["multi", mags.length ? `已限定 ${mags.length} 期` : "已限定（无可看）"]);
   return opts.map(([k, t]) => `<option value="${esc(k)}" ${k === v ? "selected" : ""}>${esc(t)}</option>`).join("");
 }
-function fillScope(sel, mags) { sel.innerHTML = scopeOptions(mags); }
+function fillScope(sel, mags) { sel.innerHTML = scopeOptions(mags, false); }
+const scopeBody = v => v === "trial" ? { mags: null, trial: true } : { mags: v ? [v] : null, trial: false };
 function drawUsers() {
   const me = ME.user?.name;
   $("#users-table").innerHTML = U.list.map(u => {
@@ -963,7 +981,7 @@ function drawUsers() {
         ${Object.entries(ROLE_ZH).map(([k, v]) => `<option value="${k}" ${k === u.role ? "selected" : ""}>${v}</option>`).join("")}
       </select>
       <select data-act="mags" title="这个账号能看哪些杂志" ${u.role === "admin" ? "disabled" : ""}>
-        ${u.role === "admin" ? `<option>全部杂志</option>` : scopeOptions(u.mags)}
+        ${u.role === "admin" ? `<option>全部杂志</option>` : scopeOptions(u.mags, u.trial)}
       </select>
       <button type="button" data-act="reset">重置密码</button>
       <button type="button" data-act="del" class="${c ? "danger" : ""}" ${self ? "disabled title='不能删除自己'" : ""}>${c ? "确认删除" : "删除"}</button>
@@ -977,7 +995,7 @@ $("#users-table").onchange = async e => {
       setUsers(await uapi(`/api/users/${encodeURIComponent(name)}/role`, "POST", { role: v }));
       drawUsers(); umsg(`已把 <b>${esc(name)}</b> 改成${ROLE_ZH[v]}`);
     } else if (act === "mags" && v !== "multi") {
-      setUsers(await uapi(`/api/users/${encodeURIComponent(name)}/mags`, "POST", { mags: v ? [v] : null }));
+      setUsers(await uapi(`/api/users/${encodeURIComponent(name)}/mags`, "POST", scopeBody(v)));
       drawUsers(); umsg(`<b>${esc(name)}</b> 现在可以看：${esc(e.target.selectedOptions[0].text.replace(/^仅 /, ""))}`);
     }
   } catch (err) { drawUsers(); umsg(esc(err.message), true); }
@@ -1001,10 +1019,10 @@ $("#ua-role").onchange = () => { $("#ua-mags").disabled = $("#ua-role").value ==
 $("#ua-gen").onclick = () => { $("#ua-pass").value = genPassword(); };
 $("#ua-add").onclick = async () => {
   const name = $("#ua-name").value.trim(), pw = $("#ua-pass").value || genPassword(), role = $("#ua-role").value;
-  const scope = $("#ua-mags").value, mags = role === "admin" || !scope ? null : [scope];
+  const scope = role === "admin" ? "" : $("#ua-mags").value;
   if (!name) { umsg("请填写用户名", true); $("#ua-name").focus(); return; }
   try {
-    setUsers(await uapi("/api/users", "POST", { name, password: pw, role, mags }));
+    setUsers(await uapi("/api/users", "POST", { name, password: pw, role, ...scopeBody(scope) }));
     U.confirm = null; drawUsers(); showSecret(name, pw, `已创建${ROLE_ZH[role]}，`);
     $("#ua-name").value = ""; $("#ua-pass").value = "";
   } catch (err) { umsg(esc(err.message), true); }
