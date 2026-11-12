@@ -202,6 +202,8 @@ class Auth:
     def remove_user(self, name: str) -> bool:
         if self.users.pop(name, None) is None:
             return False
+        if not self.users:  # no accounts, no guest mode: a new first account must not quietly reopen it
+            self.guest, self.guest_epoch = False, ""
         self.save()
         return True
 
@@ -235,10 +237,16 @@ class Auth:
     def set_guest(self, on: bool):
         """Switch guest mode. Each real switch starts a new epoch, so guest cookies from before stay dead
         (switching it by hand in auth.json doesn't: use this, i.e. 账号 or `maglens.users guest`)."""
-        if bool(on) != self.guest or not self.guest_epoch:
-            self.guest_epoch = secrets.token_hex(8)
-        self.guest = bool(on)
-        self.save()
+        with self._lock:
+            old = self.guest, self.guest_epoch
+            if bool(on) != self.guest or not self.guest_epoch:
+                self.guest_epoch = secrets.token_hex(8)
+            self.guest = bool(on)
+            try:
+                self.save()
+            except Exception:
+                self.guest, self.guest_epoch = old  # memory keeps matching auth.json
+                raise
 
     def make_guest_token(self, days: int = SESSION_DAYS) -> str:
         return self._sign({"g": secrets.token_hex(6), "e": self.guest_epoch}, days)

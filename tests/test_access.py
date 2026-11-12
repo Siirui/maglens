@@ -346,6 +346,25 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     assert admin.post("/api/guest/settings", json={"enabled": "on"}).status_code == 422   # true/false only
 
 
+def test_every_reader_bucket_has_a_guest_bucket():
+    """throttle() adds "<bucket>_guests_ip" for guests: a missing rule would be a 500 for guests only.
+    The buckets throttle() is called with are the plain names in guard.RULES (no "_")."""
+    base = {b for b in guard.RULES if "_" not in b}
+    assert base >= {"img", "thumb", "data", "reading"}
+    for b in base:
+        assert b + "_guests_ip" in guard.RULES, b
+
+
+def test_last_account_removed_closes_guest_mode(tmp_path):
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("boss", "pw-boss-123", "admin")
+    a.set_guest(True)
+    old = a.make_guest_token()
+    a.remove_user("boss")
+    a.set_user("new", "pw-new-1234", "admin")                       # a fresh first account
+    assert not a.guest_open and a.read_token(old) is None
+
+
 def test_guest_rate_limits(libdir, tmp_path):
     """Each guest is limited like a reader; all guests on one IP, and all guests together, have a cap too,
     so fresh guest cookies don't buy more requests."""

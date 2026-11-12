@@ -104,10 +104,11 @@ class RateLimiter:
         self._lock = threading.Lock()
         self._last_prune = clock()
 
-    def hit(self, checks: list[tuple[str, tuple]]) -> tuple[str, int, bool] | None:
+    def hit(self, checks: list[tuple[str, tuple]], record: bool = True) -> tuple[str, int, bool] | None:
         """Count one request against every (bucket, key) in `checks`, all or nothing.
         Returns None when allowed, else (first bucket over its limit, Retry-After seconds, whether
-        this refusal should be logged - see NOTE_EVERY)."""
+        this refusal should be logged - see NOTE_EVERY). record=False only checks: for work that can
+        still fail afterwards, call again with record=True once it has succeeded."""
         with self._lock:
             now = self.clock()
             if now - self._last_prune >= PRUNE_EVERY:
@@ -120,8 +121,8 @@ class RateLimiter:
                     continue
                 longest = _trim(q, rules, now)
                 for limit, window in rules:
-                    if window == longest:  # everything left is inside it: no scan (the global guest
-                        n = len(q)         # buckets hold tens of thousands of hits)
+                    if window == longest:  # everything left is inside it: no scan (per-IP guest
+                        n = len(q)         # buckets can hold tens of thousands of hits)
                     else:
                         n = 0
                         for t in reversed(q):  # newest first; stop at the window edge
@@ -140,6 +141,8 @@ class RateLimiter:
                 if note:
                     self._noted[(over, over_key)] = now
                 return over, max(1, math.ceil(wait)), note
+            if not record:
+                return None
             for bucket, key in checks:
                 q = self._hits.setdefault((bucket, key), deque())
                 q.append(now)

@@ -176,7 +176,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         user, ip = request.state.user, guard.client_key(client_ip(request))
         name = user["name"]
         checks = [(bucket, (name, ip))]
-        if user.get("guest"):  # also all guests on this IP, and all guests anywhere (guard.RULES)
+        if user.get("guest"):  # also all guests on this IP together (guard.RULES: every bucket has one)
             checks.append((bucket + "_guests_ip", (ip,)))
         elif bucket in ("img", "data"):
             checks.append((bucket + "_account", (name,)))
@@ -235,8 +235,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     # ------------------------------------------------------------------ guests
     # With guest mode on (auth.json "guest": true, switched in 账号), the login page offers 「先随便看看」:
     # a signed per-browser session with trial rights, no account. Each guest is rate-limited like a reader,
-    # plus all guests per IP and all guests together (guard.RULES), and new guest sessions per IP are
-    # capped, so minting cookies doesn't buy more requests. (The session middleware already re-read auth.json.)
+    # plus all guests per IP together (guard.RULES; deliberately no cap over all guests), and new guest
+    # sessions per IP are capped, so minting cookies doesn't buy more. (The middleware already re-read auth.json.)
     @app.get("/api/guest")
     def guest_status():
         return {"enabled": auth.guest_open}
@@ -603,8 +603,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "请写下你的意见")
         if len(text) > FEEDBACK_MAX_CHARS:
             raise HTTPException(400, f"最多 {FEEDBACK_MAX_CHARS} 字")
-        name, now = request.state.user["name"], time.monotonic()
-        key = (name, guard.client_key(client_ip(request)))
+        name, now, ip = request.state.user["name"], time.monotonic(), guard.client_key(client_ip(request))
+        key = (name, ip)
         guest = bool(request.state.user.get("guest"))
         entry = {"time": guard.utc_now(), "user": name,
                  "mag_id": mag_id, "title": m["title"], "page": page, "text": text}
@@ -613,9 +613,12 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             if len(recent) >= FEEDBACK_MAX_POSTS:
                 feedback_posts[key] = recent
                 raise HTTPException(429, "反馈太频繁了，请过一会儿再发")
-            if guest and app.state.limiter.hit([("feedback_guests_ip", (guard.client_key(client_ip(request)),))]):
-                raise HTTPException(429, "反馈太频繁了，请过一会儿再发")  # all guests on this IP together
+            ip_check = [("feedback_guests_ip", (ip,))]  # all guests on this IP together
+            if guest and app.state.limiter.hit(ip_check, record=False):
+                raise HTTPException(429, "反馈太频繁了，请过一会儿再发")
             feedback_file.append(entry)
+            if guest:  # counted only once it is saved
+                app.state.limiter.hit(ip_check)
             feedback_posts[key] = recent + [now]
             if now - feedback_pruned[0] >= 60:  # at most once a minute, not on every post
                 feedback_pruned[0] = now
