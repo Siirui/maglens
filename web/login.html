@@ -37,6 +37,10 @@
   .guest { margin-top: 26px; padding-top: 20px; border-top: 2px dashed var(--line); text-align: center; }
   .guest button { margin-top: 0; color: var(--hard); background: var(--yellow); border-color: var(--hard); box-shadow: 3px 3px 0 var(--hard); }
   .guest p { margin: 10px 0 0; font-size: 12px; color: var(--ink2); }
+  .mode { display: block; margin: 14px auto 0; width: auto; padding: 4px 8px; font-family: inherit; font-size: 13px;
+    color: var(--ink2); background: none; border: 0; box-shadow: none; text-decoration: underline; }
+  #code { text-transform: uppercase; letter-spacing: .12em; }
+  .pw-hint { font-size: 11.5px; color: var(--ink3); margin-top: 4px; }
 </style>
 </head>
 <body class="login">
@@ -51,12 +55,18 @@
     <span class="kana" aria-hidden="true">マグレンズ</span>
   </h1>
   <p class="sub">日文杂志 · 中文对照阅读</p>
+  <div id="code-row" hidden>
+    <label for="code">邀请码</label>
+    <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16">
+  </div>
   <label for="name">用户名</label>
   <input id="name" autocomplete="username" autocapitalize="off" required autofocus>
   <label for="pw">密码</label>
   <input id="pw" type="password" autocomplete="current-password" required>
-  <button class="primary" type="submit">登录</button>
+  <div class="pw-hint" id="pw-hint" hidden>至少 8 位。用户名可以用中英文、数字和 . _ -</div>
+  <button class="primary" type="submit" id="go">登录</button>
   <div class="err" id="err"></div>
+  <button type="button" class="mode" id="mode">有邀请码？注册</button>
   <div class="guest" id="guest" hidden>
     <button type="button" id="guest-go">先随便看看</button>
     <p>不用注册，每种杂志的最新一期都能看</p>

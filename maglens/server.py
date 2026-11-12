@@ -23,7 +23,7 @@ from pydantic import BaseModel, StrictBool
 
 from . import guard, library, render
 from .reading import ReadingState
-from .auth import BAD_NAME, COOKIE, ROLES, SESSION_DAYS, Auth, name_ok
+from .auth import BAD_NAME, COOKIE, ROLES, SESSION_DAYS, Auth, InviteError, name_ok
 from .config import ROOT, Config
 from .extract import make_engine
 from .jobs import Jobs
@@ -47,7 +47,8 @@ SECURITY_HEADERS = {
 }
 HSTS = "max-age=31536000"  # HTTPS only for a year; only sent over HTTPS (Caddy passes the scheme through)
 PUBLIC = {"/login.html", "/login.js", "/style.css", "/robots.txt", "/api/login", "/api/me", "/favicon.ico", "/favicon.svg",
-          "/api/guest"}  # GET: is guest mode on; POST: come in as a guest (only while it is on)
+          "/api/guest",  # GET: is guest mode on; POST: come in as a guest (only while it is on)
+          "/api/register"}  # sign up with an invite code
 # home-screen install: browsers fetch the manifest and its icons (iOS: apple-touch-icon) without cookies
 PUBLIC |= {"/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"}
 ADMIN_ONLY = [  # (method, path regex)
@@ -63,6 +64,8 @@ ADMIN_ONLY = [  # (method, path regex)
     ("GET", r"/api/feedback"),
     ("GET", r"/api/access/summary"),
     ("POST", r"/api/guest/settings"),
+    ("GET", r"/api/invites"),
+    ("POST", r"/api/invites(/.*)?"),
 ]
 MIN_PASSWORD = 8
 WIDTHS = (360, 1600, 2400)
@@ -77,6 +80,17 @@ FEEDBACK_LIST_DEFAULT, FEEDBACK_LIST_MAX = 200, 1000
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _PROMO = re.compile(r"我读网|wodu|阿静杂志|资源站|资源库|站长|推广页|非杂志内容|(?:不是|并非) ?(?:POPEYE|BRUTUS)|"
                     r"二维码名片|扫一扫|代找|微信.{0,12}二维码")
+
+
+class NewInvite(BaseModel):
+    """Body of POST /api/invites."""
+    max: int = 10      # how many may sign up with it
+    days: int = 14     # valid for
+    note: str = ""     # e.g. 「小红书第一篇」
+
+
+class InviteSwitch(BaseModel):
+    disabled: StrictBool
 
 
 class GuestSwitch(BaseModel):
@@ -249,9 +263,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         # (on such a POST the browser doesn't send the Lax session cookie, so we couldn't tell otherwise)
         # A custom header is the sure part: a cross-site form can't send one, and a cross-site fetch with
         # one needs a CORS preflight we never allow. Origin / Sec-Fetch-Site are a second check.
-        if (request.headers.get("x-maglens") != "guest" or request.headers.get("sec-fetch-site") == "cross-site"
-                or not same_origin(request)):
-            raise HTTPException(403, "请从登录页进入")
+        from_login_page(request, "guest")
         user = request.state.user
         if user:  # already in (an account, or a guest: keep its id, so its limits don't start over)
             return {"user": user}
@@ -263,6 +275,50 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(404, "现在不开放游客访问")
         log_access(request, "", -1, "guest", user["name"])  # a visit, even if they never open a page
         return with_session(JSONResponse({"user": user}), request, token)
+
+    def from_login_page(request: Request, what: str):
+        """A custom header is the sure part: a cross-site form can't send one, and a cross-site fetch with
+        one needs a CORS preflight we never allow. Origin / Sec-Fetch-Site are a second check."""
+        if (request.headers.get("x-maglens") != what or request.headers.get("sec-fetch-site") == "cross-site"
+                or not same_origin(request)):
+            raise HTTPException(403, "请从登录页进入")
+
+    # ------------------------------------------------------------------ sign up with an invite code
+    @app.post("/api/register")
+    def register(request: Request, code: str = Body(...), name: str = Body(...), password: str = Body(...)):
+        if not auth.enabled:
+            raise HTTPException(404, "这里不开放注册")
+        from_login_page(request, "register")  # also: nobody can sign someone up from another site
+        ip = guard.client_key(client_ip(request))
+        if app.state.limiter.hit([("register_try_ip", (ip,))]):  # every attempt: codes can't be guessed
+            raise HTTPException(429, "试得太多了，请过一会儿再试")
+        if app.state.limiter.hit([("register_ip", (ip,))], record=False):
+            raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来")
+        name = name.strip()
+        check_password(password)
+        try:
+            user = auth.redeem(code, name, password)
+        except InviteError as e:
+            raise HTTPException(400, str(e))
+        app.state.limiter.hit([("register_ip", (ip,))])  # counted once the account exists
+        log_access(request, "", -1, "register", name)
+        return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
+
+    @app.post("/api/invites")
+    def invites_add(request: Request, body: NewInvite):
+        accounts(request)
+        if not (1 <= body.max <= 1000 and 1 <= body.days <= 365):
+            raise HTTPException(400, "名额 1–1000 个，有效期 1–365 天")
+        auth.create_invite(body.max, body.days, body.note)
+        return account_list()
+
+    @app.post("/api/invites/{code}")
+    def invites_switch(code: str, request: Request, body: InviteSwitch):
+        accounts(request)
+        if code not in auth.invites:
+            raise HTTPException(404, "没有这个邀请码")
+        auth.set_invite_disabled(code, body.disabled)
+        return account_list()
 
     def same_origin(request: Request) -> bool:
         """No Origin, or "null" (privacy modes, some in-app browsers): can't tell, rely on Sec-Fetch-Site.
@@ -296,7 +352,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return request.state.user["name"]
 
     def account_list():
-        return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open,
+        now = time.time()
+        invites = [{**i, "used": list(i["used"]), "open": Auth.invite_open(i, now)}
+                   for i in sorted(auth.invites.values(), key=lambda i: i["created"], reverse=True)]
+        return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open, "invites": invites,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
 

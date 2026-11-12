@@ -1069,7 +1069,45 @@ async function openUsers() {
 function setUsers(j) {
   U.list = j.users; U.mags = (j.magazines || []).slice().sort(byIssue);
   $("#ua-guest").checked = !!j.guest;
+  U.invites = j.invites || []; drawInvites();
 }
+// invite codes: who signed up with each, and a link that opens the login page in sign-up mode
+const inviteLink = code => `${location.origin}/login.html?invite=${encodeURIComponent(code)}`;
+function drawInvites() {
+  const day = t => new Date(t * 1000).toLocaleDateString();
+  const state = i => i.disabled ? "已停用" : i.used.length >= i.max ? "已用完" : Date.now() / 1000 >= i.expires ? "已过期" : "可用";
+  $("#inv-list").innerHTML = U.invites.length ? U.invites.map(i => `
+    <div class="inv-row${i.open ? "" : " off"}" data-code="${esc(i.code)}">
+      <code class="inv-code">${esc(i.code)}</code>
+      <span>${esc(state(i))} · ${i.used.length} / ${i.max} 人 · 到 ${esc(day(i.expires))}</span>
+      ${i.note ? `<span class="inv-note">${esc(i.note)}</span>` : ""}
+      <span class="grow"></span>
+      <button type="button" data-act="copy">复制链接</button>
+      <button type="button" data-act="${i.disabled ? "enable" : "disable"}">${i.disabled ? "启用" : "停用"}</button>
+      ${i.used.length ? `<div class="inv-who">注册的人：${i.used.map(esc).join("、")}</div>` : ""}
+    </div>`).join("") : `<div class="empty">还没有邀请码。</div>`;
+}
+$("#inv-add").onclick = async () => {
+  try {
+    setUsers(await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value, note: $("#inv-note").value }));
+    $("#inv-note").value = "";
+    const i = U.invites[0];
+    umsg(`已生成邀请码 <code class="secret">${esc(i.code)}</code>，可以复制链接发出去`);
+  } catch (err) { umsg(esc(err.message), true); }
+};
+$("#inv-list").onclick = async e => {
+  const act = e.target.dataset.act, code = e.target.closest(".inv-row")?.dataset.code;
+  if (!act || !code) return;
+  if (act === "copy") {
+    try { await navigator.clipboard.writeText(inviteLink(code)); e.target.textContent = "已复制"; }
+    catch { umsg(`复制失败，链接是：${esc(inviteLink(code))}`, true); }
+    return;
+  }
+  try {
+    setUsers(await uapi(`/api/invites/${encodeURIComponent(code)}`, "POST", { disabled: act === "disable" }));
+    umsg(act === "disable" ? `已停用 <b>${esc(code)}</b>，已经注册的账号不受影响` : `已启用 <b>${esc(code)}</b>`);
+  } catch (err) { umsg(esc(err.message), true); }
+};
 $("#ua-guest").onchange = async e => {
   const on = e.target.checked;
   try {

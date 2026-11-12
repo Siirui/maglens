@@ -122,6 +122,15 @@
       <button type="button" id="ua-add" class="primary">创建</button>
     </div>
     <div id="users-msg" class="umsg" role="status"></div>
+    <h3>邀请码</h3>
+    <p class="hint">拿到邀请码的人可以在登录页自己注册，注册的账号默认是试读（每种杂志最新一期），上面可以再改。同一个网络每天最多注册 3 个。</p>
+    <div class="inv-add">
+      <label>名额 <input id="inv-max" type="number" min="1" max="1000" value="10"></label>
+      <label>有效 <input id="inv-days" type="number" min="1" max="365" value="14"> 天</label>
+      <input id="inv-note" placeholder="备注，比如：小红书第一篇" maxlength="60">
+      <button type="button" id="inv-add" class="primary">生成</button>
+    </div>
+    <div id="inv-list"></div>
     <div class="row">
       <span class="grow"></span>
       <button value="cancel">关闭</button>

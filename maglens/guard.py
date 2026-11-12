@@ -43,7 +43,7 @@ from .auth import GUEST_PREFIX
 #                  hidden), so even page-by-page skimming stays around 40/min. Each save rewrites a
 #                  small file on disk, so a script must not be able to make it spin.
 # IPv6 clients are keyed by their /64 (see client_key), since one host can rotate through a /64.
-MINUTE, HOUR = 60, 60 * 60
+MINUTE, HOUR, DAY = 60, 60 * 60, 24 * 60 * 60
 RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window seconds)]
     "img": [(120, MINUTE), (600, HOUR)],
     "thumb": [(400, 10 * MINUTE)],
@@ -62,6 +62,9 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "thumb_guests_ip": [(20000, 10 * MINUTE)],
     "reading_guests_ip": [(1000, MINUTE)],
     "guest_new": [(2000, HOUR)],  # new guest sessions handed out per IP
+    # signing up with an invite code: accounts made per IP, and attempts per IP (codes can't be guessed)
+    "register_ip": [(3, DAY)],
+    "register_try_ip": [(20, HOUR)],
     "feedback_guests_ip": [(20, HOUR)],  # all guests on one IP: fresh guest cookies don't buy more
 }
 PRUNE_EVERY = 60.0  # seconds between sweeps that drop keys with no hit inside their longest window

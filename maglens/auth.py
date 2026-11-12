@@ -15,6 +15,9 @@ old guest sessions stay dead: see `guest_epoch`) lets anyone in without an accou
 browser gets its own signed guest session ("游客·" + 12 hex digits, not stored here) with trial-account rights.
 Turning it off ends every guest session at once.
 
+`"invites"`: invite codes made in 账号 (how many may sign up with each, until when, a note, who did).
+Signing up with one makes a reader with trial rights; the admin can widen that afterwards.
+
 No auth.json -> auth is off and every request is treated as the local admin (the old behaviour).
 Manage accounts with `python -m maglens.users`.
 """
@@ -40,8 +43,19 @@ BAD_NAME = "用户名 1–32 个字符，只能用中英文、数字和 . _ -"
 def name_ok(name: str) -> bool:
     return bool(USERNAME.fullmatch(name))
 
+
 GUEST_PREFIX = "游客·"  # "·" can't appear in an account name (USERNAME), so a guest never looks like one
+INVITE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L: codes are typed in from a phone
+INVITE_LEN = 8
 _N, _R, _P = 2 ** 14, 8, 1
+
+
+class InviteError(ValueError):
+    """Signing up with an invite failed; the message is for the person signing up."""
+
+
+def norm_code(code: str) -> str:
+    return re.sub(r"[\s-]", "", str(code)).upper()
 
 
 def hash_password(password: str) -> str:
@@ -77,6 +91,7 @@ class Auth:
         self.users: dict[str, dict] = {}
         self.guest = False  # anyone may come in as a guest (trial rights); off unless auth.json says so
         self.guest_epoch = ""  # changes on every switch, so guest sessions from before never come back
+        self.invites: dict[str, dict] = {}  # code -> {code, note, max, used: [names], expires, disabled, created}
         self._mtime: tuple | None = None
         self.ok = True  # False while auth.json is missing/unreadable but accounts are still loaded
         self._lock = threading.RLock()
@@ -133,7 +148,7 @@ class Auth:
                 raise
             text = None
         if text is None:
-            secret, users, guest, epoch = b"", {}, False, ""
+            secret, users, guest, epoch, invites = b"", {}, False, "", {}
         else:
             raw = json.loads(text)
             secret = bytes.fromhex(raw["secret"])
@@ -149,7 +164,15 @@ class Auth:
                         and (mags is None or (isinstance(mags, list) and all(isinstance(x, str) for x in mags)))
                         and isinstance(trial, bool) and not (trial and mags is not None)):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
+            invites = {}
+            for inv in raw.get("invites", []):
+                if not (isinstance(inv, dict) and isinstance(inv.get("code"), str) and isinstance(inv.get("note", ""), str)
+                        and isinstance(inv.get("max"), int) and isinstance(inv.get("expires"), (int, float))
+                        and isinstance(inv.get("used", []), list) and isinstance(inv.get("disabled", False), bool)):
+                    raise ValueError(f"邀请码 {inv.get('code') if isinstance(inv, dict) else inv!r} 的字段不对")
+                invites[inv["code"]] = {"note": "", "used": [], "disabled": False, "created": 0, **inv}
         self.secret, self.users, self.guest, self.guest_epoch, self.ok = secret, users, guest, epoch, True
+        self.invites = invites
 
     def save(self):
         if not self.secret:
@@ -159,6 +182,8 @@ class Auth:
             data["guest"] = True
         if self.guest_epoch:
             data["guest_epoch"] = self.guest_epoch
+        if self.invites:
+            data["invites"] = sorted(self.invites.values(), key=lambda i: i["created"])
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -254,6 +279,54 @@ class Auth:
             except Exception:
                 self.guest, self.guest_epoch = old  # memory keeps matching auth.json
                 raise
+
+    # invites -------------------------------------------------------------
+    def _commit(self, change):
+        """Apply `change()` and save; on a failed save put everything back, so memory matches auth.json."""
+        with self._lock:
+            old = ({k: dict(v) for k, v in self.users.items()}, {k: {**v, "used": list(v["used"])} for k, v in self.invites.items()})
+            try:
+                out = change()
+                self.save()
+                return out
+            except Exception:
+                self.users, self.invites = old
+                raise
+
+    def create_invite(self, max_uses: int, days: int, note: str = "") -> dict:
+        def change():
+            code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
+            now = int(time.time())
+            inv = {"code": code, "note": note.strip()[:60], "max": int(max_uses), "used": [],
+                   "expires": now + int(days) * 86400, "disabled": False, "created": now}
+            self.invites[code] = inv
+            return dict(inv)
+        return self._commit(change)
+
+    def set_invite_disabled(self, code: str, disabled: bool):
+        def change():
+            self.invites[code]["disabled"] = bool(disabled)
+        self._commit(change)
+
+    @staticmethod
+    def invite_open(inv: dict, now: float | None = None) -> bool:
+        return (not inv["disabled"] and len(inv["used"]) < inv["max"]
+                and (now if now is not None else time.time()) < inv["expires"])
+
+    def redeem(self, code: str, name: str, password: str) -> dict:
+        """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person)."""
+        def change():
+            inv = self.invites.get(norm_code(code))
+            if not inv or not self.invite_open(inv):
+                raise InviteError("邀请码不对，或者已经用完 / 过期了")
+            if not name_ok(name):
+                raise InviteError(BAD_NAME)
+            if name in self.users:
+                raise InviteError("这个用户名已经有人用了，换一个吧")
+            self.users[name] = {"name": name, "hash": hash_password(password), "role": "reader", "trial": True}
+            inv["used"].append(name)
+            return self.public(self.users[name])
+        return self._commit(change)
 
     def make_guest_token(self, days: int = SESSION_DAYS) -> str:
         return self._sign({"g": secrets.token_hex(6), "e": self.guest_epoch}, days)

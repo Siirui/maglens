@@ -389,6 +389,80 @@ def test_guest_rate_limits(libdir, tmp_path):
     assert [fb(a), fb(b), fb(c)] == [200, 200, 429]
 
 
+RH = {"x-maglens": "register"}  # the login page's sign-up form sends this; a cross-site form can't
+
+
+def test_invite_codes(twolib, tmp_path):
+    """Invite codes: the admin makes them, people sign up on the login page as trial readers."""
+    app, store = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader")], translate=("1月", "2月"))
+    t_ = {m["title"]: m["id"] for m in store.magazines()}
+    jan, feb = t_["SAMPLE 2026年1月号"], t_["SAMPLE 2026年2月号"]
+    admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+
+    for c, code in ((anon, 401), (amy, 403)):                        # only the admin manages codes
+        assert c.post("/api/invites", json={"max": 2, "days": 7}).status_code == code
+        assert c.get("/api/invites").status_code in (code, 404, 405)
+    assert admin.post("/api/invites", json={"max": 0, "days": 7}).status_code == 400
+    r = admin.post("/api/invites", json={"max": 2, "days": 7, "note": "小红书第一篇"})
+    assert r.status_code == 200
+    [inv] = r.json()["invites"]
+    code = inv["code"]
+    assert len(code) == 8 and inv["open"] and inv["used"] == [] and inv["note"] == "小红书第一篇"
+    assert json.loads((tmp_path / "auth.json").read_text())["invites"][0]["code"] == code
+
+    sign = lambda c, name, pw="secret-123", k=code, h=RH: c.post("/api/register", headers=h,
+                                                                 json={"code": k, "name": name, "password": pw})
+    a = TestClient(app)
+    assert sign(a, "lily", h={}).status_code == 403                  # not from our login page
+    assert sign(a, "lily", k="WRONGCODE").status_code == 400
+    assert sign(a, "lily", pw="short").status_code == 400
+    assert sign(a, "amy").status_code == 400                         # name taken
+    assert sign(a, "游客·0123456789ab").status_code == 400            # can't pose as a guest
+    r = sign(a, "lily", k=" " + code.lower()[:4] + " " + code.lower()[4:])   # case and spaces don't matter
+    assert r.status_code == 200 and r.json()["user"] == {"name": "lily", "role": "reader", "trial": True}
+    assert a.get("/api/me").json()["user"]["name"] == "lily"        # logged in straight away
+    assert {m["id"] for m in a.get("/api/library").json()["magazines"] if m["available"]} == {feb}   # trial
+    assert a.get(f"/api/mag/{jan}").status_code == 404
+    assert a.post("/api/login", json={"name": "lily", "password": "secret-123"}).status_code == 200
+
+    assert sign(TestClient(app), "mia").status_code == 200
+    assert sign(TestClient(app), "noah").status_code == 400          # 2 of 2 used
+    [inv] = admin.get("/api/users").json()["invites"]
+    assert inv["used"] == ["lily", "mia"] and not inv["open"]
+
+    # the admin can widen a signed-up account, and stop a code (accounts made with it stay)
+    r = admin.post("/api/invites", json={"max": 5, "days": 7})
+    code2 = r.json()["invites"][0]["code"]
+    assert admin.post(f"/api/invites/{code2}", json={"disabled": True}).json()["invites"][0]["disabled"] is True
+    assert sign(TestClient(app), "noah", k=code2).status_code == 400
+    assert admin.post(f"/api/invites/{code2}", json={"disabled": False}).status_code == 200
+    assert admin.post("/api/invites/NOPE", json={"disabled": True}).status_code == 404
+    assert amy.post(f"/api/invites/{code2}", json={"disabled": True}).status_code == 403
+    app.state.auth.invites[code2]["expires"] = 0                    # expired
+    assert sign(TestClient(app), "noah", k=code2).status_code == 400
+
+
+def test_invite_signup_limits(libdir, tmp_path):
+    app, store, clock = guarded_app(libdir, tmp_path)
+    admin = TestClient(app)
+    login(admin, "boss")
+    code = admin.post("/api/invites", json={"max": 50, "days": 7}).json()["invites"][0]["code"]
+    sign = lambda name, k=code: TestClient(app).post("/api/register", headers=RH,
+                                                     json={"code": k, "name": name, "password": "secret-123"})
+    assert [sign(f"u{i}").status_code for i in range(4)] == [200, 200, 200, 429]   # 3 accounts a day per IP
+    clock.t += 24 * 3600
+    assert sign("u9").status_code == 200
+    app.state.limiter.rules["register_try_ip"] = [(3, 3600)]         # guessing codes is capped too
+    assert [sign("x", k="GUESS" + str(i)).status_code for i in range(4)][-1] == 429
+
+
+def test_no_signup_without_accounts(libdir, tmp_path):
+    app, _ = make_app(libdir, tmp_path)                               # local single-user mode
+    r = TestClient(app).post("/api/register", headers=RH, json={"code": "X", "name": "a", "password": "secret-123"})
+    assert r.status_code == 404
+
+
 def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):
     make_app(libdir, tmp_path, users=[("boss", "admin"), ("t", "reader")])
     from maglens import users
@@ -753,7 +827,7 @@ def guarded_app(libdir, tmp_path):
     app.state.limiter = guard.RateLimiter({
         "img": [(3, 60), (5, 3600)], "thumb": [(4, 600)], "data": [(3, 60), (5, 3600)],
         "img_account": [(7, 3600)], "data_account": [(7, 3600)],
-        **{k: v for k, v in guard.RULES.items() if "guest" in k}}, clock=clock)
+        **{k: v for k, v in guard.RULES.items() if "guest" in k or "register" in k}}, clock=clock)
     return app, store, clock
 
 
