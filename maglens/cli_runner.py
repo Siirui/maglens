@@ -33,7 +33,6 @@ from pathlib import Path
 from . import library, prompts, render
 from .config import load_config
 from .extract import coverage, finish_page, text_layer_usable
-from .library import issue_key
 from .store import Store
 
 CLI_PASS = "cli"
@@ -253,7 +252,7 @@ def main(argv=None):
             if m["series"] != a.series:
                 store.set_series(m["id"], a.series)
                 m["series"] = a.series
-    order = sorted(mags, key=lambda m: issue_key(m["title"]), reverse=True)
+    order = library.newest_first(mags)
 
     runner = Runner(cfg, store, a.model, a.concurrency, a.claude)
 

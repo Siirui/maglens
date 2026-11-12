@@ -131,7 +131,7 @@ def test_manual_mode_waits_and_never_processes(tmp_path, pdf):
 
 # -- claude -p background runner -------------------------------------------------
 def test_issue_order():
-    from maglens.cli_runner import issue_key
+    from maglens.library import issue_key
     titles = ["POPEYE Special ", "popeye2026.01", "2026年 06月号", "POPEYE 2026.08 ", "popeye2026.11"]
     assert sorted(titles, key=issue_key, reverse=True) == [
         "popeye2026.11", "POPEYE 2026.08 ", "2026年 06月号", "popeye2026.01", "POPEYE Special "]

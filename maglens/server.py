@@ -29,6 +29,9 @@ from .prompts import PROMPT_VERSION
 from .store import Store, available
 
 LOCAL_ADMIN = {"name": "本机", "role": "admin"}
+# POST /api/users/{name}/mags without "mags" (only "trial", or nothing at all). A string, compared with ==:
+# FastAPI deep-copies Body defaults, and a real request can't send it (mags must be a list or null)
+NO_SCOPE = "\0no-scope"
 # Older Pythons / system mime.types may not know it; browsers want this exact type for the manifest.
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 # Sent on every response by the app itself (not only by Caddy), so local runs and tests see exactly what
@@ -308,8 +311,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return account_list()
 
     @app.post("/api/users/{name}/mags")
-    def users_mags(name: str, request: Request, mags: list[str] | None = Body(None), trial: bool = Body(False)):
+    def users_mags(name: str, request: Request, mags: list[str] | None = Body(NO_SCOPE), trial: bool = Body(False)):
         accounts(request)
+        if mags == NO_SCOPE and not trial:  # deny by default: a body without the scope never opens everything
+            raise HTTPException(400, "请选择这个账号能看的杂志")
+        mags = None if mags == NO_SCOPE else mags
         u = existing(name)
         if u["role"] == "admin":
             raise HTTPException(400, "管理员可以看所有杂志")
@@ -354,7 +360,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return [reader_mag({**m, "cover": covers.get(m["id"], 0)}) for m in mags
                 if available(m) and can_see(request, m["id"], mags)]
 
-    def shelf(request: Request) -> tuple[list[dict], dict[str, int], dict[str, int]]:
+    def shelf(request: Request) -> tuple[list[dict], dict[str, dict[str, int]], dict[str, int]]:
         """Cards for the shelf, plus per series how many more issues exist that this account can't open (not
         translated yet, or outside a trial / limited account): shown as one "还有 N 期" card, so every
         magazine is listed without a wall of locked covers. `more` is {series: {"closed": n, "todo": n}}:

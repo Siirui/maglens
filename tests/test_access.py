@@ -168,6 +168,7 @@ def test_reader_vs_admin(libdir, tmp_path):
     assert c.get(f"/api/mag/{done}").json().get("path") is None
     prog = c.get("/api/progress").json()
     assert "runner" not in prog and "cost" not in prog
+    assert [m["id"] for m in prog["magazines"]] == [done]               # readers: openable issues only
     for method, url, kw in [("post", f"/api/mag/{done}/page/0/retranslate", {}),
                             ("post", f"/api/mag/{done}/page/0/region", {"json": {"bbox": [0, 0, 1, 1]}}),
                             ("put", "/api/glossary/sample", {"json": {"terms": []}}),
@@ -263,6 +264,9 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     assert scope(admin.post("/api/users/friend/password", json={"password": "friend-pw-2"}))["friend"] == (None, True)
     assert scope(admin.post("/api/users/friend/mags", json={"mags": [jan]}))["friend"] == ([jan], False)
     assert scope(admin.post("/api/users/friend/mags", json={"mags": None}))["friend"] == (None, False)
+    for body in ({}, {"mag": [jan]}, {"trial": False}):              # no scope given: refused, never "everything"
+        assert admin.post("/api/users/t/mags", json=body).status_code == 400, body
+    assert scope(admin.get("/api/users"))["t"] == (None, True)
     r = admin.post("/api/users", json={"name": "xhs", "password": "secret-123", "trial": True})
     assert r.status_code == 200 and scope(r)["xhs"] == (None, True)
     assert scope(admin.post("/api/users/xhs/role", json={"role": "admin"}))["xhs"] == (None, False)
