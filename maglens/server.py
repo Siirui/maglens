@@ -132,6 +132,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             return JSONResponse({"detail": "admin only"}, status_code=403)
         resp = await call_next(request)
         resp.headers.update(SECURITY_HEADERS)
+        # Front-end files (html/js/css/icons) must revalidate on every load: without a Cache-Control header
+        # browsers (Safari, WeChat, home-screen apps) guess a lifetime and keep serving an old app.js after a
+        # deploy. Revalidation is a cheap 304. Page images set their own max-age; fonts never change.
+        if not path.startswith(("/api/", "/fonts/")) and "cache-control" not in resp.headers:
+            resp.headers["Cache-Control"] = "no-cache"
         if request.url.scheme == "https":
             resp.headers["Strict-Transport-Security"] = HSTS
         return resp

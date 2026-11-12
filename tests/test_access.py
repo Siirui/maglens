@@ -107,6 +107,20 @@ def test_login_page_assets_and_security_headers(libdir, tmp_path):
     assert "strict-transport-security" in TestClient(app, base_url="https://testserver").get("/login.html").headers
 
 
+def test_front_end_files_revalidate_after_a_deploy(libdir, tmp_path):
+    """No Cache-Control means browsers guess a lifetime and keep an old app.js after a deploy."""
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    anon, reader, admin = TestClient(app), TestClient(app), TestClient(app)
+    login(reader, "amy"), login(admin, "boss")
+    for c in (reader, admin):
+        for path in ("/", "/index.html", "/app.js", "/style.css"):
+            r = c.get(path, follow_redirects=False)
+            assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", path
+    for path in ("/login.html", "/login.js"):                  # the login page too, for everyone
+        assert anon.get(path).headers["cache-control"] == "no-cache", path
+    assert "no-cache" not in reader.get("/api/library").headers.get("cache-control", "")  # api untouched
+
+
 def test_home_screen_files_are_public(libdir, tmp_path):
     """Browsers fetch the manifest and its icons (iOS: apple-touch-icon) without cookies."""
     app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
