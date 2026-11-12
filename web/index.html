@@ -145,6 +145,18 @@
     <div class="row"><span class="grow"></span><button value="cancel">关闭</button></div>
   </form>
 </dialog>
+<dialog id="enddlg">
+  <form method="dialog">
+    <div class="end-sticker" aria-hidden="true">おしまい！</div>
+    <h2 id="end-title">读完了</h2>
+    <div id="end-next"></div>
+    <h3>想看什么？</h3>
+    <p class="hint">往期、别的杂志、哪里翻得不好……写一句就行，我们按大家想看的排翻译。</p>
+    <textarea id="end-wish" rows="2" maxlength="500" placeholder="比如：POPEYE 10 月号、BRUTUS 往期"></textarea>
+    <div class="row"><span id="end-msg" class="grow" role="status"></span>
+      <button type="button" id="end-send" class="primary">发送</button><button value="cancel">关闭</button></div>
+  </form>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

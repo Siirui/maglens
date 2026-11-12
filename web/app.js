@@ -411,8 +411,12 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
     const flick = Math.abs(vel) > FLICK && Math.abs(dx) > 24 && Math.sign(vel) === Math.sign(dx);
     const back = Math.sign(vel) === -Math.sign(dx) && Math.abs(vel) > 0.3;  // pulled back before letting go
     if (!canGo(d) || back || !(Math.abs(dx) > COMMIT * w || flick)) {
+      // a real swipe past the last page (not a nudge): spring back, then the end card
+      const pastEnd = d > 0 && !canGo(d) && !back && (Math.abs(dx) > COMMIT * w || flick);
       if (!still()) { busy = true; await settle(0, 220); busy = false; }
-      return reset();
+      reset();
+      if (pastEnd) openEnd();
+      return;
     }
     if (still()) { reset(); return go(d); }
     busy = true;
@@ -508,6 +512,7 @@ function visiblePages() {
 }
 function go(delta) {
   const vis = visiblePages();
+  if (delta > 0 && posOf(vis[vis.length - 1]) >= S.order.length - 1) return openEnd();  // past the last page
   const pos = Math.max(0, Math.min(S.order.length - 1, delta > 0 ? posOf(vis[vis.length - 1]) + 1 : posOf(vis[0]) - 1));
   location.hash = `#/m/${S.mag.id}/${S.order[pos] + 1}`;
 }
@@ -821,6 +826,41 @@ async function openFeedback() {
     row.append(h, txt); t.appendChild(row);
   }
 }
+
+// ---------------------------------------------------------------- end of an issue
+// Turning past the last page: what to read next (one issue of every other magazine this account can
+// open, in shelf order) and a line to say what they'd like to read; that goes in as feedback 「想看：…」.
+async function openEnd() {
+  const dlg = $("#enddlg"), mag = S.mag;
+  $("#end-title").textContent = `读完了！${seriesName(mag)} ${issueName(mag)}`;
+  $("#end-msg").textContent = ""; $("#end-wish").value = "";
+  $("#end-next").innerHTML = "";
+  if (!dlg.open) dlg.showModal();
+  let lib;
+  try { lib = await api("/api/library"); } catch { return; }
+  if (S.mag !== mag) return;
+  const rank = s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
+  const seen = new Set([mag.series]), next = [];
+  for (const m of lib.magazines.filter(m => m.available).sort(byIssue)) {  // newest first
+    if (seen.has(m.series)) continue;
+    seen.add(m.series); next.push(m);
+  }
+  next.sort((a, b) => rank(a.series) - rank(b.series));
+  $("#end-next").innerHTML = next.length ? `<h3>接着看</h3><div class="end-list">${next.slice(0, 8).map(m => `
+    <a href="#/m/${encodeURIComponent(m.id)}"><img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">
+      <span>${esc(seriesName(m))}</span><small>${esc(issueName(m))}</small></a>`).join("")}</div>` : "";
+  for (const a of $("#end-next").querySelectorAll("a")) a.onclick = () => dlg.close();
+}
+$("#end-send").onclick = async () => {
+  const text = $("#end-wish").value.trim(), msg = $("#end-msg");
+  if (!text) { msg.textContent = "写一句再发送"; $("#end-wish").focus(); return; }
+  $("#end-send").disabled = true;
+  try {
+    await uapi("/api/feedback", "POST", { mag_id: S.mag.id, page: S.order[S.order.length - 1], text: "想看：" + text });
+    $("#end-wish").value = ""; msg.textContent = "收到了，谢谢！";
+  } catch (e) { msg.textContent = e.message; }
+  $("#end-send").disabled = false;
+};
 
 // ---------------------------------------------------------------- access summary (admin)
 // /api/access/summary: guests added up in one block, then what was read, then accounts and recent 429s
