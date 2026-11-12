@@ -574,6 +574,26 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                                "cost": round(m["cost"] or 0, 4)} for m in mags],
                 "runner": runner}
 
+    @app.get("/api/mag/{mag_id}/toc")
+    def get_toc(mag_id: str, request: Request):
+        """Table of contents for the reader: each page's headline (first `title` block), in page order. Ads,
+        covers, inserted promo pages, continuations and repeats are left out; page kinds aren't sent."""
+        throttle(request, mag_id, -1, "data")
+        mag_or_404(mag_id, request)
+        skip, out, last = set(inserted_pages(store, mag_id)), [], None
+        for row in store.all_pages(mag_id):
+            d = row["data"] or {}
+            if row["page"] in skip or d.get("page_kind") in ("ad", "cover"):
+                continue
+            t = next((b["zh"] for b in d.get("blocks", []) if b.get("type") == "title"
+                      and isinstance(b.get("zh"), str) and b["zh"].strip()), "")
+            t = " ".join(t.split())[:40]
+            if not t or t == last or t.startswith(("（", "(", "…")):  # "（标题后半）…" continues the page before
+                continue
+            out.append({"page": row["page"], "title": t})
+            last = t
+        return {"toc": out}
+
     @app.get("/api/mag/{mag_id}")
     def get_mag(mag_id: str, request: Request):
         m = mag_or_404(mag_id, request)

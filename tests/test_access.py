@@ -622,6 +622,31 @@ def test_inserted_promo_pages_are_detected(libdir, tmp_path):
     assert inserted_pages(store, a) == [0, 3]
 
 
+def test_table_of_contents(libdir, tmp_path):
+    """目录: each page's headline; covers, ads, continuations and repeats left out; same rights as the issue."""
+    app, store = make_app(libdir, tmp_path, users=[("amy", "reader"), ("t", "reader")], translate=("1月", "2月"))
+    jan, feb = ids(store)
+    Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)    # trial: only the newest issue (Feb)
+
+    def put(n, kind, *titles):
+        store.save_page(jan, n, {"page_kind": kind, "page_summary": "s", "meta": {}, "blocks": [
+            {"id": f"b{i}", "type": "title", "bbox": [0, 0, 1, 1], "ja": "t", "zh": t, "note": ""}
+            for i, t in enumerate(titles)] + [
+            {"id": "x", "type": "body", "bbox": [0, 0, 1, 1], "ja": "本文", "zh": "正文", "note": ""}]}, 0, "m", "v1")
+    put(0, "cover", "POPEYE")
+    put(1, "feature_opener", "  我们的\n古着大发现。 ", "THE GOOD VINTAGE")
+    put(2, "ad", "广告")
+    amy, t, anon = TestClient(app), TestClient(app), TestClient(app)
+    login(amy, "amy"), login(t, "t")
+    assert amy.get(f"/api/mag/{jan}/toc").json() == {"toc": [{"page": 1, "title": "我们的 古着大发现。"}]}
+    put(2, "article", "（标题后半）……发现。")                       # a continuation isn't a new article
+    assert [e["page"] for e in amy.get(f"/api/mag/{jan}/toc").json()["toc"]] == [1]
+    assert "page_kind" not in amy.get(f"/api/mag/{jan}/toc").text
+    assert t.get(f"/api/mag/{jan}/toc").status_code == 404           # hidden issue: hidden toc
+    assert t.get(f"/api/mag/{feb}/toc").status_code == 200
+    assert anon.get(f"/api/mag/{jan}/toc").status_code == 401
+
+
 def test_no_accounts_refuses_proxied_or_remote_requests(libdir, tmp_path):
     app, _ = make_app(libdir, tmp_path)
     c = TestClient(app)

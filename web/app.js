@@ -830,6 +830,35 @@ async function openFeedback() {
 // the server's series order (lib.order: most translated first, the same for every account)
 const seriesRank = lib => s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
 
+// ---------------------------------------------------------------- table of contents & text size
+// 目录: each article's headline and the page it starts on (server: /toc); the current one is marked
+async function openToc() {
+  const dlg = $("#tocdlg"), list = $("#toc-list"), mag = S.mag;
+  list.textContent = "加载中…";
+  if (!dlg.open) dlg.showModal();
+  let toc;
+  try { toc = (await api(`/api/mag/${mag.id}/toc`)).toc; } catch { if (S.mag === mag) list.textContent = "目录没加载出来，过一会儿再试"; return; }
+  if (S.mag !== mag || !dlg.open) return;
+  if (!toc.length) { list.innerHTML = `<div class="empty">这一期没有可用的目录。</div>`; return; }
+  const here = visiblePages()[0], cur = toc.reduce((c, t, i) => t.page <= here ? i : c, -1);
+  list.innerHTML = toc.map((t, i) => `<a href="#/m/${encodeURIComponent(mag.id)}/${t.page + 1}" class="toc-row${i === cur ? " cur" : ""}">
+    <span class="toc-t">${esc(t.title)}</span><span class="toc-p">${t.page + 1}</span></a>`).join("");
+  for (const a of list.querySelectorAll("a")) a.onclick = () => dlg.close();
+  list.querySelector(".cur")?.scrollIntoView({ block: "center" });
+}
+for (const b of document.querySelectorAll(".toc-btn")) b.onclick = e => { e.stopPropagation(); openToc(); };
+// text size of the translation panel and the tap bubble: 小 / 中 / 大 / 特大, remembered in this browser
+const FS = [["小", 0.9], ["中", 1], ["大", 1.15], ["特大", 1.3]];
+function setFs(i) {
+  i = (i + FS.length) % FS.length;
+  document.documentElement.style.setProperty("--fs", FS[i][1]);
+  for (const b of document.querySelectorAll(".fs-btn")) b.title = `译文字号：${FS[i][0]}（点一下换）`;
+  store.set("fs", i);
+  return i;
+}
+let fsIdx = setFs(Number.isInteger(store.get("fs", 1)) ? store.get("fs", 1) : 1);
+for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => { e.stopPropagation(); fsIdx = setFs(fsIdx + 1); };
+
 // ---------------------------------------------------------------- end of an issue
 // Turning past the last page: what to read next (one issue of every other magazine this account can
 // open, in shelf order) and a line to say what they'd like to read; that goes in as feedback 「想看：…」.

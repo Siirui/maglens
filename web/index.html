@@ -65,6 +65,8 @@
       <div class="seg" id="fit" title="页面显示方式">
         <button data-fit="page" title="整页放进窗口 (1)">整页</button><button data-fit="width" title="宽度撑满，上下滚动 (2)">适应宽度</button><button data-fit="height" title="高度撑满，左右滚动 (3)">适应高度</button><button data-fit="fill" title="铺满窗口，多出的部分滚动查看 (4)">铺满</button>
       </div>
+      <button class="toc-btn" title="目录：每篇文章从第几页开始">目录</button>
+      <button class="fs-btn" title="译文字号">Aa</button>
       <span class="grow"></span>
       <button id="prev">‹</button>
       <input id="pageinput" type="number" min="1"> <span id="pagetotal"></span>
@@ -84,6 +86,8 @@
       <div class="peek">
         <button id="sh-prev" aria-label="向左翻页">‹</button>
         <span id="peek-text">译文</span>
+        <button class="fs-btn" aria-label="译文字号">Aa</button>
+        <button class="toc-btn" aria-label="目录">目录</button>
         <span id="peek-page"></span>
         <button id="sh-next" aria-label="向右翻页">›</button>
       </div>
@@ -167,6 +171,13 @@
     </div>
     <div class="row"><span id="end-msg" class="grow" role="status"></span>
       <button type="button" id="end-send" class="primary">发送</button><button value="cancel" id="end-close">关闭</button></div>
+  </form>
+</dialog>
+<dialog id="tocdlg">
+  <form method="dialog">
+    <h2>目录</h2>
+    <div id="toc-list"></div>
+    <div class="row"><span class="grow"></span><button value="cancel">关闭</button></div>
   </form>
 </dialog>
 <script src="app.js"></script>
