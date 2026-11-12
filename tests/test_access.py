@@ -639,6 +639,10 @@ def test_table_of_contents(libdir, tmp_path):
     amy, t, anon, boss = TestClient(app), TestClient(app), TestClient(app), TestClient(app)
     login(amy, "amy"), login(t, "t")
     assert amy.get(f"/api/mag/{jan}/toc").json() == {"toc": [{"page": 1, "title": "我们的 古着大发现。"}]}
+    put(2, "article", "TOP", "旅")                                  # a 3-letter label isn't a title; one kanji is
+    assert [(e["page"], e["title"]) for e in amy.get(f"/api/mag/{jan}/toc").json()["toc"]] == [(1, "我们的 古着大发现。"), (2, "旅")]
+    put(2, "article", "（题目后半）……")                              # continues the article before
+    assert len(amy.get(f"/api/mag/{jan}/toc").json()["toc"]) == 1
     put(2, "article", "(株)ビームスの30年" + "长" * 70)            # a real headline in brackets; long: cut with …
     toc = amy.get(f"/api/mag/{jan}/toc").json()["toc"]
     assert toc[1]["page"] == 2 and toc[1]["title"].startswith("(株)") and toc[1]["title"].endswith("…")

@@ -188,8 +188,9 @@ html.has-wm .pg::before { content: ""; position: absolute; inset: 0; pointer-eve
 .toc-t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .toc-p { color: var(--ink2); font-variant-numeric: tabular-nums; font-size: 12px; }
 /* the small text buttons in the phone strip, next to the big ‹ › */
-#grab .peek .fs-btn, #grab .peek .toc-btn { flex: none; width: auto; height: 26px; padding: 0 7px; font-size: 12px; font-weight: 700;
+#grab .peek .fs-btn, #grab .peek .toc-btn { flex: none; width: auto; height: 30px; padding: 0 7px; font-size: 12px; font-weight: 700;
   box-shadow: 1px 1px 0 var(--hard); }
+.fs-btn { min-width: 3.2em; text-align: center; }  /* room for 「特大」 while it shows: nothing jumps */
 .blk .note::before { content: "译注 · "; color: var(--accent); }
 .t-title .zh { font-family: var(--serif); font-size: calc(24px * var(--fs, 1)); font-weight: 700; line-height: 1.45; }
 .t-heading .zh { font-size: calc(17px * var(--fs, 1)); font-weight: 700; }

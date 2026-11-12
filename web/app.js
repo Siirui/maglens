@@ -832,17 +832,19 @@ const seriesRank = lib => s => { const i = (lib.order || []).indexOf(s); return 
 
 // ---------------------------------------------------------------- table of contents & text size
 // 目录: each article's headline and the page it starts on (server: /toc); the current one is marked
-const TOC = { id: null, list: null };  // one fetch per issue
+// one fetch per issue for readers (it can't change); admins fetch each time (translation may be running)
+const TOC = { id: null, list: null, req: 0 };
 async function openToc() {
-  const dlg = $("#tocdlg"), list = $("#toc-list"), mag = S.mag;
+  const dlg = $("#tocdlg"), list = $("#toc-list"), mag = S.mag, req = ++TOC.req;
   list.textContent = "加载中…";
   if (!dlg.open) dlg.showModal();
-  let toc = TOC.id === mag.id ? TOC.list : null;
+  let toc = TOC.id === mag.id && !isAdmin() ? TOC.list : null;
   if (!toc) {
-    try { toc = (await api(`/api/mag/${mag.id}/toc`)).toc; } catch { if (S.mag === mag) list.textContent = "目录没加载出来，过一会儿再试"; return; }
+    try { toc = (await api(`/api/mag/${mag.id}/toc`)).toc; }
+    catch { if (req === TOC.req && S.mag === mag) list.textContent = "目录没加载出来，过一会儿再试"; return; }
     Object.assign(TOC, { id: mag.id, list: toc });
   }
-  if (S.mag !== mag || !dlg.open) return;
+  if (req !== TOC.req || S.mag !== mag || !dlg.open) return;
   if (!toc.length) { list.innerHTML = `<div class="empty">这一期没有可用的目录。</div>`; return; }
   const here = visiblePages()[0], cur = toc.reduce((c, t, i) => t.page <= here ? i : c, -1);
   list.innerHTML = toc.map((t, i) => `<a href="#/m/${encodeURIComponent(mag.id)}/${t.page + 1}" class="toc-row${i === cur ? " cur" : ""}">

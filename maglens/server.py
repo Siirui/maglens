@@ -103,10 +103,15 @@ class Scope(BaseModel):
     trial: bool = False
 
 
-# 目录: a headline needs two letters / kana / kanji (not "02", "#3", "A" — the reader hides those too);
-# a page whose headline starts like this continues the article before it
-TOC_WORDS = re.compile(r"[^\W\d_]{2}")
-TOC_CONTINUED = re.compile(r"^(?:[（(]\s*(?:标题|題|续|續|接上)|…|\.\.\.)")
+# 目录 keeps the titles the reader shows: like `trivial` in web/app.js, any kana / kanji, or more than 3
+# characters (so not "02", "#3", "TOP"); a page whose headline starts like this continues the article before
+TOC_CJK = re.compile(r"[\u3040-\u30ff\u4e00-\u9fff]")
+TOC_CONTINUED = re.compile(r"^(?:[（(]\s*(?:标题|题|題|续|續|接上|上接|下接)|…|\.\.\.)")
+
+
+def toc_title(text: str) -> bool:
+    z = re.sub(r"\s+", "", text)
+    return bool(z) and (len(z) > 3 or bool(TOC_CJK.search(z)))
 
 
 def inserted_pages(store: Store, mag_id: str, rows: list[dict] | None = None) -> list[int]:
@@ -594,7 +599,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             if row["page"] in skip or d.get("page_kind") in ("ad", "cover", "toc"):  # toc: the magazine's own
                 continue
             t = next((" ".join(b["zh"].split()) for b in d.get("blocks", []) if b.get("type") == "title"
-                      and isinstance(b.get("zh"), str) and TOC_WORDS.search(b["zh"])), "")
+                      and isinstance(b.get("zh"), str) and toc_title(b["zh"])), "")
             if not t or t == last or TOC_CONTINUED.match(t):
                 continue
             out.append({"page": row["page"], "title": t if len(t) <= 60 else t[:59] + "…"})
