@@ -178,7 +178,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         checks = [(bucket, (name, ip))]
         if user.get("guest"):  # also all guests on this IP together (guard.RULES: every bucket has one)
             checks.append((bucket + "_guests_ip", (ip,)))
-        elif bucket in ("img", "data"):
+        if bucket in ("img", "data"):  # one account (or one guest cookie) across all its IPs
             checks.append((bucket + "_account", (name,)))
         over = app.state.limiter.hit(checks)
         if over:

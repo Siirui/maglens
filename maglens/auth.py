@@ -200,12 +200,19 @@ class Auth:
         return out
 
     def remove_user(self, name: str) -> bool:
-        if self.users.pop(name, None) is None:
-            return False
-        if not self.users:  # no accounts, no guest mode: a new first account must not quietly reopen it
-            self.guest, self.guest_epoch = False, ""
-        self.save()
-        return True
+        with self._lock:
+            if name not in self.users:
+                return False
+            old = dict(self.users), self.guest, self.guest_epoch
+            del self.users[name]
+            if not self.users:  # no accounts, no guest mode: a new first account must not quietly reopen it
+                self.guest, self.guest_epoch = False, ""
+            try:
+                self.save()
+            except Exception:
+                self.users, self.guest, self.guest_epoch = old  # memory keeps matching auth.json
+                raise
+            return True
 
     def check_login(self, name: str, password: str) -> dict | None:
         u = self.users.get(name)

@@ -366,8 +366,8 @@ def test_last_account_removed_closes_guest_mode(tmp_path):
 
 
 def test_guest_rate_limits(libdir, tmp_path):
-    """Each guest is limited like a reader; all guests on one IP, and all guests together, have a cap too,
-    so fresh guest cookies don't buy more requests."""
+    """Each guest is limited like a reader (also across IPs), and all guests on one IP together have a cap
+    too, so fresh guest cookies don't buy more requests. There is deliberately no cap over all guests."""
     app, store, clock = guarded_app(libdir, tmp_path)
     app.state.limiter.rules.update({"data_guests_ip": [(5, 60)]})
     Auth(tmp_path / "auth.json").set_guest(True)
