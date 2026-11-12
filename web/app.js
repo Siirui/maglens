@@ -193,16 +193,15 @@ async function showShelf() {
 
   // one row per series, with a sticker index on top so every magazine is visible at a glance. Issues this
   // account can't open come as a count per series (lib.more) and close the row as one "还有 N 期" card.
-  // Series with the most finished issues first (lib.ready: the same order for every account, so a trial
-  // account that reads one issue of each still leads with POPEYE), then the biggest
+  // series in the server's order (lib.order: most translated first, the same for every account)
   const groups = new Map();
   for (const m of lib.magazines) (groups.get(m.series) || groups.set(m.series, []).get(m.series)).push(m);
   // lib.more: {series: {closed, todo}}, issues translated but not for this account / not online yet
   const more = lib.more || {}, closed = closedWord(lib.user);
   const extra = s => (more[s]?.closed || 0) + (more[s]?.todo || 0);
   const total = mags => mags.length + extra(mags[0].series);  // a group is real cards or one placeholder
-  const finished = s => (lib.ready || {})[s] || 0;
-  const series = [...groups.values()].sort((a, b) => finished(b[0].series) - finished(a[0].series) || total(b) - total(a));
+  const rank = s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
+  const series = [...groups.values()].sort((a, b) => rank(a[0].series) - rank(b[0].series));
   const count = mags => `${total(mags)}`;
   const moreCard = mags => {
     const s = mags[0].series, n = extra(s), c = more[s]?.closed || 0, t = more[s]?.todo || 0;

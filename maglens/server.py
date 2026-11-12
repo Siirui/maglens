@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+from collections import Counter
 import re
 import sys
 import threading
@@ -18,6 +19,7 @@ from typing import Any
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from . import guard, library, render
 from .reading import ReadingState
@@ -29,9 +31,12 @@ from .prompts import PROMPT_VERSION
 from .store import Store, available
 
 LOCAL_ADMIN = {"name": "本机", "role": "admin"}
-# POST /api/users/{name}/mags without "mags" (only "trial", or nothing at all). A string, compared with ==:
-# FastAPI deep-copies Body defaults, and a real request can't send it (mags must be a list or null)
-NO_SCOPE = "\0no-scope"
+
+
+class Scope(BaseModel):
+    """Body of POST /api/users/{name}/mags: named issues (null = every issue), or "trial": true."""
+    mags: list[str] | None = None
+    trial: bool = False
 # Older Pythons / system mime.types may not know it; browsers want this exact type for the manifest.
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 # Sent on every response by the app itself (not only by Caddy), so local runs and tests see exactly what
@@ -311,11 +316,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return account_list()
 
     @app.post("/api/users/{name}/mags")
-    def users_mags(name: str, request: Request, mags: list[str] | None = Body(NO_SCOPE), trial: bool = Body(False)):
+    def users_mags(name: str, request: Request, body: Scope):
         accounts(request)
-        if mags == NO_SCOPE and not trial:  # deny by default: a body without the scope never opens everything
+        if "mags" not in body.model_fields_set and not body.trial:  # deny by default: no scope never opens everything
             raise HTTPException(400, "请选择这个账号能看的杂志")
-        mags = None if mags == NO_SCOPE else mags
+        mags, trial = body.mags, body.trial
         u = existing(name)
         if u["role"] == "admin":
             raise HTTPException(400, "管理员可以看所有杂志")
@@ -360,7 +365,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return [reader_mag({**m, "cover": covers.get(m["id"], 0)}) for m in mags
                 if available(m) and can_see(request, m["id"], mags)]
 
-    def shelf(request: Request) -> tuple[list[dict], dict[str, dict[str, int]], dict[str, int]]:
+    def shelf(request: Request) -> tuple[list[dict], dict[str, dict[str, int]], list[str]]:
         """Cards for the shelf, plus per series how many more issues exist that this account can't open (not
         translated yet, or outside a trial / limited account): shown as one "还有 N 期" card, so every
         magazine is listed without a wall of locked covers. `more` is {series: {"closed": n, "todo": n}}:
@@ -372,12 +377,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         cards = visible_mags(request, mags)
         user = request.state.user or {}
         if not is_admin(request) and user.get("mags") is not None:
-            return cards, {}, {}  # an account limited to named issues sees just those, as before
-        # finished issues per series, for every account: the shelf leads with the magazines we read most
-        ready: dict[str, int] = {}
-        for m in mags:
-            if available(m):
-                ready[m["series"]] = ready.get(m["series"], 0) + 1
+            return cards, {}, sorted({m["series"] for m in cards})  # limited to named issues: just those, as before
+        # finished issues per series: the shelf leads with the magazines we translate most, the same order for
+        # every account (a trial account reads one issue of each but still starts with POPEYE). Only the
+        # order goes out: translation progress stays hidden from readers.
+        ready = Counter(m["series"] for m in mags if available(m))
         shown = {m["id"] for m in cards}
         rest = [(m, available(m)) for m in mags if m["id"] not in shown]
         rest += [(m, False) for m in store.catalog({m["id"] for m in mags})]
@@ -397,12 +401,15 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 k = more.setdefault(series, {})
                 key = "closed" if m["id"] in finished else "todo"
                 k[key] = k.get(key, 0) + 1
-        return cards, more, ready
+        size = Counter(m["series"] for m in cards)
+        size.update({s: sum(k.values()) for s, k in more.items()})
+        order = sorted(size, key=lambda s: (-ready[s], -size[s], s))
+        return cards, more, order
 
     @app.get("/api/library")
     def get_library(request: Request):
-        cards, more, ready = shelf(request)
-        base = {"magazines": cards, "more": more, "ready": ready, "user": request.state.user, "auth": auth.enabled}
+        cards, more, order = shelf(request)
+        base = {"magazines": cards, "more": more, "order": order, "user": request.state.user, "auth": auth.enabled}
         if not is_admin(request):
             return base
         return {**base, "dir": str(cfg.library_dir), "mock": type(engine).__name__ == "MockEngine",

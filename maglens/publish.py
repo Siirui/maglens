@@ -121,6 +121,12 @@ def main(argv=None):
     # a finished but never-rendered issue is just named, so nobody (least of all a trial account, which
     # always gets the newest issue) is sent to pages that don't exist
     now = {m["id"] for m in mags}
+    if a.only:  # the deploy database is rebuilt whole: every other finished issue must already be rendered here
+        missing = [m["title"].strip() for m in everything
+                   if keep(m) and m["id"] not in now and not rendered(out / "pages" / m["id"], m["pages"])]
+        if missing:
+            raise SystemExit(f"{out} 里这些已翻完的期页面图不全：{'、'.join(missing)}。"
+                             "先跑一次不带 --only 的完整导出（deploy/sync.sh 不加关键字），免得它们在线上变成「即将上线」。")
     ship, names = [], []
     for m in everything:
         ok = m["id"] in now or (keep(m) and rendered(out / "pages" / m["id"], m["pages"]))

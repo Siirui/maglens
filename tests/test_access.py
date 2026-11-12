@@ -222,7 +222,7 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     assert lib["user"] == {"name": "t", "role": "reader", "trial": True}
     assert cards(trial) == {feb: True, mar: False}                   # OTHER: one "即将上线" placeholder
     assert lib["more"] == {"sample": {"closed": 1}}                  # Jan: counted, not shown
-    assert lib["ready"] == {"sample": 2}                             # shelf order: finished issues per series
+    assert lib["order"] == ["sample", "other"] and "ready" not in lib  # shelf order only, no progress numbers
     assert {m["id"] for m in trial.get("/api/progress").json()["magazines"]} == {feb}
     assert trial.get(f"/api/mag/{feb}/page/0").status_code == 200
     for path in (f"/api/mag/{jan}", f"/api/mag/{jan}/page/0", f"/api/mag/{jan}/page/0.png", f"/api/mag/{mar}"):
@@ -251,7 +251,7 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     app3.state.jobs.cfg.reader_show_incomplete = False               # hides untranslated issues, not closed ones
     assert t3.get("/api/library").json()["more"] == {"sample": {"closed": 1}}
     lib1 = one.get("/api/library").json()                            # an account limited to named issues: as before
-    assert [m["id"] for m in lib1["magazines"]] == [jan] and lib1["more"] == {} and lib1["ready"] == {}
+    assert [m["id"] for m in lib1["magazines"]] == [jan] and lib1["more"] == {} and lib1["order"] == ["sample"]
 
     # admin sets it from the web; it survives a password reset, not a switch to admin
     scope = lambda r: {u["name"]: (u.get("mags"), u.get("trial", False)) for u in r.json()["users"]}
@@ -320,6 +320,10 @@ def test_publish_and_serve_without_pdfs(libdir, tmp_path):
     db2 = sqlite3.connect(out / "maglens.sqlite3")
     assert db2.execute("SELECT id FROM magazines").fetchall() == [(done,)]
     assert db2.execute("SELECT id FROM catalog").fetchall() == [(todo,)]
+    next((out / "pages" / done).glob("*.webp")).unlink()             # an incomplete local dist: refuse, don't demote
+    with pytest.raises(SystemExit):
+        publish.main(["--out", str(out), "--dir", str(libdir), "--data-dir", str(src), "--only", "nothing-matches"])
+    assert db2.execute("SELECT id FROM magazines").fetchall() == [(done,)]   # database left as it was
 
     # the account CLI on the server (no PDFs) can still limit a reader to a published issue
     from maglens import users

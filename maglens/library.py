@@ -48,7 +48,8 @@ def issue_key(title: str) -> tuple[int, int, int]:
 
 def newest_first(mags: list[dict]) -> list[dict]:
     """Newest issue first, the one order everyone uses (the trial account's issue, shelf placeholders)."""
-    return sorted(mags, key=lambda m: (issue_key(m["title"]), m["title"]), reverse=True)
+    by_title = sorted(mags, key=lambda m: m["title"])          # ties: title A→Z, like byIssue in web/app.js
+    return sorted(by_title, key=lambda m: issue_key(m["title"]), reverse=True)  # stable
 
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
