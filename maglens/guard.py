@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from .auth import GUEST_PREFIX
+
 # Reading pace these numbers are built around (web/app.js): a reader turns a page every few
 # seconds; desktop spreads show 2 pages and prefetch the next 2 spreads (4 images), phones show 1
 # and prefetch 2; images are browser-cached for a day, so only new pages cost a request, while the
@@ -219,12 +221,21 @@ def utc_now(ms: bool = False) -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds" if ms else "seconds")
 
 
+GUESTS = "游客"  # the one row all guests are added up under in a summary
+
+
 def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> dict:
-    """Per-user totals over the last `hours` of access-log entries + the most recent 429s."""
+    """Totals over the last `hours` of access-log entries: per account (`users`), all guests together
+    (`guests`, plus how many different guests and how many came in), per issue (`mags`: page views and
+    how many people read it), and the most recent 429s."""
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
     users: dict[str, dict] = {}
     pages: dict[str, set] = {}
     ips: dict[str, set] = {}
+    people: set[str] = set()  # different guests seen
+    arrived = 0               # guest sessions handed out (「先随便看看」)
+    mags: dict[str, dict] = {}
+    readers: dict[str, set] = {}
     limited = []
     for e in entries:
         try:
@@ -234,19 +245,34 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             continue
         if t.tzinfo is None or t < cutoff:
             continue
-        u = users.setdefault(user, {"views": 0, "distinct_pages": 0, "ips": 0, "last_seen": None,
-                                    "limited": 0})
-        ips.setdefault(user, set()).add(str(e.get("ip")))  # str(): a hand-edited list mustn't 500
+        row = user
+        if user.startswith(GUEST_PREFIX):
+            row = GUESTS
+            people.add(user)
+            if event == "guest":
+                arrived += 1
+                ips.setdefault(row, set()).add(str(e.get("ip")))  # where visitors come from, read or not
+                continue
+        u = users.setdefault(row, {"views": 0, "distinct_pages": 0, "ips": 0, "last_seen": None,
+                                   "limited": 0})
+        ips.setdefault(row, set()).add(str(e.get("ip")))  # str(): a hand-edited list mustn't 500
         if u["last_seen"] is None or t > datetime.fromisoformat(u["last_seen"]):
             u["last_seen"] = e["time"]
         if event == "view":
             u["views"] += 1
-            pages.setdefault(user, set()).add((str(e.get("mag_id")), str(e.get("page"))))
+            mag = str(e.get("mag_id"))
+            pages.setdefault(row, set()).add((mag, str(e.get("page"))))
+            mags.setdefault(mag, {"views": 0, "readers": 0})["views"] += 1
+            readers.setdefault(mag, set()).add(user)
         elif event.startswith("limited:"):
             u["limited"] += 1
             limited.append((t, e))
-    for user, u in users.items():
-        u["distinct_pages"], u["ips"] = len(pages.get(user, ())), len(ips[user])
+    for row, u in users.items():
+        u["distinct_pages"], u["ips"] = len(pages.get(row, ())), len(ips[row])
+    for mag, m in mags.items():
+        m["readers"] = len(readers[mag])
+    guests = users.pop(GUESTS, {"views": 0, "distinct_pages": 0, "ips": 0, "last_seen": None, "limited": 0})
+    guests["ips"] = len(ips.get(GUESTS, ()))  # also when they only came in and never opened a page
     limited.sort(key=lambda x: x[0], reverse=True)
-    return {"hours": hours, "users": users,
-            "recent_limited": [e for _, e in limited[:SUMMARY_RECENT_LIMITED]]}
+    return {"hours": hours, "users": users, "guests": {**guests, "people": len(people), "arrived": arrived},
+            "mags": mags, "recent_limited": [e for _, e in limited[:SUMMARY_RECENT_LIMITED]]}

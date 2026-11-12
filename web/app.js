@@ -22,7 +22,7 @@ function setUser(user, auth, model = ME.model) {
   document.documentElement.classList.toggle("role-reader", !isAdmin());
   document.documentElement.classList.toggle("no-model", !ME.model);
   $("#user").innerHTML = auth && user
-    ? `<span class="uname">${esc(user.guest ? "游客" : user.name)}</span>` + (isAdmin() ? `<button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
+    ? `<span class="uname">${esc(user.guest ? "游客" : user.name)}</span>` + (isAdmin() ? `<button id="btn-ac" title="谁在看、看了什么">访问</button><button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
       + (user.guest ? `<button id="logout" title="用账号登录">登录</button>` : `<button id="logout" title="退出登录">退出</button>`) : "";
   // a guest's 「登录」 just opens the login page: the guest session stays until a real login replaces it
   if ($("#logout")) $("#logout").onclick = async () => {
@@ -31,6 +31,7 @@ function setUser(user, auth, model = ME.model) {
   };
   if ($("#btn-users")) $("#btn-users").onclick = openUsers;
   if ($("#btn-fb")) $("#btn-fb").onclick = openFeedback;
+  if ($("#btn-ac")) $("#btn-ac").onclick = () => openAccess(24);
   // guests: just 「游客」, their session id never goes into screenshots
   setWatermark(auth && user ? `${user.guest ? "游客" : user.name} · ${location.host}` : "");
 }
@@ -820,6 +821,42 @@ async function openFeedback() {
     row.append(h, txt); t.appendChild(row);
   }
 }
+
+// ---------------------------------------------------------------- access summary (admin)
+// /api/access/summary: guests added up in one block, then what was read, then accounts and recent 429s
+async function openAccess(hours) {
+  const body = $("#ac-body");
+  if (!$("#acdlg").open) $("#acdlg").showModal();
+  for (const b of document.querySelectorAll(".ac-range button")) b.classList.toggle("on", +b.dataset.h === hours);
+  body.textContent = "加载中…";
+  let s;
+  try { s = await uapi(`/api/access/summary?hours=${hours}`); } catch (e) { body.textContent = e.message; return; }
+  const g = s.guests, n = x => Number(x || 0).toLocaleString();
+  const when = t => t ? new Date(t).toLocaleString() : "—";
+  const stat = (v, k) => `<div class="ac-stat"><b>${n(v)}</b><span>${k}</span></div>`;
+  const table = rows => `<div class="ac-table">${rows.join("")}</div>`;
+  const mags = Object.entries(s.mags).sort((a, b) => b[1].views - a[1].views);
+  const users = Object.entries(s.users).sort((a, b) => b[1].views - a[1].views);
+  const magName = m => m.series ? `${seriesName(m)} ${issueName(m)}` : m.title;
+  body.innerHTML = `
+    <h3>游客</h3>
+    <div class="ac-stats">${stat(g.arrived, "次点「先随便看看」")}${stat(g.people, "位游客")}${stat(g.views, "页浏览")}${stat(g.ips, "个 IP")}${stat(g.limited, "次被限速")}</div>
+    <h3>看了什么</h3>
+    ${mags.length ? table(mags.map(([id, m]) => `<div class="ac-row">
+      <a href="#/m/${encodeURIComponent(id)}" class="ac-name">${esc(magName(m))}</a>
+      <span>${n(m.views)} 页</span><span>${n(m.readers)} 人</span></div>`)) : `<div class="empty">还没有人看。</div>`}
+    <h3>账号</h3>
+    ${users.length ? table(users.map(([name, u]) => `<div class="ac-row">
+      <span class="ac-name">${esc(name)}</span><span>${n(u.views)} 页</span><span>${n(u.ips)} 个 IP</span>
+      <span class="ac-when">${esc(when(u.last_seen))}${u.limited ? ` · 限速 ${n(u.limited)} 次` : ""}</span></div>`))
+      : `<div class="empty">没有账号来看过。</div>`}
+    ${s.recent_limited.length ? `<h3>最近被限速</h3>` + table(s.recent_limited.map(e => `<div class="ac-row">
+      <span class="ac-name">${esc(String(e.user).startsWith("游客·") ? "游客" : String(e.user))}</span>
+      <span>${esc(String(e.event).replace("limited:", ""))}</span><span>${esc(String(e.ip))}</span>
+      <span class="ac-when">${esc(when(e.time))}</span></div>`)) : ""}`;
+  for (const a of body.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
+}
+for (const b of document.querySelectorAll(".ac-range button")) b.onclick = () => openAccess(+b.dataset.h);
 
 // ---------------------------------------------------------------- region select
 function bindSelect(pg) {

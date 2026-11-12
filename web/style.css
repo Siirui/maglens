@@ -329,6 +329,22 @@ dialog small { color: var(--ink3); font-weight: 400; }
 .fb .fb-send:disabled { opacity: .6; cursor: wait; }
 .fb .fb-msg.err { color: var(--accent); }
 #fbdlg { width: min(720px, 92vw); }
+/* access summary (admin) */
+#acdlg { width: min(720px, 92vw); }
+#acdlg h3 { margin: 18px 0 8px; font-size: 14px; }
+.ac-range { gap: 6px; margin: 4px 0 0; }
+.ac-range button.on { background: var(--ink); color: var(--paper); }
+.ac-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+.ac-stat { border: 2px solid var(--hard); border-radius: 8px; padding: 8px 10px; box-shadow: 3px 3px 0 var(--hard); }
+.ac-stat b { display: block; font-family: var(--display); font-weight: 400; font-size: 24px; line-height: 1.1; }
+.ac-stat span { font-size: 12px; color: var(--ink2); }
+.ac-table { border: 1px solid var(--line); border-radius: 8px; }
+.ac-row { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: baseline; padding: 7px 10px; font-size: 13px;
+  border-bottom: 1px solid var(--line); }
+.ac-row:last-child { border-bottom: 0; }
+.ac-name { flex: 1 1 160px; min-width: 0; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.ac-row span:not(.ac-name) { color: var(--ink2); white-space: nowrap; }
+.ac-when { font-size: 12px; }
 #fb-table { max-height: 60vh; overflow: auto; border: 1px solid var(--line); border-radius: 6px; }
 .fbr { padding: 10px 12px; border-bottom: 1px solid var(--line); display: grid; gap: 4px; }
 .fbr:last-child { border-bottom: 0; }

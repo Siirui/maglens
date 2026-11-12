@@ -258,7 +258,13 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))]):
             raise HTTPException(429, "太频繁了，请过一会儿再试")
         token = auth.make_guest_token()
-        return with_session(JSONResponse({"user": auth.read_token(token)}), request, token)
+        user = auth.read_token(token)
+        try:  # counted as a visit in the access summary even if they never open a page
+            access_log.append({"time": guard.utc_now(), "user": user["name"], "ip": client_ip(request),
+                               "mag_id": "", "page": -1, "event": "guest"})
+        except OSError as e:
+            print(f"access log write failed: {e}", file=sys.stderr)
+        return with_session(JSONResponse({"user": user}), request, token)
 
     def same_origin(request: Request) -> bool:
         """No Origin, or "null" (privacy modes, some in-app browsers): can't tell, rely on Sec-Fetch-Site.
@@ -683,7 +689,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.get("/api/access/summary")
     def access_summary(hours: int = guard.SUMMARY_DEFAULT_HOURS):
         hours = max(1, min(hours, guard.SUMMARY_MAX_HOURS))
-        return guard.summarize(access_log.entries(include_old=True), hours)
+        s = guard.summarize(access_log.entries(include_old=True), hours)
+        titles = {m["id"]: (m["title"], m["series"]) for m in store.magazines() + store.catalog()}
+        for mag_id, m in s["mags"].items():
+            m["title"], m["series"] = titles.get(mag_id, (mag_id, ""))
+        return s
 
     web = ROOT / "web"
     app.mount("/", StaticFiles(directory=web, html=True), name="web")

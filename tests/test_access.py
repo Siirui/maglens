@@ -931,10 +931,33 @@ def test_access_summary(libdir, tmp_path):
         "views": 6, "distinct_pages": 3, "ips": 2, "limited": 1}
     assert t["last_seen"].endswith("+00:00")
     assert s["users"]["amy"]["views"] == 1 and s["users"]["amy"]["limited"] == 0
+    assert s["mags"][jan] == {"views": 7, "readers": 2, "title": "SAMPLE 2026年1月号", "series": "sample"}
+    assert s["guests"] == {"views": 0, "distinct_pages": 0, "ips": 0, "last_seen": None, "limited": 0,
+                           "people": 0, "arrived": 0}
     [lim] = s["recent_limited"]
     assert (lim["user"], lim["ip"], lim["event"], lim["page"]) == ("trial", "198.51.100.2", "limited:data", 2)
     assert admin.get("/api/access/summary?hours=0").json()["hours"] == 1
     assert admin.get("/api/access/summary?hours=999999").json()["hours"] == 168
+
+
+def test_access_summary_adds_guests_up(libdir, tmp_path):
+    """Guests are one block (how many came in, how many different ones, what they read), not a row each."""
+    app, store, clock = guarded_app(libdir, tmp_path)
+    Auth(tmp_path / "auth.json").set_guest(True)
+    jan, _ = ids(store)
+    admin, amy = TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    a, b = TestClient(app, client=("198.51.100.1", 5000)), TestClient(app, client=("198.51.100.2", 5000))
+    for g in (a, b):
+        assert g.post("/api/guest", headers=GH).status_code == 200
+    assert a.get(f"/api/mag/{jan}/page/0").status_code == 200
+    assert a.get(f"/api/mag/{jan}/page/1").status_code == 200
+    assert amy.get(f"/api/mag/{jan}/page/1").status_code == 200
+    s = admin.get("/api/access/summary").json()
+    assert set(s["users"]) == {"amy"}                                 # no row per guest
+    g = s["guests"]
+    assert (g["arrived"], g["people"], g["views"], g["distinct_pages"], g["ips"]) == (2, 2, 2, 2, 2)
+    assert s["mags"][jan]["views"] == 3 and s["mags"][jan]["readers"] == 2   # guest a and amy
 
 
 def test_summary_recent_limited_is_newest_20():
