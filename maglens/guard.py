@@ -49,6 +49,16 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "img_account": [(3000, HOUR)],
     "data_account": [(3000, HOUR)],
     "reading": [(60, MINUTE)],
+    # Guests (login page 「先随便看看」): each guest is limited like a reader above, and on top of that
+    # all guests behind one IP together (carrier NAT puts many phones on one address, so 5x one reader),
+    # and all guests anywhere together, so anonymous access has a ceiling like an account's.
+    "img_guests_ip": [(3000, HOUR)],
+    "data_guests_ip": [(3000, HOUR)],
+    "thumb_guests_ip": [(2000, 10 * MINUTE)],
+    "reading_guests_ip": [(300, MINUTE)],
+    "img_guests": [(20000, HOUR)],
+    "data_guests": [(20000, HOUR)],
+    "guest_new": [(60, HOUR)],  # new guest sessions handed out per IP
 }
 PRUNE_EVERY = 60.0  # seconds between sweeps that drop keys with no hit inside their longest window
 # A client hammering after its 429 isn't counted (see RateLimiter), so without this every refused
@@ -97,7 +107,7 @@ class RateLimiter:
                 q = self._hits.get((bucket, key))
                 if not q:
                     continue
-                for limit, window in self.rules[bucket]:
+                for limit, window in self.rules.get(bucket, ()):  # no rule: never limited
                     n = 0
                     for t in reversed(q):  # newest first; stop at the window edge
                         if now - t >= window:
@@ -116,6 +126,8 @@ class RateLimiter:
                     self._noted[(over, over_key)] = now
                 return over, max(1, math.ceil(wait)), note
             for bucket, key in checks:
+                if not self.rules.get(bucket):
+                    continue  # no rule: nothing to count
                 q = self._hits.setdefault((bucket, key), deque())
                 q.append(now)
                 longest = max(w for _, w in self.rules[bucket])
@@ -125,7 +137,7 @@ class RateLimiter:
 
     def _prune(self, now: float):
         for k in [k for k, q in self._hits.items()
-                  if not q or now - q[-1] >= max(w for _, w in self.rules[k[0]])]:
+                  if not q or now - q[-1] >= max((w for _, w in self.rules.get(k[0], ())), default=0)]:
             del self._hits[k]
         for k in [k for k, t in self._noted.items() if now - t >= NOTE_EVERY]:
             del self._noted[k]

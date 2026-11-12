@@ -23,6 +23,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import secrets
 import threading
 import time
@@ -31,7 +32,8 @@ from pathlib import Path
 ROLES = ("admin", "reader")
 COOKIE = "maglens_session"
 SESSION_DAYS = 30
-GUEST_PREFIX = "游客·"  # "·" can't appear in an account name (USERNAME in server.py), so no clash
+USERNAME = re.compile(r"[\w.\-]{1,32}")  # \w includes CJK, so Chinese names are fine
+GUEST_PREFIX = "游客·"  # "·" can't appear in an account name (USERNAME), so a guest never looks like one
 _N, _R, _P = 2 ** 14, 8, 1
 
 
@@ -67,6 +69,7 @@ class Auth:
         self.secret = b""
         self.users: dict[str, dict] = {}
         self.guest = False  # anyone may come in as a guest (trial rights); off unless auth.json says so
+        self.guest_epoch = ""  # changes on every switch, so guest sessions from before never come back
         self._mtime: tuple | None = None
         self.ok = True  # False while auth.json is missing/unreadable but accounts are still loaded
         self._lock = threading.RLock()
@@ -123,12 +126,12 @@ class Auth:
                 raise
             text = None
         if text is None:
-            secret, users, guest = b"", {}, False
+            secret, users, guest, epoch = b"", {}, False, ""
         else:
             raw = json.loads(text)
             secret = bytes.fromhex(raw["secret"])
-            guest = raw.get("guest", False)
-            if not isinstance(guest, bool):
+            guest, epoch = raw.get("guest", False), raw.get("guest_epoch", "")
+            if not isinstance(guest, bool) or not isinstance(epoch, str):
                 raise ValueError("guest 只能是 true 或 false")
             users = {u["name"]: u for u in raw.get("users", [])}
             for u in users.values():
@@ -137,7 +140,7 @@ class Auth:
                         and (mags is None or (isinstance(mags, list) and all(isinstance(x, str) for x in mags)))
                         and isinstance(trial, bool) and not (trial and mags is not None)):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
-        self.secret, self.users, self.guest, self.ok = secret, users, guest, True
+        self.secret, self.users, self.guest, self.guest_epoch, self.ok = secret, users, guest, epoch, True
 
     def save(self):
         if not self.secret:
@@ -145,6 +148,8 @@ class Auth:
         data = {"secret": self.secret.hex(), "users": sorted(self.users.values(), key=lambda u: u["name"])}
         if self.guest:
             data["guest"] = True
+        if self.guest_epoch:
+            data["guest_epoch"] = self.guest_epoch
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -156,6 +161,8 @@ class Auth:
     def set_user(self, name: str, password: str, role: str, mags: list[str] | None = None, trial: bool = False):
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
+        if name not in self.users and not USERNAME.fullmatch(name):
+            raise ValueError("用户名 1–32 个字符，只能用中英文、数字和 . _ -")
         self.users[name] = {"name": name, "hash": hash_password(password), "role": role}
         self._scope(self.users[name], mags, trial)
         self.save()
@@ -202,20 +209,21 @@ class Auth:
         """Changes whenever the password changes, so resetting a password logs out old sessions."""
         return hashlib.sha256(u["hash"].encode()).hexdigest()[:12]
 
+    def _sign(self, payload: dict, days: int) -> str:
+        body = _b64(json.dumps({**payload, "exp": int(time.time()) + days * 86400}).encode())
+        return f"{body}.{_b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())}"
+
     def make_token(self, user: dict, days: int = SESSION_DAYS) -> str:
         u = self.users[user["name"]]
-        body = _b64(json.dumps({"u": u["name"], "v": self._ver(u), "exp": int(time.time()) + days * 86400}).encode())
-        sig = _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
-        return f"{body}.{sig}"
+        return self._sign({"u": u["name"], "v": self._ver(u)}, days)
 
     def set_guest(self, on: bool):
         self.guest = bool(on)
+        self.guest_epoch = secrets.token_hex(8)  # every switch: guest cookies from before stay dead
         self.save()
 
     def make_guest_token(self, days: int = SESSION_DAYS) -> str:
-        body = _b64(json.dumps({"g": secrets.token_hex(4), "exp": int(time.time()) + days * 86400}).encode())
-        sig = _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
-        return f"{body}.{sig}"
+        return self._sign({"g": secrets.token_hex(4), "e": self.guest_epoch}, days)
 
     @staticmethod
     def guest_user(gid: str) -> dict:
@@ -235,9 +243,10 @@ class Auth:
             return None
         if not isinstance(data, dict) or not isinstance(data.get("exp", 0), (int, float)):
             return None
-        if "g" in data:  # a guest session: valid while guest mode is on
+        if "g" in data:  # a guest session: valid while guest mode is on, and since it was last switched on
             gid = data["g"]
-            ok = self.guest and isinstance(gid, str) and len(gid) == 8 and data["exp"] >= time.time()
+            ok = (self.guest and data.get("e") == self.guest_epoch and isinstance(gid, str) and len(gid) == 8
+                  and data.get("exp", 0) >= time.time())
             return self.guest_user(gid) if ok else None
         u = self.users.get(data.get("u"))
         if not u or data.get("exp", 0) < time.time() or data.get("v") != self._ver(u):

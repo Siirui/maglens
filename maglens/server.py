@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from . import guard, library, render
 from .reading import ReadingState
-from .auth import COOKIE, ROLES, SESSION_DAYS, Auth
+from .auth import COOKIE, ROLES, SESSION_DAYS, USERNAME, Auth
 from .config import ROOT, Config
 from .extract import make_engine
 from .jobs import Jobs
@@ -64,8 +64,6 @@ ADMIN_ONLY = [  # (method, path regex)
     ("GET", r"/api/access/summary"),
     ("POST", r"/api/guest/settings"),
 ]
-GUEST_PER_IP = (30, 60 * 60)  # new guest sessions per IP (carrier NAT puts many phones behind one address)
-USERNAME = re.compile(r"[\w.\-]{1,32}")  # \w includes CJK, so Chinese names are fine
 MIN_PASSWORD = 8
 WIDTHS = (360, 1600, 2400)
 LOGIN_MAX_FAILURES, LOGIN_WINDOW = 10, 15 * 60  # per client IP
@@ -165,19 +163,17 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         except OSError as e:
             print(f"access log write failed: {e}", file=sys.stderr)
 
-    def rate_name(user: dict) -> str:
-        """Who a rate limit counts: the account, or for guests "游客" (all guests on one IP are one reader)."""
-        return "游客" if user.get("guest") else user["name"]
-
     def throttle(request: Request, mag_id: str, n: int, bucket: str):
         """Count a reader request against its bucket (per account + IP; large images and page data also per
         account). Runs before the issue lookup, so probing hidden issues counts too."""
         if is_admin(request):
             return
-        user = request.state.user
-        name = rate_name(user)
-        checks = [(bucket, (name, guard.client_key(client_ip(request))))]
-        if bucket in ("img", "data") and not user.get("guest"):  # guests: per IP only, not one shared cap
+        user, ip = request.state.user, guard.client_key(client_ip(request))
+        name = user["name"]
+        checks = [(bucket, (name, ip))]
+        if user.get("guest"):  # also all guests on this IP, and all guests anywhere (guard.RULES)
+            checks += [(bucket + "_guests_ip", (ip,)), (bucket + "_guests", ())]
+        elif bucket in ("img", "data"):
             checks.append((bucket + "_account", (name,)))
         over = app.state.limiter.hit(checks)
         if over:
@@ -231,25 +227,22 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     # ------------------------------------------------------------------ guests
     # With guest mode on (auth.json "guest": true, switched in 账号), the login page offers 「先随便看看」:
-    # a signed per-browser session with trial rights, no account. Rate limits treat every guest on one
-    # IP as one reader, so minting new guest cookies doesn't buy more requests.
-    guest_new: dict[str, list[float]] = {}  # client IP -> recent guest sessions handed out
-
+    # a signed per-browser session with trial rights, no account. Each guest is rate-limited like a reader,
+    # plus all guests per IP and all guests together (guard.RULES), and new guest sessions per IP are
+    # capped, so minting cookies doesn't buy more requests. (The session middleware already re-read auth.json.)
     @app.get("/api/guest")
     def guest_status():
-        auth.refresh()
         return {"enabled": auth.enabled and auth.guest}
 
     @app.post("/api/guest")
     def guest_enter(request: Request):
-        auth.refresh()
         if not (auth.enabled and auth.guest):
             raise HTTPException(404, "现在不开放游客访问")
-        ip, now = guard.client_key(client_ip(request)), time.time()
-        recent = [t for t in guest_new.get(ip, []) if now - t < GUEST_PER_IP[1]]
-        if len(recent) >= GUEST_PER_IP[0]:
+        user = request.state.user
+        if user and not user.get("guest"):  # never swap a real session for a guest one (e.g. a cross-site form)
+            return {"user": user}
+        if app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))]):
             raise HTTPException(429, "太频繁了，请过一会儿再试")
-        guest_new[ip] = recent + [now]
         token = auth.make_guest_token()
         resp = JSONResponse({"user": auth.read_token(token)})
         resp.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
@@ -591,7 +584,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if len(text) > FEEDBACK_MAX_CHARS:
             raise HTTPException(400, f"最多 {FEEDBACK_MAX_CHARS} 字")
         name, now = request.state.user["name"], time.monotonic()
-        key = (rate_name(request.state.user), client_ip(request))
+        key = (name, client_ip(request))
         entry = {"time": guard.utc_now(), "user": name,
                  "mag_id": mag_id, "title": m["title"], "page": page, "text": text}
         with feedback_lock:

@@ -14,7 +14,7 @@ import argparse
 import getpass
 import sys
 
-from .auth import ROLES, Auth
+from .auth import ROLES, USERNAME, Auth
 from .config import load_config
 from .reading import ReadingState
 
@@ -55,6 +55,8 @@ def main(argv=None):
         old = auth.users.get(args.name, {})
         reader = args.role == "reader"  # re-adding keeps an issue limit
         mags, trial = (old.get("mags"), old.get("trial", False)) if reader else (None, False)
+        if args.name not in auth.users and not USERNAME.fullmatch(args.name):  # before asking for a password
+            sys.exit("用户名 1–32 个字符，只能用中英文、数字和 . _ -")
         auth.set_user(args.name, _ask_password(), args.role, mags, trial)
         print(f"已保存 {args.name}（{args.role}） → {auth.path}" + ("，仍然是试读账号" if trial else
               "" if mags is None else f"，仍然只能看：{' '.join(mags) or '（无）'}"))

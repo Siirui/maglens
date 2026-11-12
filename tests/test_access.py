@@ -309,33 +309,44 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     assert g1.post("/api/login", json={"name": "amy", "password": "pw-amy"}).status_code == 200  # can still log in
     assert g1.get("/api/me").json()["user"]["name"] == "amy"
 
-    import maglens.server as server
-    monkeypatch.setattr(server, "GUEST_PER_IP", (3, 3600))           # new guest sessions per IP are capped
+    assert amy.post("/api/guest").json()["user"]["name"] == "amy"    # a real session is never swapped out
+    assert amy.get("/api/me").json()["user"]["name"] == "amy"
+    app.state.limiter.rules["guest_new"] = [(3, 3600)]               # new guest sessions per IP are capped
     codes = [TestClient(app).post("/api/guest").status_code for _ in range(3)]
     assert codes == [200, 429, 429]                                   # two were handed out above
 
-    # switching it off ends every guest session at once
+    # switching it off ends every guest session at once, and switching it on again doesn't revive them
     assert admin.post("/api/guest/settings", json={"enabled": False}).json()["guest"] is False
     assert g2.get("/api/library").status_code == 401 and g2.get("/api/me").json()["user"] is None
     assert anon.post("/api/guest").status_code == 404
+    admin.post("/api/guest/settings", json={"enabled": True})
+    assert g2.get("/api/library").status_code == 401
+
+    from maglens import users                                        # no account can pose as a guest
+    with pytest.raises(SystemExit):
+        users.main(["--data-dir", str(tmp_path), "add", "游客·1a2b3c4d"])
+    assert admin.post("/api/users", json={"name": "游客·1a2b3c4d", "password": "secret-123"}).status_code == 400
 
 
-def test_guests_share_one_rate_limit_per_ip(libdir, tmp_path):
-    """Fresh guest cookies don't buy more requests: every guest on one IP counts as one reader."""
+def test_guest_rate_limits(libdir, tmp_path):
+    """Each guest is limited like a reader; all guests on one IP, and all guests together, have a cap too,
+    so fresh guest cookies don't buy more requests."""
     app, store, clock = guarded_app(libdir, tmp_path)
+    app.state.limiter.rules.update({"data_guests_ip": [(5, 60)], "data_guests": [(100, 3600)]})
     Auth(tmp_path / "auth.json").set_guest(True)
     jan, _ = ids(store)
-    limit = app.state.limiter.rules["data"][0][0]
-    for i in range(limit):
-        g = TestClient(app)
+    url = lambda n: f"/api/mag/{jan}/page/{n % 3}"
+    a, b, c = TestClient(app), TestClient(app), TestClient(app)
+    for g in (a, b, c):
         assert g.post("/api/guest").status_code == 200
-        assert g.get(f"/api/mag/{jan}/page/{i % 3}").status_code == 200, i
-    g = TestClient(app)
-    g.post("/api/guest")
-    assert g.get(f"/api/mag/{jan}/page/0").status_code == 429
+    assert [a.get(url(i)).status_code for i in range(4)] == [200, 200, 200, 429]   # one guest: a reader's limit
+    assert [b.get(url(i)).status_code for i in range(3)] == [200, 200, 429]        # this IP's guests: 5 in all
+    assert c.get(url(0)).status_code == 429
     amy = TestClient(app)                                             # a real account isn't affected
     login(amy, "amy")
-    assert amy.get(f"/api/mag/{jan}/page/0").status_code == 200
+    assert amy.get(url(0)).status_code == 200
+    clock.t += 60
+    assert c.get(url(0)).status_code == 200
 
 
 def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):
