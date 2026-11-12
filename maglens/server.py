@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from collections import Counter
 import re
 import sys
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -31,12 +31,6 @@ from .prompts import PROMPT_VERSION
 from .store import Store, available
 
 LOCAL_ADMIN = {"name": "本机", "role": "admin"}
-
-
-class Scope(BaseModel):
-    """Body of POST /api/users/{name}/mags: named issues (null = every issue), or "trial": true."""
-    mags: list[str] | None = None
-    trial: bool = False
 # Older Pythons / system mime.types may not know it; browsers want this exact type for the manifest.
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 # Sent on every response by the app itself (not only by Caddy), so local runs and tests see exactly what
@@ -82,6 +76,12 @@ FEEDBACK_LIST_DEFAULT, FEEDBACK_LIST_MAX = 200, 1000
 _KANA = re.compile(r"[\u3040-\u30ff]")
 _PROMO = re.compile(r"我读网|wodu|阿静杂志|资源站|资源库|站长|推广页|非杂志内容|(?:不是|并非) ?(?:POPEYE|BRUTUS)|"
                     r"二维码名片|扫一扫|代找|微信.{0,12}二维码")
+
+
+class Scope(BaseModel):
+    """Body of POST /api/users/{name}/mags: named issues (null = every issue), or "trial": true."""
+    mags: list[str] | None = None
+    trial: bool = False
 
 
 def inserted_pages(store: Store, mag_id: str) -> list[int]:

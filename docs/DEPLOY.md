@@ -65,7 +65,8 @@ ssh -t admin@服务器IP 'sudo -u maglens env -C /opt/maglens/app .venv/bin/pyth
 ## 3. 同步内容（在自己电脑上，以后每次新翻了杂志或改了代码）
 ```bash
 deploy/sync.sh ubuntu@你的服务器IP               # 导出全部已翻完的杂志，增量上传图、数据库和代码，重启服务
-deploy/sync.sh ubuntu@你的服务器IP 2026.12       # 只导出新的一期（已上传的其他期不受影响）
+deploy/sync.sh ubuntu@你的服务器IP 2026.12       # 只渲染新的一期；其他已翻完的期照样留在线上
+                                                 # （要求它们在本机 dist 里页面图完整，否则报错，先跑一次完整同步）
 ```
 - 一本约 177 页，三档清晰度的 WebP 合计约 80–100MB；首次同步全部 12 本约 1GB。
 - 还没翻完的杂志不会被导出页面，只导出名字（精简库的 `catalog` 表），书架上每种杂志的末尾是一张「还有 N 期 · 即将上线」卡片，一期都没翻完的杂志显示「即将上线」。如果想直接隐藏，把 `config.toml` 里的 `[reader] show_incomplete` 改成 `false`。
