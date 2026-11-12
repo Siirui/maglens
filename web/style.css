@@ -81,13 +81,30 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   border-radius: 12px; box-shadow: 3px 3px 0 var(--red); }
 
 /* one shelf per series */
-.series { margin-bottom: 56px; }
-.series-head { display: flex; align-items: flex-end; gap: 14px; margin-bottom: 26px; }
+/* sticker index: every magazine on the first screen, tap to jump to its row */
+.mags { margin-bottom: 40px; }
+.mags-k { font-family: var(--display); font-size: 15px; color: var(--ink2); margin-bottom: 12px; }
+.chips { display: flex; flex-wrap: wrap; gap: 12px 12px; }
+.chip { display: inline-flex; align-items: center; gap: 8px; font-family: var(--display); font-size: 17px; line-height: 1;
+  color: var(--ink); background: var(--paper); border: 2.5px solid var(--hard); border-radius: 10px; padding: 9px 10px 9px 14px;
+  box-shadow: 3px 3px 0 var(--hard); cursor: pointer; transition: transform .12s, box-shadow .12s; }
+.chip:nth-child(3n+1) { transform: rotate(-1.5deg); }
+.chip:nth-child(3n+2) { transform: rotate(1deg); }
+.chip:hover { transform: translate(-1px, -1px); box-shadow: 4px 4px 0 var(--hard); }
+.chip .n { font-family: inherit; font-size: 12px; color: #111; background: var(--yellow); border: 2px solid #111;
+  border-radius: 999px; padding: 3px 7px; }
+.chip.soon { color: var(--ink2); border-style: dashed; box-shadow: none; }
+.chip.soon .n { background: transparent; color: var(--ink2); border-color: var(--ink3); font-family: system-ui, sans-serif; font-weight: 700; }
+.series { margin-bottom: 40px; scroll-margin-top: 16px; }
+.series-head { display: flex; align-items: flex-end; gap: 14px; margin-bottom: 16px; }
 .series-head h2 { margin: 0; font-family: var(--display); font-weight: 400; font-size: 44px; line-height: 1; padding: 0 4px;
   background-image: linear-gradient(transparent 60%, var(--yellow) 60%, var(--yellow) 92%, transparent 92%); }
 @media (prefers-color-scheme: dark) { .series-head h2 { color: var(--ink); background-image: linear-gradient(transparent 60%, #6b5a00 60%, #6b5a00 92%, transparent 92%); } }
 .series-head .sub { font-size: 14px; color: var(--ink2); padding-bottom: 4px; }
-.issues { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 34px 24px; }
+/* one row per series, newest first; older issues scroll sideways */
+.issues { display: flex; gap: 24px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x proximity;
+  padding: 8px 12px 14px 6px; margin: 0 -12px 0 -6px; scrollbar-width: thin; }
+.issues .card { flex: 0 0 168px; min-width: 0; scroll-snap-align: start; scroll-margin-left: 6px; }
 .card { cursor: pointer; text-decoration: none; color: inherit; --tilt: 0deg; }
 .issues .card:nth-child(4n+1) { --tilt: -1.5deg; }
 .issues .card:nth-child(4n+2) { --tilt: 1.2deg; }
@@ -263,8 +280,17 @@ dialog small { color: var(--ink3); font-weight: 400; }
   .cont { flex-wrap: wrap; gap: 14px 16px; padding: 16px; margin-bottom: 40px; }
   .cont .ttl { font-size: 16px; }
   .cont .go { width: 100%; text-align: center; }
-  .series-head h2 { font-size: 32px; }
-  .issues { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 26px 16px; }
+  .series-head h2 { font-size: 28px; }
+  .series { margin-bottom: 28px; }
+  .mags { margin-bottom: 30px; }
+  .chips { gap: 10px; }
+  .chip { font-size: 15px; padding: 7px 8px 7px 11px; }
+  /* rows run to the screen edges */
+  .issues { gap: 16px; padding: 8px 16px 12px; margin: 0 -16px; scrollbar-width: none; }
+  .issues::-webkit-scrollbar { display: none; }
+  .issues .card { flex-basis: 118px; scroll-margin-left: 16px; }
+  .card .t { font-size: 13px; margin-top: 10px; }
+  .card .s { font-size: 11px; }
   #reader { flex-direction: column; }
   #left { flex: 0 0 auto !important; height: 58%; }
   #divider { display: none; }

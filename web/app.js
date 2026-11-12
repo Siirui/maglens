@@ -191,17 +191,28 @@ async function showShelf() {
     </a>`;
   })() : "";
 
-  // one shelf per series; the series with the newest issue first
+  // one row per series, with a sticker index on top so every magazine is visible at a glance;
+  // series with the most readable issues first (stable sort: ties keep the newest-issue-first order)
   const groups = new Map();
   for (const m of lib.magazines) (groups.get(m.series) || groups.set(m.series, []).get(m.series)).push(m);
-  $("#grid").innerHTML = [...groups.values()].map(mags => `
-    <section class="series">
+  const readable = mags => mags.filter(m => m.available).length;
+  const series = [...groups.values()].sort((a, b) => readable(b) - readable(a));
+  const count = mags => isAdmin() ? `${mags.length}` : readable(mags) ? `${readable(mags)}` : "即将上线";
+  $("#grid").innerHTML = series.length ? `
+    <nav class="mags" aria-label="杂志目录">
+      <div class="mags-k">${series.length} 种杂志</div>
+      <div class="chips">${series.map((mags, i) => `<button type="button" class="chip${isAdmin() || readable(mags) ? "" : " soon"}"
+        data-to="ser-${i}">${esc(seriesName(mags[0]))}<span class="n">${count(mags)}</span></button>`).join("")}</div>
+    </nav>` + series.map((mags, i) => `
+    <section class="series" id="ser-${i}">
       <div class="series-head">
         <h2>${esc(seriesName(mags[0]))}</h2>
         <span class="sub">${mags.length} 期</span>
       </div>
       <div class="issues">${mags.map(card).join("")}</div>
-    </section>`).join("") || `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
+    </section>`).join("") : `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
+  for (const b of document.querySelectorAll("#grid .chip"))
+    b.onclick = () => document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 function card(m) {
