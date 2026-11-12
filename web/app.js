@@ -832,12 +832,16 @@ const seriesRank = lib => s => { const i = (lib.order || []).indexOf(s); return 
 
 // ---------------------------------------------------------------- table of contents & text size
 // 目录: each article's headline and the page it starts on (server: /toc); the current one is marked
+const TOC = { id: null, list: null };  // one fetch per issue
 async function openToc() {
   const dlg = $("#tocdlg"), list = $("#toc-list"), mag = S.mag;
   list.textContent = "加载中…";
   if (!dlg.open) dlg.showModal();
-  let toc;
-  try { toc = (await api(`/api/mag/${mag.id}/toc`)).toc; } catch { if (S.mag === mag) list.textContent = "目录没加载出来，过一会儿再试"; return; }
+  let toc = TOC.id === mag.id ? TOC.list : null;
+  if (!toc) {
+    try { toc = (await api(`/api/mag/${mag.id}/toc`)).toc; } catch { if (S.mag === mag) list.textContent = "目录没加载出来，过一会儿再试"; return; }
+    Object.assign(TOC, { id: mag.id, list: toc });
+  }
   if (S.mag !== mag || !dlg.open) return;
   if (!toc.length) { list.innerHTML = `<div class="empty">这一期没有可用的目录。</div>`; return; }
   const here = visiblePages()[0], cur = toc.reduce((c, t, i) => t.page <= here ? i : c, -1);
@@ -857,7 +861,13 @@ function setFs(i) {
   return i;
 }
 let fsIdx = setFs(Number.isInteger(store.get("fs", 1)) ? store.get("fs", 1) : 1);
-for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => { e.stopPropagation(); fsIdx = setFs(fsIdx + 1); };
+let fsShow = 0;
+for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => {
+  e.stopPropagation(); fsIdx = setFs(fsIdx + 1);
+  const all = document.querySelectorAll(".fs-btn");  // no hover on phones: show the level for a moment
+  for (const x of all) x.textContent = FS[fsIdx][0];
+  clearTimeout(fsShow); fsShow = setTimeout(() => { for (const x of all) x.textContent = "Aa"; }, 1200);
+};
 
 // ---------------------------------------------------------------- end of an issue
 // Turning past the last page: what to read next (one issue of every other magazine this account can

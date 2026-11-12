@@ -190,14 +190,13 @@ html.has-wm .pg::before { content: ""; position: absolute; inset: 0; pointer-eve
 /* the small text buttons in the phone strip, next to the big ‹ › */
 #grab .peek .fs-btn, #grab .peek .toc-btn { flex: none; width: auto; height: 26px; padding: 0 7px; font-size: 12px; font-weight: 700;
   box-shadow: 1px 1px 0 var(--hard); }
-#grab .peek { gap: 6px; }
 .blk .note::before { content: "译注 · "; color: var(--accent); }
 .t-title .zh { font-family: var(--serif); font-size: calc(24px * var(--fs, 1)); font-weight: 700; line-height: 1.45; }
 .t-heading .zh { font-size: calc(17px * var(--fs, 1)); font-weight: 700; }
-.t-lead .zh { font-size: 16px; font-weight: 500; color: var(--ink); }
-.t-caption .zh, .t-credit .zh, .t-meta .zh, .t-toc .zh { font-size: 13.5px; line-height: 1.7; color: var(--ink2); }
+.t-lead .zh { font-size: calc(16px * var(--fs, 1)); font-weight: 500; color: var(--ink); }
+.t-caption .zh, .t-credit .zh, .t-meta .zh, .t-toc .zh { font-size: calc(13.5px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); }
 .t-sidebar { background: color-mix(in srgb, var(--bg) 60%, transparent); }
-.t-quote .zh { font-family: var(--serif); font-size: 17px; border-left: 3px solid var(--line); padding-left: 10px; }
+.t-quote .zh { font-family: var(--serif); font-size: calc(17px * var(--fs, 1)); border-left: 3px solid var(--line); padding-left: 10px; }
 .hidemeta .t-meta { display: none; }
 .empty { color: var(--ink3); padding: 40px 0; text-align: center; line-height: 1.8; }
 .spinner { width: 22px; height: 22px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%;
@@ -411,7 +410,7 @@ html.sheet-ui #right.dragging { transition: none; }
 html.sheet-ui #grab { display: block; flex: none; padding: 8px 12px 10px; cursor: grab; touch-action: none;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #grab::before { content: ""; display: block; width: 38px; height: 5px; border-radius: 3px; background: var(--ink3); margin: 0 auto 8px; }
-#grab .peek { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+#grab .peek { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 #peek-text { flex: 1; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #peek-page { font-variant-numeric: tabular-nums; color: var(--ink2); font-size: 12px; white-space: nowrap; }
 #grab .peek button { width: 36px; height: 32px; padding: 0; font-size: 20px; line-height: 1; font-weight: 700; color: var(--ink);

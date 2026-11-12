@@ -103,9 +103,16 @@ class Scope(BaseModel):
     trial: bool = False
 
 
-def inserted_pages(store: Store, mag_id: str) -> list[int]:
+# 目录: a headline needs two letters / kana / kanji (not "02", "#3", "A" — the reader hides those too);
+# a page whose headline starts like this continues the article before it
+TOC_WORDS = re.compile(r"[^\W\d_]{2}")
+TOC_CONTINUED = re.compile(r"^(?:[（(]\s*(?:标题|題|续|續|接上)|…|\.\.\.)")
+
+
+def inserted_pages(store: Store, mag_id: str, rows: list[dict] | None = None) -> list[int]:
+    """`rows`: store.all_pages(mag_id) if the caller already has them (they are parsed JSON: costly)."""
     out = []
-    for row in store.all_pages(mag_id):
+    for row in store.all_pages(mag_id) if rows is None else rows:
         d = row["data"] or {}
         blocks = d.get("blocks", [])
         text = (d.get("page_summary") or "") + " ".join(b.get("zh", "") for b in blocks)
@@ -580,17 +587,17 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         covers, inserted promo pages, continuations and repeats are left out; page kinds aren't sent."""
         throttle(request, mag_id, -1, "data")
         mag_or_404(mag_id, request)
-        skip, out, last = set(inserted_pages(store, mag_id)), [], None
-        for row in store.all_pages(mag_id):
+        rows = store.all_pages(mag_id)
+        skip, out, last = set(inserted_pages(store, mag_id, rows)), [], None
+        for row in rows:
             d = row["data"] or {}
-            if row["page"] in skip or d.get("page_kind") in ("ad", "cover"):
+            if row["page"] in skip or d.get("page_kind") in ("ad", "cover", "toc"):  # toc: the magazine's own
                 continue
-            t = next((b["zh"] for b in d.get("blocks", []) if b.get("type") == "title"
-                      and isinstance(b.get("zh"), str) and b["zh"].strip()), "")
-            t = " ".join(t.split())[:40]
-            if not t or t == last or t.startswith(("（", "(", "…")):  # "（标题后半）…" continues the page before
+            t = next((" ".join(b["zh"].split()) for b in d.get("blocks", []) if b.get("type") == "title"
+                      and isinstance(b.get("zh"), str) and TOC_WORDS.search(b["zh"])), "")
+            if not t or t == last or TOC_CONTINUED.match(t):
                 continue
-            out.append({"page": row["page"], "title": t})
+            out.append({"page": row["page"], "title": t if len(t) <= 60 else t[:59] + "…"})
             last = t
         return {"toc": out}
 
