@@ -10,7 +10,8 @@ Accounts live in <data_dir>/auth.json (never in config.toml, which is checked in
 limits a reader to the newest translated issue of each magazine, following new issues by itself (the
 public 小红书 trial account). A reader has at most one of the two. Admins ignore both.
 
-`"guest": true` at the top level lets anyone in without an account (the login page's 「先随便看看」): each
+`"guest": true` at the top level (switch it with 账号 or `maglens.users guest on|off`, not by hand, so
+old guest sessions stay dead: see `guest_epoch`) lets anyone in without an account (the login page's 「先随便看看」): each
 browser gets its own signed guest session ("游客·xxxxxxxx", not stored here) with trial-account rights.
 Turning it off ends every guest session at once.
 
@@ -33,6 +34,12 @@ ROLES = ("admin", "reader")
 COOKIE = "maglens_session"
 SESSION_DAYS = 30
 USERNAME = re.compile(r"[\w.\-]{1,32}")  # \w includes CJK, so Chinese names are fine
+BAD_NAME = "用户名 1–32 个字符，只能用中英文、数字和 . _ -"
+
+
+def name_ok(name: str) -> bool:
+    return bool(USERNAME.fullmatch(name))
+
 GUEST_PREFIX = "游客·"  # "·" can't appear in an account name (USERNAME), so a guest never looks like one
 _N, _R, _P = 2 ** 14, 8, 1
 
@@ -161,8 +168,8 @@ class Auth:
     def set_user(self, name: str, password: str, role: str, mags: list[str] | None = None, trial: bool = False):
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
-        if name not in self.users and not USERNAME.fullmatch(name):
-            raise ValueError("用户名 1–32 个字符，只能用中英文、数字和 . _ -")
+        if name not in self.users and not name_ok(name):
+            raise ValueError(BAD_NAME)
         self.users[name] = {"name": name, "hash": hash_password(password), "role": role}
         self._scope(self.users[name], mags, trial)
         self.save()
@@ -218,8 +225,11 @@ class Auth:
         return self._sign({"u": u["name"], "v": self._ver(u)}, days)
 
     def set_guest(self, on: bool):
+        """Switch guest mode. Each real switch starts a new epoch, so guest cookies from before stay dead
+        (switching it by hand in auth.json doesn't: use this, i.e. 账号 or `maglens.users guest`)."""
+        if bool(on) != self.guest or not self.guest_epoch:
+            self.guest_epoch = secrets.token_hex(8)
         self.guest = bool(on)
-        self.guest_epoch = secrets.token_hex(8)  # every switch: guest cookies from before stay dead
         self.save()
 
     def make_guest_token(self, days: int = SESSION_DAYS) -> str:

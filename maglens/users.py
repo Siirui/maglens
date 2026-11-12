@@ -14,7 +14,7 @@ import argparse
 import getpass
 import sys
 
-from .auth import ROLES, USERNAME, Auth
+from .auth import BAD_NAME, ROLES, Auth, name_ok
 from .config import load_config
 from .reading import ReadingState
 
@@ -47,6 +47,8 @@ def main(argv=None):
     s.add_argument("mags", nargs="*", help="杂志 id（list 里能看到）")
     s.add_argument("--trial", action="store_true", help="试读：只能看每种杂志最新翻完的一期，出新刊自动跟着换")
     sub.add_parser("list", help="列出账号和杂志 id")
+    g = sub.add_parser("guest", help="游客访问：on 开（登录页出现「先随便看看」）/ off 关（所有游客立刻退出）")
+    g.add_argument("state", choices=["on", "off"])
     args = ap.parse_args(argv)
 
     cfg = load_config(data_dir=args.data_dir)
@@ -55,8 +57,8 @@ def main(argv=None):
         old = auth.users.get(args.name, {})
         reader = args.role == "reader"  # re-adding keeps an issue limit
         mags, trial = (old.get("mags"), old.get("trial", False)) if reader else (None, False)
-        if args.name not in auth.users and not USERNAME.fullmatch(args.name):  # before asking for a password
-            sys.exit("用户名 1–32 个字符，只能用中英文、数字和 . _ -")
+        if args.name not in auth.users and not name_ok(args.name):  # before asking for a password
+            sys.exit(BAD_NAME)
         auth.set_user(args.name, _ask_password(), args.role, mags, trial)
         print(f"已保存 {args.name}（{args.role}） → {auth.path}" + ("，仍然是试读账号" if trial else
               "" if mags is None else f"，仍然只能看：{' '.join(mags) or '（无）'}"))
@@ -72,6 +74,11 @@ def main(argv=None):
             print("已删除")
         else:
             print(f"没有这个账号：{args.name}")
+    elif args.cmd == "guest":
+        if not auth.users:
+            sys.exit("还没有账号：先 add 一个管理员，游客模式才有意义")
+        auth.set_guest(args.state == "on")
+        print("游客访问已开启" if auth.guest else "游客访问已关闭，所有游客已退出")
     elif args.cmd == "scope":
         if args.name not in auth.users:
             sys.exit(f"没有这个账号：{args.name}")

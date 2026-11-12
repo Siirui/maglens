@@ -56,9 +56,12 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "data_guests_ip": [(3000, HOUR)],
     "thumb_guests_ip": [(2000, 10 * MINUTE)],
     "reading_guests_ip": [(300, MINUTE)],
-    "img_guests": [(20000, HOUR)],
-    "data_guests": [(20000, HOUR)],
-    "guest_new": [(60, HOUR)],  # new guest sessions handed out per IP
+    "img_guests": [(50000, HOUR)],
+    "data_guests": [(50000, HOUR)],
+    "thumb_guests": [(50000, HOUR)],
+    "reading_guests": [(20000, HOUR)],
+    "guest_new": [(200, HOUR)],  # new guest sessions handed out per IP (campus / carrier NAT)
+    "feedback_guests_ip": [(20, HOUR)],  # all guests on one IP: fresh guest cookies don't buy more
 }
 PRUNE_EVERY = 60.0  # seconds between sweeps that drop keys with no hit inside their longest window
 # A client hammering after its 429 isn't counted (see RateLimiter), so without this every refused
@@ -104,15 +107,22 @@ class RateLimiter:
                 self._prune(now)
             over, over_key, wait = None, None, 0.0
             for bucket, key in checks:
+                rules = self.rules[bucket]  # an unknown bucket is a bug: fail loudly, never "unlimited"
                 q = self._hits.get((bucket, key))
                 if not q:
                     continue
-                for limit, window in self.rules.get(bucket, ()):  # no rule: never limited
-                    n = 0
-                    for t in reversed(q):  # newest first; stop at the window edge
-                        if now - t >= window:
-                            break
-                        n += 1
+                longest = max(w for _, w in rules)
+                while q and now - q[0] >= longest:  # drop what no window needs any more
+                    q.popleft()
+                for limit, window in rules:
+                    if window == longest:  # everything left is inside it: no scan (the global guest
+                        n = len(q)         # buckets hold tens of thousands of hits)
+                    else:
+                        n = 0
+                        for t in reversed(q):  # newest first; stop at the window edge
+                            if now - t >= window:
+                                break
+                            n += 1
                     if n >= limit:
                         # wait until enough old hits leave the window to get back under the limit
                         oldest = q[len(q) - limit]  # the hit whose expiry brings n below limit
@@ -126,8 +136,6 @@ class RateLimiter:
                     self._noted[(over, over_key)] = now
                 return over, max(1, math.ceil(wait)), note
             for bucket, key in checks:
-                if not self.rules.get(bucket):
-                    continue  # no rule: nothing to count
                 q = self._hits.setdefault((bucket, key), deque())
                 q.append(now)
                 longest = max(w for _, w in self.rules[bucket])
@@ -137,7 +145,7 @@ class RateLimiter:
 
     def _prune(self, now: float):
         for k in [k for k, q in self._hits.items()
-                  if not q or now - q[-1] >= max((w for _, w in self.rules.get(k[0], ())), default=0)]:
+                  if not q or now - q[-1] >= max(w for _, w in self.rules[k[0]])]:
             del self._hits[k]
         for k in [k for k, t in self._noted.items() if now - t >= NOTE_EVERY]:
             del self._noted[k]

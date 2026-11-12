@@ -1,7 +1,8 @@
 // Login form. Kept out of login.html so the Content-Security-Policy can forbid inline scripts.
 "use strict";
 const f = document.getElementById("f"), err = document.getElementById("err");
-fetch("/api/me").then(r => r.json()).then(me => { if (me.user) location.replace("/"); }).catch(() => {});
+// already logged in with an account: straight to the shelf (a guest may be here to log in properly)
+fetch("/api/me").then(r => r.json()).then(me => { if (me.user && !me.user.guest) location.replace("/"); }).catch(() => {});
 // guest mode (switched on by the admin): come in without an account, with trial rights
 fetch("/api/guest").then(r => r.json()).then(g => { document.getElementById("guest").hidden = !g.enabled; }).catch(() => {});
 document.getElementById("guest-go").onclick = async e => {

@@ -291,10 +291,14 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
 
     g1, g2 = TestClient(app), TestClient(app)
     assert g1.get("/api/guest").json() == {"enabled": True}
-    u1 = g1.post("/api/guest").json()["user"]
+    for h in ({"origin": "https://evil.example"}, {"sec-fetch-site": "cross-site"}):   # not from our login page
+        assert g1.post("/api/guest", headers=h).status_code == 403, h
+    u1 = g1.post("/api/guest", headers={"origin": "http://testserver", "sec-fetch-site": "same-origin"}).json()["user"]
     u2 = g2.post("/api/guest").json()["user"]
     assert u1["name"].startswith("游客·") and u1["name"] != u2["name"]   # one identity per browser
     assert u1 | {"name": ""} == {"name": "", "role": "reader", "trial": True, "guest": True}
+    assert g1.get("/api/me").json()["user"] == u1
+    admin.post("/api/guest/settings", json={"enabled": True})       # ticking it again doesn't log guests out
     assert g1.get("/api/me").json()["user"] == u1
     cards = {m["id"]: m["available"] for m in g1.get("/api/library").json()["magazines"]}
     assert cards == {feb: True, mar: False}                          # trial rights
@@ -326,6 +330,10 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         users.main(["--data-dir", str(tmp_path), "add", "游客·1a2b3c4d"])
     assert admin.post("/api/users", json={"name": "游客·1a2b3c4d", "password": "secret-123"}).status_code == 400
+    users.main(["--data-dir", str(tmp_path), "guest", "off"])        # the CLI switch, for the server
+    assert Auth(tmp_path / "auth.json").guest is False and anon.post("/api/guest").status_code == 404
+    users.main(["--data-dir", str(tmp_path), "guest", "on"])
+    assert anon.get("/api/guest").json() == {"enabled": True}
 
 
 def test_guest_rate_limits(libdir, tmp_path):
@@ -347,6 +355,9 @@ def test_guest_rate_limits(libdir, tmp_path):
     assert amy.get(url(0)).status_code == 200
     clock.t += 60
     assert c.get(url(0)).status_code == 200
+    app.state.limiter.rules["feedback_guests_ip"] = [(2, 3600)]       # feedback: all guests on one IP together
+    fb = lambda g: g.post("/api/feedback", json={"mag_id": jan, "page": 0, "text": "x"}).status_code
+    assert [fb(a), fb(b), fb(c)] == [200, 200, 429]
 
 
 def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):
@@ -712,7 +723,8 @@ def guarded_app(libdir, tmp_path):
     clock = Clock()
     app.state.limiter = guard.RateLimiter({
         "img": [(3, 60), (5, 3600)], "thumb": [(4, 600)], "data": [(3, 60), (5, 3600)],
-        "img_account": [(7, 3600)], "data_account": [(7, 3600)]}, clock=clock)
+        "img_account": [(7, 3600)], "data_account": [(7, 3600)],
+        **{k: v for k, v in guard.RULES.items() if "guest" in k}}, clock=clock)
     return app, store, clock
 
 

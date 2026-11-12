@@ -23,7 +23,7 @@ from pydantic import BaseModel
 
 from . import guard, library, render
 from .reading import ReadingState
-from .auth import COOKIE, ROLES, SESSION_DAYS, USERNAME, Auth
+from .auth import BAD_NAME, COOKIE, ROLES, SESSION_DAYS, Auth, name_ok
 from .config import ROOT, Config
 from .extract import make_engine
 from .jobs import Jobs
@@ -238,8 +238,13 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def guest_enter(request: Request):
         if not (auth.enabled and auth.guest):
             raise HTTPException(404, "现在不开放游客访问")
+        # only from our own login page: a cross-site form can't swap someone's session for a guest one
+        # (on such a POST the browser doesn't send the Lax session cookie, so we couldn't tell otherwise)
+        origin, host = request.headers.get("origin"), request.headers.get("host", "")
+        if request.headers.get("sec-fetch-site") == "cross-site" or (origin and origin.split("//", 1)[-1] != host):
+            raise HTTPException(403, "请从登录页进入")
         user = request.state.user
-        if user and not user.get("guest"):  # never swap a real session for a guest one (e.g. a cross-site form)
+        if user and not user.get("guest"):  # already logged in with an account: keep it
             return {"user": user}
         if app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))]):
             raise HTTPException(429, "太频繁了，请过一会儿再试")
@@ -312,8 +317,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                   mags: list[str] | None = Body(None), trial: bool = Body(False)):
         accounts(request)
         name = name.strip()
-        if not USERNAME.fullmatch(name):
-            raise HTTPException(400, "用户名 1–32 个字符，只能用中英文、数字和 . _ -")
+        if not name_ok(name):
+            raise HTTPException(400, BAD_NAME)
         if name in auth.users:
             raise HTTPException(409, f"账号已存在：{name}")
         if role not in ROLES:
@@ -585,6 +590,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, f"最多 {FEEDBACK_MAX_CHARS} 字")
         name, now = request.state.user["name"], time.monotonic()
         key = (name, client_ip(request))
+        if request.state.user.get("guest") and app.state.limiter.hit(
+                [("feedback_guests_ip", (guard.client_key(client_ip(request)),))]):
+            raise HTTPException(429, "反馈太频繁了，请过一会儿再发")  # all guests on this IP together
         entry = {"time": guard.utc_now(), "user": name,
                  "mag_id": mag_id, "title": m["title"], "page": page, "text": text}
         with feedback_lock:
