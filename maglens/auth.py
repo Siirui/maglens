@@ -155,7 +155,8 @@ class Auth:
 
     @staticmethod
     def _scope(u: dict, mags: list[str] | None, trial: bool):
-        u.pop("mags", None), u.pop("trial", None)
+        u.pop("mags", None)
+        u.pop("trial", None)
         if trial:
             u["trial"] = True
         elif mags is not None:

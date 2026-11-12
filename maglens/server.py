@@ -171,13 +171,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     def trial_ids(mags: list[dict]) -> set[str]:
         """The newest finished issue of each series: all a trial account may open (follows new issues)."""
-        best: dict[str, tuple] = {}
-        for m in mags:
-            if available(m):
-                k = (library.issue_key(m["title"]), m["title"])
-                if m["series"] not in best or k > best[m["series"]][0]:
-                    best[m["series"]] = (k, m["id"])
-        return {v[1] for v in best.values()}
+        best: dict[str, str] = {}
+        for m in library.newest_first([m for m in mags if available(m)]):
+            best.setdefault(m["series"], m["id"])
+        return set(best.values())
 
     def can_see(request: Request, mag_id: str, mags: list[dict] | None = None) -> bool:
         """Readers can be limited to some issues (auth.json `mags`) or be a trial account (`trial`: the newest
@@ -305,7 +302,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "不能取消自己的管理员身份")
         u["role"] = role
         if role == "admin":
-            u.pop("mags", None), u.pop("trial", None)
+            u.pop("mags", None)
+            u.pop("trial", None)
         auth.save()
         return account_list()
 
@@ -359,9 +357,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def shelf(request: Request) -> tuple[list[dict], dict[str, int], dict[str, int]]:
         """Cards for the shelf, plus per series how many more issues exist that this account can't open (not
         translated yet, or outside a trial / limited account): shown as one "还有 N 期" card, so every
-        magazine is listed without a wall of locked covers. A series with nothing to open gets one
-        placeholder card (its newest issue): "即将上线" when nothing of it is translated, `locked` when it is
-        but this account may not open it."""
+        magazine is listed without a wall of locked covers. `more` is {series: {"closed": n, "todo": n}}:
+        translated but not for this account / not translated yet (hidden by [reader] show_incomplete=false).
+        A series with nothing to open gets one placeholder card: its newest finished issue (`locked`), or
+        when nothing of it is translated, its newest issue ("即将上线")."""
         mags = store.magazines()
         cards = visible_mags(request, mags)
         # finished issues per series, for every account: the shelf leads with the magazines we read most
@@ -369,19 +368,27 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         for m in mags:
             if available(m):
                 ready[m["series"]] = ready.get(m["series"], 0) + 1
-        if not is_admin(request) and not cfg.reader_show_incomplete:
-            return cards, {}, ready
         shown = {m["id"] for m in cards}
-        rest = store.catalog({m["id"] for m in mags}) + [m for m in mags if m["id"] not in shown]
+        rest = [(m, available(m)) for m in mags if m["id"] not in shown]
+        rest += [(m, False) for m in store.catalog({m["id"] for m in mags})]
+        if not is_admin(request) and not cfg.reader_show_incomplete:
+            rest = [(m, fin) for m, fin in rest if fin]
+        by_series: dict[str, list] = {}
+        for m in library.newest_first([m for m, _ in rest]):
+            by_series.setdefault(m["series"], []).append(m)
+        finished = {m["id"] for m, fin in rest if fin}
         have, more = {m["series"] for m in cards}, {}
-        for m in sorted(rest, key=lambda m: (library.issue_key(m["title"]), m["title"]), reverse=True):
-            if m["series"] in have:
-                more[m["series"]] = more.get(m["series"], 0) + 1
-            else:
-                have.add(m["series"])
-                cards.append({"id": m["id"], "title": m["title"], "series": m["series"], "pages": m["pages"],
+        for series, items in by_series.items():
+            if series not in have:
+                pick = next((m for m in items if m["id"] in finished), items[0])
+                items = [m for m in items if m is not pick]
+                cards.append({"id": pick["id"], "title": pick["title"], "series": series, "pages": pick["pages"],
                               "done": 0, "available": False, "cover": 0, "placeholder": True,
-                              "locked": bool(ready.get(m["series"]))})
+                              "locked": pick["id"] in finished})
+            for m in items:
+                k = more.setdefault(series, {})
+                key = "closed" if m["id"] in finished else "todo"
+                k[key] = k.get(key, 0) + 1
         return cards, more, ready
 
     @app.get("/api/library")

@@ -197,20 +197,23 @@ async function showShelf() {
   // account that reads one issue of each still leads with POPEYE), then the biggest
   const groups = new Map();
   for (const m of lib.magazines) (groups.get(m.series) || groups.set(m.series, []).get(m.series)).push(m);
-  const more = lib.more || {};
-  // what this account is told about issues it can't open
-  closedWord = isAdmin() ? "还没翻译" : lib.user?.trial ? "试读不开放" : lib.user?.mags != null ? "不开放" : "还没翻译";
-  const total = mags => mags.filter(m => !m.placeholder).length + (more[mags[0].series] || 0) + (mags.some(m => m.placeholder) ? 1 : 0);
+  // lib.more: {series: {closed, todo}}, issues translated but not for this account / not translated yet
+  const more = lib.more || {}, closed = closedWord(lib.user);
+  const extra = s => (more[s]?.closed || 0) + (more[s]?.todo || 0);
+  const total = mags => mags.length + extra(mags[0].series);  // a group is real cards or one placeholder
   const finished = s => (lib.ready || {})[s] || 0;
   const series = [...groups.values()].sort((a, b) => finished(b[0].series) - finished(a[0].series) || total(b) - total(a));
   const count = mags => `${total(mags)}`;
   const moreCard = mags => {
-    const n = more[mags[0].series];
-    return n ? `<div class="card more" aria-label="还有 ${n} 期，${closedWord}">
+    const s = mags[0].series, n = extra(s), c = more[s]?.closed || 0, t = more[s]?.todo || 0;
+    if (!n) return "";
+    const why = [c && (c === n ? closed : `${c} 期${closed}`), t && (t === n ? "还没翻译" : `${t} 期还没翻译`)]
+      .filter(Boolean).join(" · ");
+    return `<div class="card more" aria-label="还有 ${n} 期，${why}">
       <div class="ph"><span class="n">${n}</span><span>期</span></div>
       <div class="t">还有 ${n} 期</div>
-      <div class="s">${closedWord}</div>
-    </div>` : "";
+      <div class="s">${why}</div>
+    </div>`;
   };
   $("#grid").innerHTML = series.length ? `
     <nav class="mags" aria-label="杂志目录">
@@ -223,7 +226,7 @@ async function showShelf() {
         <h2>${esc(seriesName(mags[0]))}</h2>
         <span class="sub">${total(mags)} 期</span>
       </div>
-      <div class="issues">${mags.map(card).join("")}${moreCard(mags)}</div>
+      <div class="issues">${mags.map(m => card(m, closed)).join("")}${moreCard(mags)}</div>
     </section>`).join("") : `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
   for (const b of document.querySelectorAll("#grid .chip"))
     b.onclick = () => document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -231,16 +234,17 @@ async function showShelf() {
 
 // placeholders are known by name only (no pages here); `locked` ones are translated but not for this account
 const canOpen = m => m.available || (isAdmin() && !m.placeholder);
-let closedWord = "还没翻译";
-function card(m) {
+// what an account is told about issues that are translated but not open to it
+const closedWord = user => user?.trial ? "试读不开放" : "不开放";
+function card(m, closed = closedWord(ME.user)) {
   const open = canOpen(m);
   return `
     <${open ? "a" : "div"} class="card${open ? "" : " soon"}" data-id="${m.id}" ${open ? `href="#/m/${m.id}"` : ""}>
       ${open ? `<img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">`
-        : `<div class="ph">${m.locked ? esc(closedWord) : "COMING SOON"}</div>`}
+        : `<div class="ph">${m.locked ? esc(closed) : "COMING SOON"}</div>`}
       <div class="t">${esc(issueName(m))}</div>
-      <div class="s">${m.locked ? `${esc(seriesName(m))} · ${esc(closedWord)}` : cardLine(m)}</div>
-      ${isAdmin() && !m.available ? `<div class="prog"><i style="width:${(100 * m.done / m.pages).toFixed(1)}%"></i></div>` : ""}
+      <div class="s">${m.placeholder ? `${esc(seriesName(m))} · ${m.locked ? esc(closed) : "即将上线"}` : cardLine(m)}</div>
+      ${isAdmin() && !m.available && !m.placeholder ? `<div class="prog"><i style="width:${(100 * m.done / m.pages).toFixed(1)}%"></i></div>` : ""}
     </${open ? "a" : "div"}>`;
 }
 

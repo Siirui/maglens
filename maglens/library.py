@@ -46,6 +46,11 @@ def issue_key(title: str) -> tuple[int, int, int]:
     return 0, 0, int(n.group(1)) if n else 0
 
 
+def newest_first(mags: list[dict]) -> list[dict]:
+    """Newest issue first, the one order everyone uses (the trial account's issue, shelf placeholders)."""
+    return sorted(mags, key=lambda m: (issue_key(m["title"]), m["title"]), reverse=True)
+
+
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
 
 

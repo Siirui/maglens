@@ -160,7 +160,7 @@ def test_reader_vs_admin(libdir, tmp_path):
     assert not {"dir", "total_cost", "model"} & lib.keys()
     by_id = {m["id"]: m for m in lib["magazines"]}
     assert by_id[done]["available"] and "cost" not in by_id[done]
-    assert todo not in by_id and lib["more"] == {"sample": 1}            # unfinished: counted, not a card
+    assert todo not in by_id and lib["more"] == {"sample": {"todo": 1}}  # unfinished: counted, not a card
     page = c.get(f"/api/mag/{done}/page/1").json()
     assert page["status"] == "done" and "cost" not in page
     assert c.get(f"/api/mag/{todo}/page/0").status_code == 404           # unfinished issue: not openable
@@ -220,7 +220,7 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     lib = trial.get("/api/library").json()
     assert lib["user"] == {"name": "t", "role": "reader", "trial": True}
     assert cards(trial) == {feb: True, mar: False}                   # OTHER: one "即将上线" placeholder
-    assert lib["more"] == {"sample": 1}                              # Jan: counted, not shown
+    assert lib["more"] == {"sample": {"closed": 1}}                  # Jan: counted, not shown
     assert lib["ready"] == {"sample": 2}                             # shelf order: finished issues per series
     assert {m["id"] for m in trial.get("/api/progress").json()["magazines"]} == {feb}
     assert trial.get(f"/api/mag/{feb}/page/0").status_code == 200
@@ -234,7 +234,7 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     t2 = TestClient(make_app(twolib, tmp_path / "b", users=[("t", "reader")])[0])  # only Jan finished
     Auth(tmp_path / "b" / "auth.json").set_mags("t", None, trial=True)
     login(t2, "t")
-    assert cards(t2) == {jan: True, mar: False} and t2.get("/api/library").json()["more"] == {"sample": 1}
+    assert cards(t2) == {jan: True, mar: False} and t2.get("/api/library").json()["more"] == {"sample": {"todo": 1}}
     assert [m.get("locked") for m in t2.get("/api/library").json()["magazines"] if m["id"] == mar] == [False]
 
     # a magazine that is translated but outside a limited account's scope is "locked", not "即将上线"
@@ -244,7 +244,9 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     login(one, "one")
     lib3 = one.get("/api/library").json()
     assert {m["id"]: m.get("locked") for m in lib3["magazines"]} == {jan: None, mar: True}
-    assert lib3["more"] == {"sample": 1} and one.get(f"/api/mag/{mar}").status_code == 404
+    assert lib3["more"] == {"sample": {"closed": 1}} and one.get(f"/api/mag/{mar}").status_code == 404
+    app3.state.jobs.cfg.reader_show_incomplete = False               # hides untranslated issues, not locked ones
+    assert one.get("/api/library").json()["more"] == {"sample": {"closed": 1}}
 
     # admin sets it from the web; it survives a password reset, not a switch to admin
     scope = lambda r: {u["name"]: (u.get("mags"), u.get("trial", False)) for u in r.json()["users"]}
@@ -297,13 +299,19 @@ def test_publish_and_serve_without_pdfs(libdir, tmp_path):
     c = TestClient(create_app(cfg, extract.ManualEngine(cfg)))
     lib = c.get("/api/library").json()
     assert [m["id"] for m in lib["magazines"]] == [done] and lib["magazines"][0]["available"]
-    assert lib["more"] == {"sample": 1}                  # the unfinished issue is known by name only
+    assert lib["more"] == {"sample": {"todo": 1}}        # the unfinished issue is known by name only
     assert db.execute("SELECT id FROM catalog").fetchall() == [(todo,)]
     assert db.execute("SELECT COUNT(*) FROM pages WHERE mag_id=?", (todo,)).fetchone() == (0,)
     assert c.get(f"/api/mag/{todo}").status_code == 404 and not (out / "pages" / todo).exists()
     r = c.get(f"/api/mag/{done}/page/1.png?w=1600")
     assert r.status_code == 200 and r.headers["content-type"] == "image/webp"
     assert c.get(f"/api/mag/{done}/page/1").json()["data"]["blocks"][0]["zh"] == "测"
+
+    # --only renders just that issue but keeps every finished issue in the database
+    publish.main(["--out", str(out), "--dir", str(libdir), "--data-dir", str(src), "--only", "nothing-matches"])
+    db2 = sqlite3.connect(out / "maglens.sqlite3")
+    assert db2.execute("SELECT id FROM magazines").fetchall() == [(done,)]
+    assert db2.execute("SELECT id FROM catalog").fetchall() == [(todo,)]
 
     # the account CLI on the server (no PDFs) can still limit a reader to a published issue
     from maglens import users
