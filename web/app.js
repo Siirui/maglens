@@ -1088,10 +1088,10 @@ function drawInvites() {
 }
 $("#inv-add").onclick = async () => {
   try {
-    setUsers(await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value, note: $("#inv-note").value }));
+    const j = await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value, note: $("#inv-note").value });
+    setUsers(j); U.newInvite = j.new;
     $("#inv-note").value = "";
-    const i = U.invites[0];
-    umsg(`已生成邀请码 <code class="secret">${esc(i.code)}</code>，可以复制链接发出去`);
+    umsg(`已生成邀请码 <code class="secret">${esc(U.newInvite)}</code>，可以复制链接发出去`);
   } catch (err) { umsg(esc(err.message), true); }
 };
 $("#inv-list").onclick = async e => {

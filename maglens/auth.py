@@ -58,6 +58,19 @@ def norm_code(code: str) -> str:
     return re.sub(r"[\s-]", "", str(code)).upper()
 
 
+def _valid_invite(inv) -> bool:
+    """An invite in auth.json, with the same bounds the API sets."""
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if not isinstance(inv, dict):
+        return False
+    used = inv.get("used", [])
+    return (isinstance(inv.get("code"), str) and norm_code(inv["code"]) != "" and isinstance(inv.get("note", ""), str)
+            and isinstance(inv.get("max"), int) and not isinstance(inv["max"], bool) and inv["max"] >= 1
+            and num(inv.get("expires")) and num(inv.get("created", 0))
+            and isinstance(used, list) and all(isinstance(x, str) for x in used)
+            and isinstance(inv.get("disabled", False), bool))
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
     dk = hashlib.scrypt(password.encode(), salt=salt, n=_N, r=_R, p=_P, dklen=32)
@@ -165,15 +178,13 @@ class Auth:
                         and isinstance(trial, bool) and not (trial and mags is not None)):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
             invites = {}
-            num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
             for inv in raw.get("invites", []):
-                if not (isinstance(inv, dict) and isinstance(inv.get("code"), str) and isinstance(inv.get("note", ""), str)
-                        and isinstance(inv.get("max"), int) and not isinstance(inv.get("max"), bool)
-                        and num(inv.get("expires")) and num(inv.get("created", 0))
-                        and isinstance(inv.get("used", []), list) and all(isinstance(x, str) for x in inv.get("used", []))
-                        and isinstance(inv.get("disabled", False), bool)):
+                if not _valid_invite(inv):
                     raise ValueError(f"邀请码 {inv.get('code') if isinstance(inv, dict) else inv!r} 的字段不对")
-                invites[inv["code"]] = {"note": "", "used": [], "disabled": False, "created": 0, **inv}
+                code = norm_code(inv["code"])  # typed in by hand: same form redeem() looks codes up by
+                if code in invites:
+                    raise ValueError(f"邀请码 {code} 重复了")
+                invites[code] = {"note": "", "used": [], "disabled": False, "created": 0, **inv, "code": code}
         self.secret, self.users, self.guest, self.guest_epoch, self.ok = secret, users, guest, epoch, True
         self.invites = invites
 
@@ -231,10 +242,7 @@ class Auth:
         def change():
             if name not in self.users:
                 return False
-            del self.users[name]
-            for inv in self.invites.values():  # its invite slot is free again
-                if name in inv["used"]:
-                    inv["used"].remove(name)
+            del self.users[name]  # stays in its invite's `used`: the record of who came in, and the slot stays taken
             if not self.users:  # no accounts: no guest mode and no open invites, so a new first account
                 self.guest, self.guest_epoch = False, ""  # doesn't quietly reopen either
                 for inv in self.invites.values():
@@ -304,10 +312,14 @@ class Auth:
             return dict(inv)
         return self._commit(change)
 
-    def set_invite_disabled(self, code: str, disabled: bool):
+    def set_invite_disabled(self, code: str, disabled: bool) -> bool:
+        """False if there is no such code (any more)."""
         def change():
+            if code not in self.invites:
+                return False
             self.invites[code]["disabled"] = bool(disabled)
-        self._commit(change)
+            return True
+        return self._commit(change)
 
     @staticmethod
     def invite_open(inv: dict, now: float | None = None) -> bool:
@@ -324,14 +336,20 @@ class Auth:
         """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person)."""
         if not name_ok(name):
             raise InviteError(BAD_NAME)
-        pw_hash = hash_password(password)  # slow (scrypt): outside the lock every request takes
 
-        def change():
+        def check():
             inv = self.invites.get(norm_code(code))
             if not inv or not self.invite_open(inv):
                 raise InviteError("邀请码不对，或者已经用完 / 过期了")
             if name in self.users:
                 raise InviteError("这个用户名已经有人用了，换一个吧")
+            return inv
+        with self._lock:
+            check()  # wrong codes and taken names never cost a password hash
+        pw_hash = hash_password(password)  # slow (scrypt): outside the lock every request takes
+
+        def change():
+            inv = check()  # again: things may have changed while hashing
             self.users[name] = {"name": name, "hash": pw_hash, "role": "reader", "trial": True}
             inv["used"].append(name)
             return self.public(self.users[name])

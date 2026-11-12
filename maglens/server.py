@@ -260,8 +260,6 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(404, "现在不开放游客访问")
         # only from our own login page: a cross-site form can't swap someone's session for a guest one
         # (on such a POST the browser doesn't send the Lax session cookie, so we couldn't tell otherwise)
-        # A custom header is the sure part: a cross-site form can't send one, and a cross-site fetch with
-        # one needs a CORS preflight we never allow. Origin / Sec-Fetch-Site are a second check.
         from_login_page(request, "guest")
         user = request.state.user
         if user:  # already in (an account, or a guest: keep its id, so its limits don't start over)
@@ -295,13 +293,14 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if me_user and not me_user.get("guest"):  # logged in already: don't use up a slot or swap the session
             raise HTTPException(409, "已经登录了，先退出再注册新账号")
         ip = guard.client_key(client_ip(request))
-        if app.state.limiter.hit([("register_try_ip", (ip,))]):  # every attempt: codes can't be guessed
-            raise HTTPException(429, "试得太多了，请过一会儿再试")
+        if over := app.state.limiter.hit([("register_try_ip", (ip,))]):  # every attempt: codes can't be guessed
+            raise HTTPException(429, "试得太多了，请过一会儿再试", headers={"Retry-After": str(over[1])})
         name = name.strip()
         check_password(password)
         with register_lock:  # check, sign up and count as one step, so parallel requests can't slip past
-            if app.state.limiter.hit([("register_ip", (ip,))], record=False):
-                raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来")
+            if over := app.state.limiter.hit([("register_ip", (ip,))], record=False):
+                raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来",
+                                    headers={"Retry-After": str(over[1])})
             try:
                 user = auth.redeem(code, name, password)
             except InviteError as e:
@@ -315,15 +314,14 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         accounts(request)
         if not (1 <= body.max <= 1000 and 1 <= body.days <= 365):
             raise HTTPException(400, "名额 1–1000 个，有效期 1–365 天")
-        auth.create_invite(body.max, body.days, body.note)
-        return account_list()
+        new = auth.create_invite(body.max, body.days, body.note)
+        return {**account_list(), "new": new["code"]}
 
     @app.post("/api/invites/{code}")
     def invites_switch(code: str, request: Request, body: InviteSwitch):
         accounts(request)
-        if code not in auth.invites:
+        if not auth.set_invite_disabled(code, body.disabled):
             raise HTTPException(404, "没有这个邀请码")
-        auth.set_invite_disabled(code, body.disabled)
         return account_list()
 
     def same_origin(request: Request) -> bool:

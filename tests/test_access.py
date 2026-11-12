@@ -434,13 +434,15 @@ def test_invite_codes(twolib, tmp_path):
     assert all(isinstance(i["created"], int) for i in bad["invites"])
     [inv] = admin.get("/api/users").json()["invites"]
     assert inv["used"] == ["lily", "mia"] and not inv["open"] and inv["state"] == "已用完"
-    admin.delete("/api/users/mia")                                    # removing an account frees its slot
+    admin.delete("/api/users/mia")                                    # the record (and the slot) stays
     [inv] = admin.get("/api/users").json()["invites"]
-    assert inv["used"] == ["lily"] and inv["open"]
+    assert inv["used"] == ["lily", "mia"] and not inv["open"]
     g = TestClient(app)                                               # a guest can sign up and becomes the account
     app.state.auth.set_guest(True)
     assert g.post("/api/guest", headers=GH).status_code == 200
-    assert sign(g, "mia2").status_code == 200 and g.get("/api/me").json()["user"]["name"] == "mia2"
+    big = admin.post("/api/invites", json={"max": 5, "days": 7}).json()
+    assert big["new"] == big["invites"][0]["code"] or big["new"] in {i["code"] for i in big["invites"]}
+    assert sign(g, "mia2", k=big["new"]).status_code == 200 and g.get("/api/me").json()["user"]["name"] == "mia2"
 
     # the admin can widen a signed-up account, and stop a code (accounts made with it stay)
     r = admin.post("/api/invites", json={"max": 5, "days": 7})
@@ -461,7 +463,9 @@ def test_invite_signup_limits(libdir, tmp_path):
     code = admin.post("/api/invites", json={"max": 50, "days": 7}).json()["invites"][0]["code"]
     sign = lambda name, k=code: TestClient(app).post("/api/register", headers=RH,
                                                      json={"code": k, "name": name, "password": "secret-123"})
-    assert [sign(f"u{i}").status_code for i in range(4)] == [200, 200, 200, 429]   # 3 accounts a day per IP
+    assert [sign(f"u{i}").status_code for i in range(3)] == [200, 200, 200]
+    r = sign("u3")                                                    # 3 accounts a day per IP
+    assert r.status_code == 429 and int(r.headers["Retry-After"]) > 0
     clock.t += 24 * 3600
     assert sign("u9").status_code == 200
     app.state.limiter.rules["register_try_ip"] = [(3, 3600)]         # guessing codes is capped too
@@ -476,6 +480,21 @@ def test_last_account_removed_closes_invites(tmp_path):
     a.set_user("new", "pw-new-1234", "admin")                       # a fresh first account
     with pytest.raises(ValueError):
         a.redeem(code, "x", "secret-123")
+
+
+def test_hand_written_invite_codes_are_normalised(tmp_path):
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("boss", "pw-boss-123", "admin")
+    a.create_invite(5, 7)
+    raw = json.loads((tmp_path / "auth.json").read_text())
+    raw["invites"][0]["code"] = "abcd-efgh"
+    (tmp_path / "auth.json").write_text(json.dumps(raw))
+    b = Auth(tmp_path / "auth.json")
+    assert list(b.invites) == ["ABCDEFGH"] and b.redeem("abcd efgh", "lily", "secret-123")["name"] == "lily"
+    raw["invites"].append(dict(raw["invites"][0], code="ABCDEFGH"))  # the same code twice
+    (tmp_path / "auth.json").write_text(json.dumps(raw))
+    with pytest.raises(ValueError):
+        Auth(tmp_path / "auth.json")
 
 
 def test_broken_invite_in_auth_json_fails_at_load(tmp_path):
