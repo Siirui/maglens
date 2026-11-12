@@ -64,7 +64,6 @@ ADMIN_ONLY = [  # (method, path regex)
     ("GET", r"/api/feedback"),
     ("GET", r"/api/access/summary"),
     ("POST", r"/api/guest/settings"),
-    ("GET", r"/api/invites"),
     ("POST", r"/api/invites(/.*)?"),
 ]
 MIN_PASSWORD = 8
@@ -284,23 +283,30 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(403, "请从登录页进入")
 
     # ------------------------------------------------------------------ sign up with an invite code
+    register_lock = threading.Lock()
     @app.post("/api/register")
     def register(request: Request, code: str = Body(...), name: str = Body(...), password: str = Body(...)):
         if not auth.enabled:
             raise HTTPException(404, "这里不开放注册")
+        if not auth.ok:  # never save over an auth.json we couldn't read (same as the account handlers)
+            raise HTTPException(503, "暂时不能注册，请稍后再试")
         from_login_page(request, "register")  # also: nobody can sign someone up from another site
+        me_user = request.state.user
+        if me_user and not me_user.get("guest"):  # logged in already: don't use up a slot or swap the session
+            raise HTTPException(409, "已经登录了，先退出再注册新账号")
         ip = guard.client_key(client_ip(request))
         if app.state.limiter.hit([("register_try_ip", (ip,))]):  # every attempt: codes can't be guessed
             raise HTTPException(429, "试得太多了，请过一会儿再试")
-        if app.state.limiter.hit([("register_ip", (ip,))], record=False):
-            raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来")
         name = name.strip()
         check_password(password)
-        try:
-            user = auth.redeem(code, name, password)
-        except InviteError as e:
-            raise HTTPException(400, str(e))
-        app.state.limiter.hit([("register_ip", (ip,))])  # counted once the account exists
+        with register_lock:  # check, sign up and count as one step, so parallel requests can't slip past
+            if app.state.limiter.hit([("register_ip", (ip,))], record=False):
+                raise HTTPException(429, "这个网络今天注册的账号已经够多了，明天再来")
+            try:
+                user = auth.redeem(code, name, password)
+            except InviteError as e:
+                raise HTTPException(400, str(e))
+            app.state.limiter.hit([("register_ip", (ip,))])  # counted once the account exists
         log_access(request, "", -1, "register", name)
         return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
 
@@ -353,7 +359,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     def account_list():
         now = time.time()
-        invites = [{**i, "used": list(i["used"]), "open": Auth.invite_open(i, now)}
+        invites = [{**i, "used": list(i["used"]), "open": Auth.invite_open(i, now), "state": Auth.invite_state(i, now)}
                    for i in sorted(auth.invites.values(), key=lambda i: i["created"], reverse=True)]
         return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open, "invites": invites,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}

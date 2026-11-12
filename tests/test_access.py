@@ -399,22 +399,24 @@ def test_invite_codes(twolib, tmp_path):
     jan, feb = t_["SAMPLE 2026年1月号"], t_["SAMPLE 2026年2月号"]
     admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
     login(admin, "boss"), login(amy, "amy")
+    app.state.limiter.rules["register_ip"] = [(100, 86400)]          # the daily cap has its own test
 
     for c, code in ((anon, 401), (amy, 403)):                        # only the admin manages codes
         assert c.post("/api/invites", json={"max": 2, "days": 7}).status_code == code
-        assert c.get("/api/invites").status_code in (code, 404, 405)
+        assert c.post("/api/invites/X", json={"disabled": True}).status_code == code
     assert admin.post("/api/invites", json={"max": 0, "days": 7}).status_code == 400
     r = admin.post("/api/invites", json={"max": 2, "days": 7, "note": "小红书第一篇"})
     assert r.status_code == 200
     [inv] = r.json()["invites"]
     code = inv["code"]
-    assert len(code) == 8 and inv["open"] and inv["used"] == [] and inv["note"] == "小红书第一篇"
+    assert len(code) == 8 and inv["open"] and inv["state"] == "可用" and inv["used"] == [] and inv["note"] == "小红书第一篇"
     assert json.loads((tmp_path / "auth.json").read_text())["invites"][0]["code"] == code
 
     sign = lambda c, name, pw="secret-123", k=code, h=RH: c.post("/api/register", headers=h,
                                                                  json={"code": k, "name": name, "password": pw})
     a = TestClient(app)
     assert sign(a, "lily", h={}).status_code == 403                  # not from our login page
+    assert sign(admin, "lily").status_code == 409 and sign(amy, "lily").status_code == 409   # logged in already
     assert sign(a, "lily", k="WRONGCODE").status_code == 400
     assert sign(a, "lily", pw="short").status_code == 400
     assert sign(a, "amy").status_code == 400                         # name taken
@@ -428,8 +430,17 @@ def test_invite_codes(twolib, tmp_path):
 
     assert sign(TestClient(app), "mia").status_code == 200
     assert sign(TestClient(app), "noah").status_code == 400          # 2 of 2 used
+    bad = json.loads((tmp_path / "auth.json").read_text())
+    assert all(isinstance(i["created"], int) for i in bad["invites"])
     [inv] = admin.get("/api/users").json()["invites"]
-    assert inv["used"] == ["lily", "mia"] and not inv["open"]
+    assert inv["used"] == ["lily", "mia"] and not inv["open"] and inv["state"] == "已用完"
+    admin.delete("/api/users/mia")                                    # removing an account frees its slot
+    [inv] = admin.get("/api/users").json()["invites"]
+    assert inv["used"] == ["lily"] and inv["open"]
+    g = TestClient(app)                                               # a guest can sign up and becomes the account
+    app.state.auth.set_guest(True)
+    assert g.post("/api/guest", headers=GH).status_code == 200
+    assert sign(g, "mia2").status_code == 200 and g.get("/api/me").json()["user"]["name"] == "mia2"
 
     # the admin can widen a signed-up account, and stop a code (accounts made with it stay)
     r = admin.post("/api/invites", json={"max": 5, "days": 7})
@@ -455,6 +466,27 @@ def test_invite_signup_limits(libdir, tmp_path):
     assert sign("u9").status_code == 200
     app.state.limiter.rules["register_try_ip"] = [(3, 3600)]         # guessing codes is capped too
     assert [sign("x", k="GUESS" + str(i)).status_code for i in range(4)][-1] == 429
+
+
+def test_last_account_removed_closes_invites(tmp_path):
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("boss", "pw-boss-123", "admin")
+    code = a.create_invite(5, 7)["code"]
+    a.remove_user("boss")
+    a.set_user("new", "pw-new-1234", "admin")                       # a fresh first account
+    with pytest.raises(ValueError):
+        a.redeem(code, "x", "secret-123")
+
+
+def test_broken_invite_in_auth_json_fails_at_load(tmp_path):
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("boss", "pw-boss-123", "admin")
+    a.create_invite(5, 7)
+    raw = json.loads((tmp_path / "auth.json").read_text())
+    raw["invites"][0]["created"] = "2026-11-12"
+    (tmp_path / "auth.json").write_text(json.dumps(raw))
+    with pytest.raises(ValueError):
+        Auth(tmp_path / "auth.json")
 
 
 def test_no_signup_without_accounts(libdir, tmp_path):

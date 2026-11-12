@@ -165,10 +165,13 @@ class Auth:
                         and isinstance(trial, bool) and not (trial and mags is not None)):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
             invites = {}
+            num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
             for inv in raw.get("invites", []):
                 if not (isinstance(inv, dict) and isinstance(inv.get("code"), str) and isinstance(inv.get("note", ""), str)
-                        and isinstance(inv.get("max"), int) and isinstance(inv.get("expires"), (int, float))
-                        and isinstance(inv.get("used", []), list) and isinstance(inv.get("disabled", False), bool)):
+                        and isinstance(inv.get("max"), int) and not isinstance(inv.get("max"), bool)
+                        and num(inv.get("expires")) and num(inv.get("created", 0))
+                        and isinstance(inv.get("used", []), list) and all(isinstance(x, str) for x in inv.get("used", []))
+                        and isinstance(inv.get("disabled", False), bool)):
                     raise ValueError(f"邀请码 {inv.get('code') if isinstance(inv, dict) else inv!r} 的字段不对")
                 invites[inv["code"]] = {"note": "", "used": [], "disabled": False, "created": 0, **inv}
         self.secret, self.users, self.guest, self.guest_epoch, self.ok = secret, users, guest, epoch, True
@@ -225,19 +228,19 @@ class Auth:
         return out
 
     def remove_user(self, name: str) -> bool:
-        with self._lock:
+        def change():
             if name not in self.users:
                 return False
-            old = dict(self.users), self.guest, self.guest_epoch
             del self.users[name]
-            if not self.users:  # no accounts, no guest mode: a new first account must not quietly reopen it
-                self.guest, self.guest_epoch = False, ""
-            try:
-                self.save()
-            except Exception:
-                self.users, self.guest, self.guest_epoch = old  # memory keeps matching auth.json
-                raise
+            for inv in self.invites.values():  # its invite slot is free again
+                if name in inv["used"]:
+                    inv["used"].remove(name)
+            if not self.users:  # no accounts: no guest mode and no open invites, so a new first account
+                self.guest, self.guest_epoch = False, ""  # doesn't quietly reopen either
+                for inv in self.invites.values():
+                    inv["disabled"] = True
             return True
+        return self._commit(change)
 
     def check_login(self, name: str, password: str) -> dict | None:
         u = self.users.get(name)
@@ -269,29 +272,27 @@ class Auth:
     def set_guest(self, on: bool):
         """Switch guest mode. Each real switch starts a new epoch, so guest cookies from before stay dead
         (switching it by hand in auth.json doesn't: use this, i.e. 账号 or `maglens.users guest`)."""
-        with self._lock:
-            old = self.guest, self.guest_epoch
+        def change():
             if bool(on) != self.guest or not self.guest_epoch:
                 self.guest_epoch = secrets.token_hex(8)
             self.guest = bool(on)
-            try:
-                self.save()
-            except Exception:
-                self.guest, self.guest_epoch = old  # memory keeps matching auth.json
-                raise
+        self._commit(change)
 
-    # invites -------------------------------------------------------------
     def _commit(self, change):
-        """Apply `change()` and save; on a failed save put everything back, so memory matches auth.json."""
+        """Apply `change()` and save, under the lock; if either fails, put everything back, so memory always
+        matches auth.json. `change` may raise to refuse (nothing is saved then)."""
         with self._lock:
-            old = ({k: dict(v) for k, v in self.users.items()}, {k: {**v, "used": list(v["used"])} for k, v in self.invites.items()})
+            old = ({k: dict(v) for k, v in self.users.items()},
+                   {k: {**v, "used": list(v["used"])} for k, v in self.invites.items()}, self.guest, self.guest_epoch)
             try:
                 out = change()
                 self.save()
                 return out
             except Exception:
-                self.users, self.invites = old
+                self.users, self.invites, self.guest, self.guest_epoch = old
                 raise
+
+    # invites -------------------------------------------------------------
 
     def create_invite(self, max_uses: int, days: int, note: str = "") -> dict:
         def change():
@@ -313,17 +314,25 @@ class Auth:
         return (not inv["disabled"] and len(inv["used"]) < inv["max"]
                 and (now if now is not None else time.time()) < inv["expires"])
 
+    @staticmethod
+    def invite_state(inv: dict, now: float | None = None) -> str:
+        now = now if now is not None else time.time()
+        return ("已停用" if inv["disabled"] else "已用完" if len(inv["used"]) >= inv["max"]
+                else "已过期" if now >= inv["expires"] else "可用")
+
     def redeem(self, code: str, name: str, password: str) -> dict:
         """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person)."""
+        if not name_ok(name):
+            raise InviteError(BAD_NAME)
+        pw_hash = hash_password(password)  # slow (scrypt): outside the lock every request takes
+
         def change():
             inv = self.invites.get(norm_code(code))
             if not inv or not self.invite_open(inv):
                 raise InviteError("邀请码不对，或者已经用完 / 过期了")
-            if not name_ok(name):
-                raise InviteError(BAD_NAME)
             if name in self.users:
                 raise InviteError("这个用户名已经有人用了，换一个吧")
-            self.users[name] = {"name": name, "hash": hash_password(password), "role": "reader", "trial": True}
+            self.users[name] = {"name": name, "hash": pw_hash, "role": "reader", "trial": True}
             inv["used"].append(name)
             return self.public(self.users[name])
         return self._commit(change)

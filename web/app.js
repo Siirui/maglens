@@ -1075,11 +1075,10 @@ function setUsers(j) {
 const inviteLink = code => `${location.origin}/login.html?invite=${encodeURIComponent(code)}`;
 function drawInvites() {
   const day = t => new Date(t * 1000).toLocaleDateString();
-  const state = i => i.disabled ? "已停用" : i.used.length >= i.max ? "已用完" : Date.now() / 1000 >= i.expires ? "已过期" : "可用";
   $("#inv-list").innerHTML = U.invites.length ? U.invites.map(i => `
     <div class="inv-row${i.open ? "" : " off"}" data-code="${esc(i.code)}">
       <code class="inv-code">${esc(i.code)}</code>
-      <span>${esc(state(i))} · ${i.used.length} / ${i.max} 人 · 到 ${esc(day(i.expires))}</span>
+      <span>${esc(i.state)} · ${i.used.length} / ${i.max} 人 · 到 ${esc(day(i.expires))}</span>
       ${i.note ? `<span class="inv-note">${esc(i.note)}</span>` : ""}
       <span class="grow"></span>
       <button type="button" data-act="copy">复制链接</button>
