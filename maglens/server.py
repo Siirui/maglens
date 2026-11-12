@@ -161,9 +161,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def client_ip(request: Request) -> str:
         return request.client.host if request.client else "?"
 
-    def log_access(request: Request, mag_id: str, n: int, event: str):
+    def log_access(request: Request, mag_id: str, n: int, event: str, user: str | None = None):
         try:  # best effort: a full disk must not stop people reading
-            access_log.append({"time": guard.utc_now(), "user": request.state.user["name"],
+            access_log.append({"time": guard.utc_now(), "user": user or request.state.user["name"],
                                "ip": client_ip(request), "mag_id": mag_id, "page": n, "event": event})
         except OSError as e:
             print(f"access log write failed: {e}", file=sys.stderr)
@@ -259,11 +259,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(429, "太频繁了，请过一会儿再试")
         token = auth.make_guest_token()
         user = auth.read_token(token)
-        try:  # counted as a visit in the access summary even if they never open a page
-            access_log.append({"time": guard.utc_now(), "user": user["name"], "ip": client_ip(request),
-                               "mag_id": "", "page": -1, "event": "guest"})
-        except OSError as e:
-            print(f"access log write failed: {e}", file=sys.stderr)
+        if user is None:  # guest mode was switched off just now
+            raise HTTPException(404, "现在不开放游客访问")
+        log_access(request, "", -1, "guest", user["name"])  # a visit, even if they never open a page
         return with_session(JSONResponse({"user": user}), request, token)
 
     def same_origin(request: Request) -> bool:

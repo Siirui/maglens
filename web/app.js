@@ -833,6 +833,10 @@ async function openAccess(hours) {
   let s;
   try { s = await uapi(`/api/access/summary?hours=${hours}`); } catch (e) { if (req === acReq) body.textContent = e.message; return; }
   if (req !== acReq) return;
+  try { renderAccess(body, s); } catch (e) { body.textContent = "统计数据格式不对，刷新页面再试（" + e.message + "）"; }
+  for (const a of body.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
+}
+function renderAccess(body, s) {
   const g = s.guests, n = x => Number(x || 0).toLocaleString();
   const when = t => { const d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleString() : "—"; };
   const stat = (v, k) => `<div class="ac-stat"><b>${n(v)}</b><span>${k}</span></div>`;
@@ -857,7 +861,6 @@ async function openAccess(hours) {
       <span class="ac-name">${esc(String(e.user))}</span>
       <span>${esc(String(e.event).replace("limited:", ""))}</span><span>${esc(String(e.ip))}</span>
       <span class="ac-when">${esc(when(e.time))}</span></div>`)) : ""}`;
-  for (const a of body.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
 }
 for (const b of document.querySelectorAll(".ac-range button")) b.onclick = () => openAccess(+b.dataset.h);
 

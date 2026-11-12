@@ -958,10 +958,10 @@ def test_access_summary_adds_guests_up(libdir, tmp_path):
     g = s["guests"]
     assert (g["arrived"], g["people"], g["views"], g["distinct_pages"], g["ips"]) == (2, 2, 2, 2, 2)
     assert s["mags"][jan]["views"] == 3 and s["mags"][jan]["readers"] == 2   # guest a and amy
-    for _ in range(4):                                                  # a guest's 429 shows as 「游客」
+    for _ in range(4):                                                  # a guest's 429 shows as 「（游客）」
         a.get(f"/api/mag/{jan}/page/2")
     s = admin.get("/api/access/summary").json()
-    assert s["guests"]["limited"] == 1 and s["recent_limited"][0]["user"] == "游客"
+    assert s["guests"]["limited"] == 1 and s["recent_limited"][0]["user"] == "（游客）"
 
 
 def test_access_summary_account_named_youke():

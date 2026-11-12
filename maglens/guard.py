@@ -267,7 +267,8 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             readers.setdefault(mag, set()).add(user)
         elif event.startswith("limited:"):
             u["limited"] += 1
-            limited.append((t, {**e, "user": "游客"} if guest else e))  # no guest session ids in the list
+            # no guest session ids in the list; 「（游客）」 can't be an account name, so it isn't mistaken for one
+            limited.append((t, {**e, "user": "（游客）"} if guest else e))
     for row, u in users.items():
         u["distinct_pages"], u["ips"] = len(pages.get(row, ())), len(ips[row])
     for mag, m in mags.items():
