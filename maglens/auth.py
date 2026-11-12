@@ -12,7 +12,7 @@ public 小红书 trial account). A reader has at most one of the two. Admins ign
 
 `"guest": true` at the top level (switch it with 账号 or `maglens.users guest on|off`, not by hand, so
 old guest sessions stay dead: see `guest_epoch`) lets anyone in without an account (the login page's 「先随便看看」): each
-browser gets its own signed guest session ("游客·xxxxxxxx", not stored here) with trial-account rights.
+browser gets its own signed guest session ("游客·" + 12 hex digits, not stored here) with trial-account rights.
 Turning it off ends every guest session at once.
 
 No auth.json -> auth is off and every request is treated as the local admin (the old behaviour).
@@ -233,7 +233,7 @@ class Auth:
         self.save()
 
     def make_guest_token(self, days: int = SESSION_DAYS) -> str:
-        return self._sign({"g": secrets.token_hex(4), "e": self.guest_epoch}, days)
+        return self._sign({"g": secrets.token_hex(6), "e": self.guest_epoch}, days)
 
     @staticmethod
     def guest_user(gid: str) -> dict:
@@ -255,7 +255,7 @@ class Auth:
             return None
         if "g" in data:  # a guest session: valid while guest mode is on, and since it was last switched on
             gid = data["g"]
-            ok = (self.guest and data.get("e") == self.guest_epoch and isinstance(gid, str) and len(gid) == 8
+            ok = (self.guest and data.get("e") == self.guest_epoch and isinstance(gid, str) and len(gid) == 12
                   and data.get("exp", 0) >= time.time())
             return self.guest_user(gid) if ok else None
         u = self.users.get(data.get("u"))

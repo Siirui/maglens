@@ -220,8 +220,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             failures[ip] = recent + [now]
             raise HTTPException(401, "用户名或密码不对")
         failures.pop(ip, None)
-        resp = JSONResponse({"user": user})
-        resp.set_cookie(COOKIE, auth.make_token(user), max_age=SESSION_DAYS * 86400, httponly=True,
+        return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
+
+    def with_session(resp: Response, request: Request, token: str) -> Response:
+        resp.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
                         samesite="lax", secure=request.url.scheme == "https")
         return resp
 
@@ -240,8 +242,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(404, "现在不开放游客访问")
         # only from our own login page: a cross-site form can't swap someone's session for a guest one
         # (on such a POST the browser doesn't send the Lax session cookie, so we couldn't tell otherwise)
-        origin, host = request.headers.get("origin"), request.headers.get("host", "")
-        if request.headers.get("sec-fetch-site") == "cross-site" or (origin and origin.split("//", 1)[-1] != host):
+        if request.headers.get("sec-fetch-site") == "cross-site" or not same_origin(request):
             raise HTTPException(403, "请从登录页进入")
         user = request.state.user
         if user and not user.get("guest"):  # already logged in with an account: keep it
@@ -249,10 +250,16 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))]):
             raise HTTPException(429, "太频繁了，请过一会儿再试")
         token = auth.make_guest_token()
-        resp = JSONResponse({"user": auth.read_token(token)})
-        resp.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
-                        samesite="lax", secure=request.url.scheme == "https")
-        return resp
+        return with_session(JSONResponse({"user": auth.read_token(token)}), request, token)
+
+    def same_origin(request: Request) -> bool:
+        """No Origin, or "null" (privacy modes, some in-app browsers): can't tell, rely on Sec-Fetch-Site.
+        Otherwise its host must be ours (case and a default port don't matter)."""
+        origin = request.headers.get("origin")
+        if not origin or origin == "null":
+            return True
+        norm = lambda h: re.sub(r":(80|443)$", "", h.strip().lower())
+        return norm(origin.split("//", 1)[-1]) == norm(request.headers.get("host", ""))
 
     @app.post("/api/guest/settings")
     def guest_settings(request: Request, enabled: bool = Body(..., embed=True)):
@@ -335,8 +342,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         auth.set_user(name, password, u["role"], u.get("mags"), u.get("trial", False))  # also logs out old sessions
         resp = JSONResponse(account_list())
         if name == me_name:  # keep the admin who changed their own password logged in
-            resp.set_cookie(COOKIE, auth.make_token(u), max_age=SESSION_DAYS * 86400, httponly=True,
-                            samesite="lax", secure=request.url.scheme == "https")
+            with_session(resp, request, auth.make_token(u))
         return resp
 
     @app.post("/api/users/{name}/role")
@@ -590,9 +596,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, f"最多 {FEEDBACK_MAX_CHARS} 字")
         name, now = request.state.user["name"], time.monotonic()
         key = (name, client_ip(request))
-        if request.state.user.get("guest") and app.state.limiter.hit(
-                [("feedback_guests_ip", (guard.client_key(client_ip(request)),))]):
-            raise HTTPException(429, "反馈太频繁了，请过一会儿再发")  # all guests on this IP together
+        guest = bool(request.state.user.get("guest"))
         entry = {"time": guard.utc_now(), "user": name,
                  "mag_id": mag_id, "title": m["title"], "page": page, "text": text}
         with feedback_lock:
@@ -600,8 +604,13 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             if len(recent) >= FEEDBACK_MAX_POSTS:
                 feedback_posts[key] = recent
                 raise HTTPException(429, "反馈太频繁了，请过一会儿再发")
+            if guest and app.state.limiter.hit([("feedback_guests_ip", (guard.client_key(client_ip(request)),))]):
+                raise HTTPException(429, "反馈太频繁了，请过一会儿再发")  # all guests on this IP together
             feedback_file.append(entry)
             feedback_posts[key] = recent + [now]
+            if len(feedback_posts) > 1000:  # every guest is a new name: drop the ones with nothing recent
+                for k in [k for k, ts in feedback_posts.items() if not ts or now - ts[-1] >= FEEDBACK_WINDOW]:
+                    del feedback_posts[k]
         return {"ok": True}
 
     @app.get("/api/feedback")

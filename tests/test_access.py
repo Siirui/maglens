@@ -345,8 +345,8 @@ def test_guest_rate_limits(libdir, tmp_path):
     jan, _ = ids(store)
     url = lambda n: f"/api/mag/{jan}/page/{n % 3}"
     a, b, c = TestClient(app), TestClient(app), TestClient(app)
-    for g in (a, b, c):
-        assert g.post("/api/guest").status_code == 200
+    for g, origin in ((a, None), (b, "null"), (c, "http://TESTSERVER:80")):  # in-app browsers, odd but same site
+        assert g.post("/api/guest", headers={"origin": origin} if origin else {}).status_code == 200, origin
     assert [a.get(url(i)).status_code for i in range(4)] == [200, 200, 200, 429]   # one guest: a reader's limit
     assert [b.get(url(i)).status_code for i in range(3)] == [200, 200, 429]        # this IP's guests: 5 in all
     assert c.get(url(0)).status_code == 429

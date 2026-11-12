@@ -49,18 +49,19 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "img_account": [(3000, HOUR)],
     "data_account": [(3000, HOUR)],
     "reading": [(60, MINUTE)],
-    # Guests (login page 「先随便看看」): each guest is limited like a reader above, and on top of that
-    # all guests behind one IP together (carrier NAT puts many phones on one address, so 5x one reader),
-    # and all guests anywhere together, so anonymous access has a ceiling like an account's.
-    "img_guests_ip": [(3000, HOUR)],
-    "data_guests_ip": [(3000, HOUR)],
-    "thumb_guests_ip": [(2000, 10 * MINUTE)],
-    "reading_guests_ip": [(300, MINUTE)],
-    "img_guests": [(50000, HOUR)],
-    "data_guests": [(50000, HOUR)],
-    "thumb_guests": [(50000, HOUR)],
-    "reading_guests": [(20000, HOUR)],
-    "guest_new": [(200, HOUR)],  # new guest sessions handed out per IP (campus / carrier NAT)
+    # Guests (login page 「先随便看看」): each guest is limited like a reader above, and on top of that all
+    # guests behind one IP together, and all guests anywhere together. What a guest can open (one issue
+    # per magazine) is a few thousand requests in all, so these can't stop a determined scraper; they keep
+    # the server up. Generous: carrier NAT puts thousands of phones on one address (the 小红书 audience).
+    "img_guests_ip": [(20000, HOUR)],
+    "data_guests_ip": [(20000, HOUR)],
+    "thumb_guests_ip": [(20000, 10 * MINUTE)],
+    "reading_guests_ip": [(1000, MINUTE)],
+    "img_guests": [(200000, HOUR)],
+    "data_guests": [(200000, HOUR)],
+    "thumb_guests": [(500000, HOUR)],
+    "reading_guests": [(100000, HOUR)],
+    "guest_new": [(2000, HOUR)],  # new guest sessions handed out per IP
     "feedback_guests_ip": [(20, HOUR)],  # all guests on one IP: fresh guest cookies don't buy more
 }
 PRUNE_EVERY = 60.0  # seconds between sweeps that drop keys with no hit inside their longest window
