@@ -1201,6 +1201,53 @@ def test_access_summary_account_named_youke():
     assert s["guests"]["views"] == 1 and s["guests"]["people"] == 1
 
 
+def test_reader_behaviour_events(libdir, tmp_path):
+    """/api/events: readers and guests only, known events only; /api/analytics: the admin's summary."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    jan, _ = ids(store)
+    admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    log = tmp_path / "events.jsonl"
+    post = lambda c, events, sid="s1": c.post("/api/events", json={"sid": sid, "events": events})
+
+    session = {"e": "session", "p": {"device": "phone", "browser": "wechat", "app": False, "orient": "portrait",
+                                     "mode": "bi", "tap": "sheet", "fs": 1}}
+    pages = [{"e": "page", "p": {"mag": jan, "page": n, "ms": 20000}} for n in range(6)]
+    r = post(amy, [session, {"e": "open", "p": {"mag": jan}}, *pages, {"e": "end", "p": {"mag": jan}},
+                   {"e": "turn", "p": {"how": "swipe"}}, {"e": "mode", "p": {"to": "zh"}}, {"e": "toc", "p": {"act": "jump"}},
+                   {"e": "nope"}, {"e": "page", "p": {"mag": jan, "page": "x"}}, {"e": "turn", "p": {"how": "teleport"}}])
+    assert r.status_code == 200 and r.json()["kept"] == 12          # the 3 junk events are dropped
+    lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert {x["user"] for x in lines} == {"amy"} and "ip" not in lines[0]   # no IPs
+    assert amy.post("/api/events", content="sid=s1", headers={"content-type": "text/plain"}).status_code == 415
+    assert post(amy, "not a list").status_code == 400
+    assert post(admin, [session]).status_code == 204                 # admins aren't recorded
+    assert anon.post("/api/events", json={"sid": "x", "events": []}).status_code == 401
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 12
+
+    assert amy.get("/api/analytics").status_code == 403 and anon.get("/api/analytics").status_code == 401
+    a = admin.get("/api/analytics?hours=24").json()
+    assert a["funnel"] == {"people": 1, "guests": 0, "opened": 1, "read5": 1, "finished": 1, "returned": 0}
+    assert a["time"]["median_page_seconds"] == 20 and a["time"]["median_pages"] == 6
+    assert a["settings"]["browser"] == {"wechat": 1} and a["settings"]["device"] == {"phone": 1}
+    assert a["uses"]["mode"] == 1 and a["uses"]["toc_jump"] == 1 and a["turns"]["swipe"] == 1
+    m = a["mags"][jan]
+    assert (m["readers"], m["finished"], m["deepest"], m["title"]) == (1, 1, [6], "SAMPLE 2026年1月号")
+
+
+def test_events_from_guests_and_rate_limit(libdir, tmp_path):
+    app, store, clock = guarded_app(libdir, tmp_path)
+    app.state.limiter.rules["events"] = [(2, 60)]
+    Auth(tmp_path / "auth.json").set_guest(True)
+    g = TestClient(app)
+    assert g.post("/api/guest", headers=GH).status_code == 200
+    ok = lambda: g.post("/api/events", json={"sid": "g", "events": [{"e": "shelf"}]}).status_code
+    assert [ok(), ok(), ok()] == [200, 200, 429]
+    a = TestClient(app)
+    login(a, "boss")
+    assert a.get("/api/analytics").json()["funnel"]["guests"] == 1
+
+
 def test_summary_recent_limited_is_newest_20():
     from datetime import datetime, timezone
     es = [{"time": f"2026-11-11T00:{i:02d}:00+00:00", "user": "u", "ip": "i", "mag_id": "m", "page": i,

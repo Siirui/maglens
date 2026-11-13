@@ -51,6 +51,8 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "img_account": [(3000, HOUR)],
     "data_account": [(3000, HOUR)],
     "reading": [(60, MINUTE)],
+    # behaviour events (maglens/analytics.py): the reader sends a batch every ~15 s, more when it is hidden
+    "events": [(20, MINUTE), (400, HOUR)],
     # Guests (login page 「先随便看看」): each guest is limited like a reader above, and on top of that all
     # guests behind one IP together. What a guest can open (the newest few issues of each magazine, config [trial]) is a few thousand
     # requests in all, so these can't stop a determined scraper; they keep one address from flooding the
@@ -61,6 +63,7 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "data_guests_ip": [(20000, HOUR)],
     "thumb_guests_ip": [(20000, 10 * MINUTE)],
     "reading_guests_ip": [(1000, MINUTE)],
+    "events_guests_ip": [(1000, MINUTE)],
     "guest_new": [(2000, HOUR)],  # new guest sessions handed out per IP
     # signing up with an invite code: accounts made per IP, and attempts per IP (codes can't be guessed)
     "register_ip": [(3, DAY)],

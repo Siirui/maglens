@@ -12,7 +12,7 @@ OUT="$DEST/maglens-$(date +%Y%m%d-%H%M%S).tgz"
 umask 077
 trap 'rm -f "${OUT}.part"' EXIT          # never leave a half-written copy of auth.json behind
 ssh "$HOST" 'sudo -n true' 2>/dev/null || { echo "✗ ${HOST}: sudo needs a password"; exit 1; }
-ssh "$HOST" 'sudo -n sh -c "cd /opt/maglens/data && tar -czf - \$(ls auth.json feedback.jsonl access.jsonl access.jsonl.1 reading.json 2>/dev/null)"' > "${OUT}.part"
+ssh "$HOST" 'sudo -n sh -c "cd /opt/maglens/data && tar -czf - \$(ls auth.json feedback.jsonl access.jsonl access.jsonl.1 events.jsonl events.jsonl.1 reading.json 2>/dev/null)"' > "${OUT}.part"
 tar -tzf "${OUT}.part" | grep -qx auth.json || { echo "✗ auth.json missing from the backup, giving up"; exit 1; }
 mv "${OUT}.part" "$OUT"
 echo "backed up -> ${OUT} ($(tar -tzf "$OUT" | tr '\n' ' '))"

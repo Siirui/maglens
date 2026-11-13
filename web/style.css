@@ -360,6 +360,16 @@ dialog small { color: var(--ink3); font-weight: 400; }
 #end-wish { width: 100%; font: inherit; font-size: 14px; padding: 8px 10px; border: 2px solid var(--hard); border-radius: 8px;
   background: var(--bg); color: var(--ink); resize: vertical; }
 #end-msg { font-size: 13px; color: var(--ink2); }
+/* reader behaviour (admin) */
+.bh-funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+.bh-step { border: 2px solid var(--hard); border-radius: 8px; padding: 8px 10px; box-shadow: 3px 3px 0 var(--hard); }
+.bh-step b { display: block; font-family: var(--display); font-weight: 400; font-size: 22px; line-height: 1.1; }
+.bh-step span { display: block; font-size: 12px; color: var(--ink2); }
+.bh-step i { font-style: normal; font-size: 12px; font-weight: 700; color: var(--accent); }
+.bh-line { font-size: 13px; color: var(--ink2); margin: 8px 0 0; line-height: 1.6; }
+.bh-line b { color: var(--ink); }
+.bh-bars { display: inline-flex; align-items: flex-end; gap: 2px; height: 22px; width: 90px; flex: none; }
+.bh-bars i { flex: 1; min-height: 2px; background: var(--accent); border-radius: 1px; }
 /* access summary (admin) */
 #acdlg { width: min(720px, 92vw); }
 #acdlg h3 { margin: 18px 0 8px; font-size: 14px; }

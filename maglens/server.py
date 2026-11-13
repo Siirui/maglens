@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool
 
-from . import guard, library, render
+from . import analytics, guard, library, render
 from .reading import ReadingState
 from .auth import (BAD_NAME, COOKIE, INVITE_MAX, MIN_PASSWORD, ROLES, SESSION_DAYS, Auth, InviteError, hash_password,
                    name_ok, norm_code)
@@ -65,6 +65,7 @@ ADMIN_ONLY = [  # (method, path regex)
     ("GET", r"/api/feedback"),
     ("GET", r"/api/access/summary"),
     ("POST", r"/api/guest/settings"),
+    ("GET", r"/api/analytics"),
     ("POST", r"/api/invites(/.*)?"),
 ]
 WIDTHS = (360, 1600, 2400)
@@ -798,6 +799,50 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             print(f"reading.json write failed: {e}", file=sys.stderr)
             raise HTTPException(503, "暂时保存不了阅读进度")
         return {"ok": True, "at": now}
+
+    # ------------------------------------------------------------------ reader behaviour (maglens/analytics.py)
+    events_log = guard.JsonlFile(cfg.data_dir / "events.jsonl", analytics.EVENTS_MAX_BYTES)
+
+    @app.post("/api/events")
+    async def events_add(request: Request):
+        """A batch of reader events. Readers and guests only: admins (and local single-user mode) aren't
+        recorded. JSON only, so a cross-site form can't post here."""
+        user = request.state.user or {}
+        if not auth.enabled or user.get("role") == "admin":
+            return Response(status_code=204)
+        if not request.headers.get("content-type", "").startswith("application/json"):
+            raise HTTPException(415, "JSON only")
+        throttle(request, "", -1, "events")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "bad JSON")
+        sid, batch = (body.get("sid"), body.get("events")) if isinstance(body, dict) else (None, None)
+        if not (isinstance(sid, str) and 0 < len(sid) <= 40 and isinstance(batch, list)):
+            raise HTTPException(400, "bad batch")
+        now, kept = guard.utc_now(), 0
+        for raw in batch[:analytics.BATCH_MAX]:
+            ev = analytics.clean(raw)
+            if ev is None:
+                continue
+            try:  # best effort, like the access log
+                events_log.append({"time": now, "user": user["name"], "sid": sid, "e": ev[0], "p": ev[1]})
+            except OSError as e:
+                print(f"events log write failed: {e}", file=sys.stderr)
+                break
+            kept += 1
+        return {"ok": True, "kept": kept}
+
+    @app.get("/api/analytics")
+    def analytics_summary(hours: int = 24 * 7):
+        hours = max(1, min(hours, 24 * 90))
+        s = analytics.summarize(events_log.entries(include_old=True), hours)
+        mags = store.magazines()
+        titles = {m["id"]: (m["title"], m["series"]) for m in mags + store.catalog({m["id"] for m in mags})}
+        for mag_id, m in s["mags"].items():
+            m["title"], m["series"] = titles.get(mag_id, (mag_id, ""))
+            m["pages"] = next((x["pages"] for x in mags if x["id"] == mag_id), 0)
+        return s
 
     # ------------------------------------------------------------------ access log (admin only)
     # <data_dir>/access.jsonl: one line per reader page view and per 429. Server-only, like feedback.

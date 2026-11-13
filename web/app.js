@@ -164,6 +164,7 @@ async function showShelf() {
   $("#reader").hidden = true; $("#tools").hidden = true; $("#shelf").hidden = false;
   $("#bar").classList.remove("reading");
   flushPos();  // coming back from the reader: save where it stopped right away
+  dwellEnd();
   const [lib, server] = await Promise.all([api("/api/library"), loadServerPos()]);
   setUser(lib.user, lib.auth);
   lib.magazines.sort(byIssue);
@@ -234,7 +235,7 @@ async function showShelf() {
       <div class="issues">${mags.map(card).join("")}${moreCard(mags)}</div>
     </section>`).join("") : `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
   for (const b of document.querySelectorAll("#grid .chip"))
-    b.onclick = () => document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    b.onclick = () => { track("chip"); document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
 }
 
 // placeholders are known by name only (no pages here): a magazine with nothing translated yet
@@ -259,6 +260,7 @@ async function openReader(id, page) {
   $("#bar").classList.add("reading");
   if (!S.mag || S.mag.id !== id) {
     S.mag = await api(`/api/mag/${id}`); S.data = {};
+    track("open", { mag: id });
     FB.draft = "";  // a draft belongs to the magazine it was written in
     setOrder();
     fillMagSelect();
@@ -340,7 +342,7 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
     if (!t0) return;
     const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y;
     if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy) && Date.now() - t0.t < 800)
-      go(dx > 0 ? (S.rtl ? 1 : -1) : (S.rtl ? -1 : 1));   // same as ←/→
+      go(dx > 0 ? (S.rtl ? 1 : -1) : (S.rtl ? -1 : 1), "swipe");   // same as ←/→
     t0 = null;
   }, { passive: true });
 }
@@ -418,7 +420,7 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
       if (pastEnd) openEnd();
       return;
     }
-    if (still()) { reset(); return go(d); }
+    if (still()) { reset(); return go(d, "swipe"); }
     busy = true;
     const dir = Math.sign(dx);
     await settle(dir * w, 160);
@@ -427,7 +429,7 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
     reset();
     for (const el of [stage, panel]) el.style.opacity = "0";
     const before = location.hash;
-    go(d);
+    go(d, "swipe");
     const want = location.hash;  // set synchronously; route() renders on the hashchange that follows
     if (want === before) { reset(); busy = false; return; }
     const timer = setTimeout(() => { removeEventListener("hashchange", onHash); reset(); busy = false; }, 1000);
@@ -510,8 +512,9 @@ function visiblePages() {
   const a = pos % 2 ? pos : pos - 1; // spreads: [1,2] [3,4] ... (cover alone)
   return a + 1 < o.length ? [o[a], o[a + 1]] : [o[a]];
 }
-function go(delta) {
+function go(delta, how) {
   const vis = visiblePages();
+  if (how) track("turn", { how });
   if (delta > 0 && posOf(vis[vis.length - 1]) >= S.order.length - 1) return openEnd();  // past the last page
   const pos = Math.max(0, Math.min(S.order.length - 1, delta > 0 ? posOf(vis[vis.length - 1]) + 1 : posOf(vis[0]) - 1));
   location.hash = `#/m/${S.mag.id}/${S.order[pos] + 1}`;
@@ -535,6 +538,7 @@ function prefetchAhead(vis) {
 function render() {
   const vis = visiblePages();
   closeBubble();
+  if (T.cur?.mag !== S.mag.id || T.cur?.page !== vis[0]) dwellStart(S.mag.id, vis[0]);
   $("#pageinput").value = vis[0] + 1;
   $("#peek-page").textContent = `${vis.map(n => n + 1).join("–")} / ${S.mag.pages}`;
   $("#peek-text").textContent = "译文"; delete $("#peek-text").dataset.page;
@@ -723,8 +727,8 @@ applyLayout();
   grab.addEventListener("pointerup", end); grab.addEventListener("pointercancel", end);
   grab.addEventListener("keydown", e => { if (e.target === grab && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setSheet((SHEET.lvl + 1) % 3); } });
   // ‹ › follow the binding direction like the arrow keys: right-bound magazines read right to left
-  $("#sh-prev").onclick = () => go(S.rtl ? 1 : -1);
-  $("#sh-next").onclick = () => go(S.rtl ? -1 : 1);
+  $("#sh-prev").onclick = () => go(S.rtl ? 1 : -1, "button");
+  $("#sh-next").onclick = () => go(S.rtl ? -1 : 1, "button");
 }
 // the strip shows the page's headline (or the first real passage) so the page has a name at a glance
 function peekTitle(d) {
@@ -830,6 +834,56 @@ async function openFeedback() {
 // the server's series order (lib.order: most translated first, the same for every account)
 const seriesRank = lib => s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
 
+// ---------------------------------------------------------------- reader behaviour (maglens/analytics.py)
+// What readers do, so the reader can be improved: batched to our own server (/api/events) every ~15 s and
+// when the tab is hidden. Readers and guests only (not admins, not local mode). No third-party scripts.
+const T = { q: [], sid: "", sent: false, cur: null };
+const tracking = () => ME.auth && !!ME.user && !isAdmin();
+function track(e, p = {}) {
+  if (!tracking()) return;
+  if (!T.sid) {
+    try { T.sid = sessionStorage.getItem("maglens.sid") || ""; } catch {}
+    if (!T.sid) {
+      T.sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+      try { sessionStorage.setItem("maglens.sid", T.sid); } catch {}
+    }
+  }
+  if (!T.sent && e !== "session") { T.sent = true; track("session", sessionInfo()); }
+  T.q.push({ e, p });
+  if (T.q.length >= 40) flushEvents();
+}
+function sessionInfo() {
+  const ua = navigator.userAgent;
+  const browser = /MicroMessenger/i.test(ua) ? "wechat" : /xhsdiscover|XiaoHongShu/i.test(ua) ? "xhs"
+    : /Edg(A|iOS)?\//.test(ua) ? "edge" : /Firefox|FxiOS/.test(ua) ? "firefox"
+    : /Chrome|CriOS/.test(ua) ? "chrome" : /Safari/.test(ua) ? "safari" : "other";
+  return { device: sheetOn() ? "phone" : "desktop", browser,
+    app: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
+    orient: innerHeight >= innerWidth ? "portrait" : "landscape", mode: S.mode, tap: S.tap, fs: fsIdx };
+}
+function flushEvents(leaving = false) {
+  if (!T.q.length || !tracking()) return;
+  const body = JSON.stringify({ sid: T.sid, events: T.q.splice(0, 60) });
+  if (leaving && navigator.sendBeacon) navigator.sendBeacon("/api/events", new Blob([body], { type: "application/json" }));
+  else fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(() => {});
+}
+// time on a page: from when it is shown until the next page, the shelf, or the tab being hidden
+function dwellStart(mag, page) { dwellEnd(); T.cur = { mag, page, t: Date.now() }; }
+function dwellEnd() {
+  if (!T.cur) return;
+  track("page", { mag: T.cur.mag, page: T.cur.page, ms: Math.max(0, Date.now() - T.cur.t) });
+  T.cur = null;
+}
+setInterval(() => flushEvents(), 15000);
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    const was = T.cur; dwellEnd(); flushEvents(true);
+    T.resume = was && { mag: was.mag, page: was.page };
+  } else if (T.resume && !$("#reader").hidden && S.mag?.id === T.resume.mag) {
+    dwellStart(T.resume.mag, T.resume.page); T.resume = null;
+  }
+});
+
 // ---------------------------------------------------------------- table of contents & text size
 // 目录: each article's headline and the page it starts on (server: /toc); the current one is marked
 // one fetch per issue for readers (it can't change); admins fetch each time (translation may be running)
@@ -849,10 +903,10 @@ async function openToc() {
   const here = visiblePages()[0], cur = toc.reduce((c, t, i) => t.page <= here ? i : c, -1);
   list.innerHTML = toc.map((t, i) => `<a href="#/m/${encodeURIComponent(mag.id)}/${t.page + 1}" class="toc-row${i === cur ? " cur" : ""}">
     <span class="toc-t">${esc(t.title)}</span><span class="toc-p">${t.page + 1}</span></a>`).join("");
-  for (const a of list.querySelectorAll("a")) a.onclick = () => dlg.close();
+  for (const a of list.querySelectorAll("a")) a.onclick = () => { track("toc", { act: "jump" }); dlg.close(); };
   list.querySelector(".cur")?.scrollIntoView({ block: "center" });
 }
-for (const b of document.querySelectorAll(".toc-btn")) b.onclick = e => { e.stopPropagation(); openToc(); };
+for (const b of document.querySelectorAll(".toc-btn")) b.onclick = e => { e.stopPropagation(); track("toc", { act: "open" }); openToc(); };
 // text size of the translation panel and the tap bubble: 小 / 中 / 大 / 特大, remembered in this browser
 const FS = [["小", 0.9], ["中", 1], ["大", 1.15], ["特大", 1.3]];
 function setFs(i) {
@@ -865,7 +919,7 @@ function setFs(i) {
 let fsIdx = setFs(Number.isInteger(store.get("fs", 1)) ? store.get("fs", 1) : 1);
 let fsShow = 0;
 for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => {
-  e.stopPropagation(); fsIdx = setFs(fsIdx + 1);
+  e.stopPropagation(); fsIdx = setFs(fsIdx + 1); track("fs", { to: fsIdx });
   const all = document.querySelectorAll(".fs-btn");  // no hover on phones: show the level for a moment
   for (const x of all) x.textContent = FS[fsIdx][0];
   clearTimeout(fsShow); fsShow = setTimeout(() => { for (const x of all) x.textContent = "Aa"; }, 1200);
@@ -885,6 +939,7 @@ async function openEnd() {
   // local no-account mode: nobody to send a wish to (same as the page feedback)
   $("#end-wish-box").hidden = $("#end-send").hidden = !ME.auth;
   dlg.showModal();
+  track("end", { mag: mag.id });
   $("#end-close").focus();  // not the text box: on a phone that would pop the keyboard over the covers
   let lib;
   try { lib = await api("/api/library"); } catch {
@@ -902,9 +957,9 @@ async function openEnd() {
   }
   next.sort((a, b) => rank(a.series) - rank(b.series));
   $("#end-next").innerHTML = next.length ? `<h3>接着看</h3><div class="end-list">${next.slice(0, 8).map(m => `
-    <a href="#/m/${encodeURIComponent(m.id)}"><img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">
+    <a href="#/m/${encodeURIComponent(m.id)}" data-id="${esc(m.id)}"><img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">
       <span>${esc(seriesName(m))}</span><small>${esc(issueName(m))}</small></a>`).join("")}</div>` : "";
-  for (const a of $("#end-next").querySelectorAll("a")) a.onclick = () => dlg.close();
+  for (const a of $("#end-next").querySelectorAll("a")) a.onclick = () => { track("end_next", { mag: a.dataset.id }); dlg.close(); };
 }
 $("#end-send").onclick = async () => {
   const text = $("#end-wish").value.trim(), msg = $("#end-msg");
@@ -912,6 +967,7 @@ $("#end-send").onclick = async () => {
   $("#end-send").disabled = true;
   try {
     await uapi("/api/feedback", "POST", { mag_id: S.mag.id, page: S.order[S.order.length - 1], text: "想看：" + text });
+    track("wish");
     $("#end-wish").value = ""; msg.textContent = "收到了，谢谢！";
   } catch (e) { msg.textContent = e.message; }
   $("#end-send").disabled = false;
@@ -930,6 +986,55 @@ async function openAccess(hours) {
   if (req !== acReq) return;
   try { renderAccess(body, s); } catch (e) { body.textContent = "统计数据格式不对，刷新页面再试（" + e.message + "）"; }
   for (const a of body.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
+  const bh = $("#ac-behaviour");
+  bh.textContent = "";
+  let b;
+  try { b = await uapi(`/api/analytics?hours=${hours}`); } catch (e) { if (req === acReq) bh.textContent = e.message; return; }
+  if (req !== acReq) return;
+  try { renderBehaviour(bh, b); } catch (e) { bh.textContent = "行为数据格式不对（" + e.message + "）"; }
+  for (const a of bh.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
+}
+// 行为 (maglens/analytics.py): where people drop off, how long they read, which features they use
+function renderBehaviour(el, b) {
+  const n = x => Number(x || 0).toLocaleString(), f = b.funnel;
+  const pct = (a, of) => of ? Math.round(100 * a / of) + "%" : "—";
+  const step = (v, k) => `<div class="bh-step"><b>${n(v)}</b><span>${k}</span><i>${pct(v, f.people)}</i></div>`;
+  const share = (d, names) => {
+    const all = Object.values(d || {}).reduce((x, y) => x + y, 0);
+    return Object.entries(d || {}).sort((x, y) => y[1] - x[1])
+      .map(([k, v]) => `${esc(names[k] ?? k)} ${pct(v, all)}`).join(" · ") || "—";
+  };
+  const u = b.uses, t = b.time;
+  const mags = Object.entries(b.mags).sort((x, y) => y[1].readers - x[1].readers);
+  // where readers stopped: their deepest page, in ten slices of the issue
+  const bars = m => {
+    const slots = Array(10).fill(0), total = m.pages || Math.max(1, ...m.deepest);
+    for (const d of m.deepest) slots[Math.min(9, Math.floor(10 * (d - 1) / total))]++;
+    const top = Math.max(1, ...slots);
+    return `<span class="bh-bars" title="读者停在哪一段（每格是全本的十分之一）">${slots.map(c =>
+      `<i style="height:${Math.round(100 * c / top)}%"></i>`).join("")}</span>`;
+  };
+  const magName = m => m.series ? `${seriesName(m)} ${issueName(m)}` : m.title;
+  el.innerHTML = `
+    <h3>行为</h3>
+    <p class="hint">读者和游客在阅读页做了什么（不记管理员）。百分比都是相对「来了」的人数。</p>
+    <div class="bh-funnel">${step(f.people, `人来了（游客 ${n(f.guests)}）`)}${step(f.opened, "打开了一本")}
+      ${step(f.read5, "读了 5 页以上")}${step(f.finished, "翻到最后")}${step(f.returned, "隔天又来")}</div>
+    <div class="bh-line">每次读 <b>${n(t.median_minutes)}</b> 分钟 · 每页停 <b>${n(t.median_page_seconds)}</b> 秒 ·
+      每次 <b>${n(t.median_pages)}</b> 页（中位数，共 ${n(t.sessions)} 次）</div>
+    <h3>每本读到哪</h3>
+    ${mags.length ? `<div class="ac-table">${mags.map(([id, m]) => `<div class="ac-row">
+      <a href="#/m/${encodeURIComponent(id)}" class="ac-name">${esc(magName(m))}</a>
+      <span>${n(m.readers)} 人 · 读完 ${pct(m.finished, m.readers)} · 一般读到第 ${n(m.median_deepest)}${m.pages ? ` / ${m.pages}` : ""} 页</span>
+      ${bars(m)}</div>`).join("")}</div>` : `<div class="empty">还没有数据。</div>`}
+    <h3>怎么读的</h3>
+    <div class="bh-line">设备：${share(b.settings.device, { phone: "手机", desktop: "电脑" })}</div>
+    <div class="bh-line">浏览器：${share(b.settings.browser, { wechat: "微信", xhs: "小红书", safari: "Safari", chrome: "Chrome", edge: "Edge", firefox: "Firefox", other: "其他" })}</div>
+    <div class="bh-line">译文模式：${share(b.settings.mode, { zh: "中文", bi: "对照", ja: "原文" })} · 手机点读：${share(b.settings.tap, { sheet: "抽屉", bubble: "气泡" })}</div>
+    <div class="bh-line">字号：${share(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${share(b.settings.app, { true: "是", false: "否" })}</div>
+    <div class="bh-line">翻页：滑动 ${n(b.turns.swipe)} · 按钮 ${n(b.turns.button)} · 键盘 ${n(b.turns.key)} 次</div>
+    <div class="bh-line">用过的人：换模式 ${n(u.mode)} · 点读开关 ${n(u.tap)} · 字号 ${n(u.fs)} · 打开目录 ${n(u.toc_open)}（跳转 ${n(u.toc_jump)}） ·
+      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)}</div>`;
 }
 function renderAccess(body, s) {
   const g = s.guests, n = x => Number(x || 0).toLocaleString();
@@ -1014,23 +1119,23 @@ function syncToolButtons() {
   $("#btn-tap").classList.toggle("on", S.tap === "bubble");
 }
 function setSelecting(v) { S.selecting = v; $("#pages").classList.toggle("selecting", v); syncToolButtons(); }
-$("#mode").onclick = e => { if (e.target.dataset.mode) { S.mode = e.target.dataset.mode; store.set("mode", S.mode); syncToolButtons(); } };
+$("#mode").onclick = e => { if (e.target.dataset.mode) { S.mode = e.target.dataset.mode; store.set("mode", S.mode); syncToolButtons(); track("mode", { to: S.mode }); } };
 $("#btn-spread").onclick = () => { S.spread = !S.spread; store.set("spread", S.spread); render(); };
 $("#btn-dir").onclick = () => { S.rtl = !S.rtl; store.set("rtl", S.rtl); render(); };
 $("#btn-boxes").onclick = () => { S.boxes = !S.boxes; render(); };
 $("#btn-select").onclick = () => setSelecting(!S.selecting);
-$("#btn-tap").onclick = () => { S.tap = S.tap === "bubble" ? "sheet" : "bubble"; store.set("tap", S.tap); closeBubble(); syncToolButtons(); };
+$("#btn-tap").onclick = () => { S.tap = S.tap === "bubble" ? "sheet" : "bubble"; store.set("tap", S.tap); closeBubble(); syncToolButtons(); track("tap", { to: S.tap }); };
 $("#btn-retry").onclick = () => visiblePages().forEach(retry);
 // per-page retry buttons in the panel (no inline onclick: the CSP forbids inline handlers)
 $("#panel").addEventListener("click", e => { const b = e.target.closest(".retry-page"); if (b) retry(+b.dataset.page); });
 window.retry = async n => { await api(`/api/mag/${S.mag.id}/page/${n}/retranslate`, { method: "POST" }); loadPage(n); };
-$("#prev").onclick = () => go(S.rtl ? 1 : -1);
-$("#next").onclick = () => go(S.rtl ? -1 : 1);
+$("#prev").onclick = () => go(S.rtl ? 1 : -1, "button");
+$("#next").onclick = () => go(S.rtl ? -1 : 1, "button");
 $("#pageinput").onchange = e => { location.hash = `#/m/${S.mag.id}/${clampPage(+e.target.value - 1) + 1}`; };
 document.addEventListener("keydown", e => {
   if ($("#reader").hidden || ["INPUT", "TEXTAREA"].includes(e.target.tagName) || document.querySelector("dialog[open]")) return;
-  if (e.key === "ArrowLeft") go(S.rtl ? 1 : -1);
-  else if (e.key === "ArrowRight") go(S.rtl ? -1 : 1);
+  if (e.key === "ArrowLeft") go(S.rtl ? 1 : -1, "key");
+  else if (e.key === "ArrowRight") go(S.rtl ? -1 : 1, "key");
   else if (e.key === "s") $("#btn-spread").click();
   else if (e.key === "b" && isAdmin()) $("#btn-boxes").click();
   else if (e.key === "r" && canTranslate()) $("#btn-select").click();
