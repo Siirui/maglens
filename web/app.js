@@ -165,6 +165,7 @@ async function showShelf() {
   $("#bar").classList.remove("reading");
   flushPos();  // coming back from the reader: save where it stopped right away
   dwellEnd();
+  track("shelf");  // the top of the funnel: people who came, whether or not they open anything
   const [lib, server] = await Promise.all([api("/api/library"), loadServerPos()]);
   setUser(lib.user, lib.auth);
   lib.magazines.sort(byIssue);
@@ -514,9 +515,9 @@ function visiblePages() {
 }
 function go(delta, how) {
   const vis = visiblePages();
-  if (how) track("turn", { how });
   if (delta > 0 && posOf(vis[vis.length - 1]) >= S.order.length - 1) return openEnd();  // past the last page
   const pos = Math.max(0, Math.min(S.order.length - 1, delta > 0 ? posOf(vis[vis.length - 1]) + 1 : posOf(vis[0]) - 1));
+  if (how && !vis.includes(S.order[pos])) track("turn", { how });  // only a real turn
   location.hash = `#/m/${S.mag.id}/${S.order[pos] + 1}`;
 }
 
@@ -853,13 +854,17 @@ function session() {
   T.at = Date.now(); put("sid", sid); put("sidAt", String(T.at));
   return { sid, sent: (ss("sidSent") || (T.sentFor === sid ? sid : "")) === sid, mark: () => { put("sidSent", sid); T.sentFor = sid; } };
 }
-function track(e, p = {}) {
+// `stay`: belongs to the sitting already under way (a long page view ending), never starts a new one
+function track(e, p = {}, stay = false) {
   if (!tracking()) return;
-  const s = session();
-  if (T.sid && s.sid !== T.sid) flushEvents();  // the old session's events go out under its own id
-  T.sid = s.sid;
-  if (!s.sent && e !== "session") { s.mark(); T.q.push({ e: "session", p: sessionInfo() }); }
-  T.q.push({ e, p });
+  const at = Date.now();
+  if (!(stay && T.sid)) {
+    const s = session();
+    if (T.sid && s.sid !== T.sid) flushEvents();  // the old session's events go out under its own id
+    T.sid = s.sid;
+    if (!s.sent && e !== "session") { s.mark(); T.q.push({ e: "session", p: sessionInfo(), at }); }
+  }
+  T.q.push({ e, p, at });
   if (T.q.length >= 40) flushEvents();
 }
 function sessionInfo() {
@@ -873,20 +878,24 @@ function sessionInfo() {
 }
 function flushEvents(leaving = false) {
   if (!T.q.length || !tracking()) return;
-  const events = T.q.splice(0, 60), body = JSON.stringify({ sid: T.sid, events });
-  if (leaving && navigator.sendBeacon && navigator.sendBeacon("/api/events", new Blob([body], { type: "application/json" }))) return;
+  // each event says how long ago it happened, so the server files it at the right time (not the flush's)
+  const events = T.q.splice(0, 60), now = Date.now();
+  const body = JSON.stringify({ sid: T.sid, events: events.map(x => ({ e: x.e, p: x.p, ago: now - x.at })) });
   // rate limited, server trouble or no network: put them back for the next flush (bounded)
   const again = () => { T.q.unshift(...events); T.q.splice(300); };
-  fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })
-    .then(r => { if (r.status === 429 || r.status >= 500) again(); }).catch(again);
+  // keepalive also carries it through the tab being hidden or closed (sendBeacon can't send JSON on Chromium)
+  try {
+    fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })
+      .then(r => { if (r.status === 429 || r.status >= 500) again(); }).catch(again);
+  } catch { again(); }
 }
 // time on a page: from when it is shown until the next page, the shelf, or the tab being hidden
 // (a two-page spread counts both pages)
 function dwellStart(mag, pages) { dwellEnd(); T.cur = { mag, pages, key: pages.join(","), t: Date.now() }; }
 function dwellEnd() {
   if (!T.cur) return;
-  const ms = Math.max(0, Date.now() - T.cur.t);
-  for (const page of T.cur.pages) track("page", { mag: T.cur.mag, page, ms });
+  const ms = Math.round(Math.max(0, Date.now() - T.cur.t) / T.cur.pages.length);  // a spread: half each
+  for (const page of T.cur.pages) track("page", { mag: T.cur.mag, page, ms }, true);
   T.cur = null;
 }
 setInterval(() => flushEvents(), 15000);

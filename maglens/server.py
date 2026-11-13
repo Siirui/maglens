@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -818,13 +819,19 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         sid, batch = (body.get("sid"), body.get("events")) if isinstance(body, dict) else (None, None)
         if not (isinstance(sid, str) and 0 < len(sid) <= 40 and isinstance(batch, list)):
             raise HTTPException(400, "bad batch")
-        allowed = {m["id"] for m in visible_mags(request)}
-        now, rows = guard.utc_now(), []
-        for raw in batch[:analytics.BATCH_MAX]:
-            ev = analytics.clean(raw)
-            if ev is None or ("mag" in ev[1] and ev[1]["mag"] not in allowed):
+        cleaned = [(raw, ev) for raw in batch[:analytics.BATCH_MAX] if (ev := analytics.clean(raw))]
+        named = {ev[1]["mag"] for _, ev in cleaned if "mag" in ev[1]}
+        allowed = set()
+        if named:  # only the issues this batch names, and only whether this account may open them
+            mags = store.magazines()
+            allowed = {m["id"] for m in mags if m["id"] in named and available(m) and can_see(request, m["id"], mags)}
+        now, rows = datetime.now(timezone.utc), []
+        for raw, ev in cleaned:
+            if "mag" in ev[1] and ev[1]["mag"] not in allowed:
                 continue
-            rows.append({"time": now, "user": user["name"], "sid": sid, "e": ev[0], "p": ev[1]})
+            t = now - timedelta(milliseconds=analytics.ago(raw))  # when it happened, not when it arrived
+            rows.append({"time": t.isoformat(timespec="seconds"), "user": user["name"], "sid": sid,
+                         "e": ev[0], "p": ev[1]})
         try:  # best effort, like the access log
             events_log.append_many(rows)
         except OSError as e:

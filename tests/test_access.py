@@ -1212,13 +1212,15 @@ def test_reader_behaviour_events(libdir, tmp_path):
 
     session = {"e": "session", "p": {"device": "phone", "browser": "wechat", "app": False, "orient": "portrait",
                                      "mode": "bi", "tap": "sheet", "fs": 1}}
-    pages = [{"e": "page", "p": {"mag": jan, "page": n, "ms": 20000}} for n in range(6)]
+    pages = [{"e": "page", "p": {"mag": jan, "page": n, "ms": 20000}, "ago": 1000 * (60 - n)} for n in range(6)]
     r = post(amy, [session, {"e": "open", "p": {"mag": jan}}, *pages, {"e": "end", "p": {"mag": jan}},
                    {"e": "turn", "p": {"how": "swipe"}}, {"e": "mode", "p": {"to": "zh"}}, {"e": "toc", "p": {"act": "jump"}},
                    {"e": "nope"}, {"e": "page", "p": {"mag": jan, "page": "x"}}, {"e": "turn", "p": {"how": "teleport"}}])
     assert r.status_code == 200 and r.json()["kept"] == 12          # the 3 junk events are dropped
     lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
     assert {x["user"] for x in lines} == {"amy"} and "ip" not in lines[0]   # no IPs
+    times = sorted({x["time"] for x in lines if x["e"] == "page"})
+    assert len(times) >= 5                                            # filed when they happened, not all at once
     assert amy.post("/api/events", content="sid=s1", headers={"content-type": "text/plain"}).status_code == 415
     assert post(amy, "not a list").status_code == 400
     assert post(admin, [session]).status_code == 204                 # admins aren't recorded
@@ -1241,9 +1243,11 @@ def test_reader_behaviour_events(libdir, tmp_path):
     jumper = TestClient(app)
     Auth(tmp_path / "auth.json").set_user("zoe", "pw-zoe", "reader")
     login(jumper, "zoe")
-    post(jumper, [{"e": "page", "p": {"mag": jan, "page": 2, "ms": 5000}}, {"e": "end", "p": {"mag": jan}}], sid="s3")
+    post(jumper, [{"e": "page", "p": {"mag": jan, "page": n, "ms": 300}} for n in range(6)]   # flicked through
+         + [{"e": "end", "p": {"mag": jan}}], sid="s3")
     a = admin.get("/api/analytics?hours=24").json()
     assert a["funnel"]["finished"] == 1 and a["mags"][jan]["finished"] == 1 and "made-up" not in a["mags"]
+    assert a["funnel"]["read5"] == 1                                  # flicking 6 pages isn't reading them
 
 
 def test_behaviour_days_are_beijing_days():

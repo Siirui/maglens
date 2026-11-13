@@ -67,6 +67,15 @@ def clean(raw) -> tuple[str, dict] | None:
     return raw["e"], out
 
 
+AGO_MAX_MS = 60 * 60 * 1000  # a batch held back longer than this (offline): file it an hour back at most
+
+
+def ago(raw) -> int:
+    """How many ms before arriving the event happened (the reader sends it; bounded, never in the future)."""
+    v = raw.get("ago") if isinstance(raw, dict) else None
+    return min(max(v, 0), AGO_MAX_MS) if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
 def _median(xs: list[float]) -> float:
     return round(statistics.median(xs), 1) if xs else 0
 
@@ -111,9 +120,9 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             opened.add(user)
         elif ev == "page" and "mag" in p and "page" in p:
             s[2] += 1
-            pages_by_user.setdefault(user, set()).add((p["mag"], p["page"]))
-            if p.get("ms", 0) >= 1000:  # a flick through doesn't count as reading time
+            if p.get("ms", 0) >= 1000:  # a flick through counts as neither reading time nor a page read
                 dwell.append(p["ms"])
+                pages_by_user.setdefault(user, set()).add((p["mag"], p["page"]))
             m = mags.setdefault(p["mag"], {"readers": set(), "deepest": {}, "finished": set()})
             m["readers"].add(user)
             m["deepest"][user] = max(m["deepest"].get(user, -1), p["page"])
