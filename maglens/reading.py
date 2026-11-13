@@ -175,15 +175,13 @@ class GuestReading:
             return
         try:
             self._swept = now
-            gone = 0
             for old in list(self.folder.glob("*.json")) + list(self.folder.glob("*.tmp")):
                 try:
                     if now - old.stat().st_mtime > self.max_age:
                         old.unlink()
-                        gone += old.suffix == ".json"
                 except OSError:
                     pass
-            with self.lock:
-                self._count = max(0, (self._count or 0) - gone)
+            with self.lock:  # count what is really there (a save may have rewritten a file just swept)
+                self._count = sum(1 for _ in self.folder.glob("*.json"))
         finally:
             self.sweeping.release()
