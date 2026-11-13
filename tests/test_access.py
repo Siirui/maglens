@@ -390,18 +390,26 @@ def test_guests_keep_their_place_on_the_server(libdir, tmp_path):
     assert g2.get("/api/reading").json() == {"last": None, "pages": {}}      # another guest: nothing of g1's
     assert t.put("/api/reading", json={"mag_id": jan, "page": 1}).status_code == 200
     assert t.get("/api/reading").json() == {"last": None, "pages": {}}       # the shared trial: still per browser
-    assert (tmp_path / "reading.json.guests").exists() and not (tmp_path / "reading.json").exists()
+    assert len(list((tmp_path / "reading.json.guests").glob("*.json"))) == 1   # one small file per guest
+    assert not (tmp_path / "reading.json").exists()
 
 
-def test_guest_positions_are_pruned(tmp_path):
-    from maglens.reading import ReadingState
-    r = ReadingState(tmp_path / "g.json", max_users=2, max_age_days=31)
-    r.put("a", "m", 1, "2026-10-01T00:00:00+00:00")
-    r.put("b", "m", 1, "2026-11-10T00:00:00+00:00")
-    r.put("c", "m", 1, "2026-11-11T00:00:00+00:00")                 # a: older than 31 days, gone
-    assert r.get("a") == {} and r.get("b") and r.get("c")
-    r.put("d", "m", 1, "2026-11-12T00:00:00+00:00")                 # over 2: the oldest (b) goes
-    assert r.get("b") == {} and r.get("c") and r.get("d")
+def test_guest_positions_one_file_each_and_swept_by_age(tmp_path):
+    import os
+    from maglens.reading import GuestReading
+    r = GuestReading(tmp_path / "g", sweep_every=0)
+    a, b = "游客·0123456789ab", "游客·ba9876543210"
+    r.put(a, "m", 3, "2026-11-12T00:00:00+00:00")
+    r.put(b, "m", 4, "2026-11-12T00:00:00+00:00")
+    assert r.get(a)["m"]["page"] == 3 and r.get(b)["m"]["page"] == 4
+    old = r._file(a)
+    os.utime(old, (0, 0))                                             # untouched for ages: swept on the next write
+    r.put(b, "m", 5, "2026-11-12T00:00:01+00:00")
+    assert r.get(a) == {} and r.get(b)["m"]["page"] == 5
+    assert r._file("../../etc/passwd").parent == tmp_path / "g"      # never a path from the name
+    for i in range(50):                                               # many guests: nobody else is pushed out
+        r.put(f"游客·{i:012x}", "m", 1, "2026-11-12T00:00:02+00:00")
+    assert r.get(b)["m"]["page"] == 5
 
 
 def test_guest_mode_opens_the_shelf_directly(libdir, tmp_path):

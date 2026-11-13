@@ -134,7 +134,8 @@ function rememberPos(id, page) {
   store.set("lastMag", id); store.set("last." + id, page);
   store.set("at." + id, new Date(Date.now() + RS.skew).toISOString());
   if (!syncOn()) return;
-  store.set("who." + id, ME.user.name);
+  if (!ME.user.guest) store.set("who." + id, ME.user.name);  // a guest's place stays this browser's: an account
+                                                               // logging in here later picks it up
   if (RS.pending && RS.pending.mag_id !== id) flushPos();  // switched issues: keep where the last one stopped
   RS.pending = { mag_id: id, page };
   clearTimeout(RS.timer);
@@ -170,6 +171,7 @@ async function showShelf() {
   const [lib, server] = await Promise.all([api("/api/library"), loadServerPos()]);
   setUser(lib.user, lib.auth);
   track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
+  inappHint();
   lib.magazines.sort(byIssue);
   const ready = lib.magazines.filter(m => m.available).length;
   $("#status").textContent = "";
@@ -978,6 +980,16 @@ function openUnlock() {
   $("#unlock-close").focus();
 }
 
+// In-app browsers (小红书, WeChat, QQ, Weibo) may wipe what they store, and with it where a guest got to:
+// guests are told to open the phone's own browser, until they close the tip (accounts keep their place anyway)
+function inappHint() {
+  const hint = $("#inapp");
+  if (!hint || !ME.user?.guest || !/xhsdiscover|XiaoHongShu|MicroMessenger|QQ\/|Weibo/i.test(navigator.userAgent)
+      || store.get("inapp", false)) return;
+  hint.hidden = false;
+  hint.querySelector("button").onclick = () => { hint.hidden = true; store.set("inapp", true); track("inapp_close"); };
+}
+
 // ---------------------------------------------------------------- end of an issue
 // Turning past the last page: what to read next (one issue of every other magazine this account can
 // open, in shelf order) and a line to say what they'd like to read; that goes in as feedback 「想看：…」.
@@ -1089,7 +1101,7 @@ function renderBehaviour(el, b) {
     <div class="bh-line">字号：${split(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${split(b.settings.app, { true: "是", false: "否" })}</div>
     <div class="bh-line">翻页：滑动 ${n(b.turns.swipe)} · 按钮 ${n(b.turns.button)} · 键盘 ${n(b.turns.key)} 次</div>
     <div class="bh-line">用过的人：换模式 ${n(u.mode)} · 点读开关 ${n(u.tap)} · 字号 ${n(u.fs)} · 打开目录 ${n(u.toc_open)}（跳转 ${n(u.toc_jump)}） ·
-      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)} · 点了「解锁全部」${n(u.unlock)}</div>`;
+      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)} · 点了「解锁全部」${n(u.unlock)} · 关掉「在浏览器打开」提示 ${n(u.inapp_close)}</div>`;
 }
 function renderAccess(body, s) {
   const g = s.guests, n = x => Number(x || 0).toLocaleString();
@@ -1489,14 +1501,6 @@ async function pollProgress() {
 if (navigator.standalone || matchMedia("(display-mode: standalone)").matches) {
   $("#btn-export").removeAttribute("target"); $("#btn-export").setAttribute("download", "");
 }
-// In-app browsers (小红书, WeChat, QQ, Weibo) may wipe what they store, and with it where a guest got to:
-// suggest opening in the phone's own browser, until closed.
-(() => {
-  const hint = $("#inapp"), ua = navigator.userAgent;
-  if (!hint || !/xhsdiscover|XiaoHongShu|MicroMessenger|QQ\/|Weibo/i.test(ua) || store.get("inapp", false)) return;
-  hint.hidden = false;
-  hint.querySelector("button").onclick = () => { hint.hidden = true; store.set("inapp", true); track("inapp_close"); };
-})();
 // iPhone Safari never offers to install, so the shelf says once how to add MagLens to the home screen.
 // Only real Safari: other iOS browsers and in-app web views (WeChat, QQ, Weibo...) lack "Safari/" or add their tag.
 (() => {

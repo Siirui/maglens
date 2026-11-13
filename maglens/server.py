@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool
 
 from . import analytics, guard, library, render
-from .reading import ReadingState
+from .reading import GuestReading, ReadingState
 from .auth import (BAD_NAME, COOKIE, INVITE_MAX, MIN_PASSWORD, ROLES, SESSION_DAYS, Auth, InviteError, hash_password,
                    name_ok, norm_code)
 from .config import ROOT, Config
@@ -147,8 +147,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     access_log = app.state.access_log = guard.JsonlFile(cfg.data_dir / "access.jsonl", guard.ACCESS_MAX_BYTES)
     reading = app.state.reading = ReadingState(cfg.data_dir / "reading.json")  # see maglens/reading.py
     # guests: one browser each, so their place can be kept too, in a file of their own (many, short-lived)
-    guest_reading = app.state.guest_reading = ReadingState(cfg.data_dir / "reading.json.guests", max_mags=20,
-                                                           max_users=5000, max_age_days=31)
+    guest_reading = app.state.guest_reading = GuestReading(cfg.data_dir / "reading.json.guests")
 
     # ------------------------------------------------------------------ auth
     @app.middleware("http")

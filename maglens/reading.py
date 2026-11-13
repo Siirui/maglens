@@ -16,25 +16,21 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import sys
 import tempfile
 import threading
-from datetime import datetime, timedelta
+import time
 from pathlib import Path
 
 MAX_MAGS = 50
 
 
 class ReadingState:
-    """`max_users` / `max_age_days`: for guests (reading.json.guests), so thousands of one-off visitors
-    can't make the file grow without end: the oldest are dropped on write."""
-
-    def __init__(self, path: Path, max_mags: int = MAX_MAGS, max_users: int | None = None,
-                 max_age_days: int | None = None):
+    def __init__(self, path: Path, max_mags: int = MAX_MAGS):
         self.path, self.max_mags = path, max_mags
-        self.max_users, self.max_age_days = max_users, max_age_days
         self.lock = threading.Lock()
 
     @contextlib.contextmanager
@@ -92,27 +88,9 @@ class ReadingState:
             pages = self._pages(data.get(user))
             pages.pop(mag_id, None)
             pages[mag_id] = {"page": page, "at": at}  # kept oldest -> newest write, so the cap keeps the tail
-            data.pop(user, None)  # re-inserted last: the dict stays in write order, oldest first
             data[user] = {"last": {"mag_id": mag_id, "page": page, "at": at},
                           "pages": dict(list(pages.items())[-self.max_mags:])}
-            self._prune(data, at)
             self._save(data)
-
-    def _prune(self, data: dict, now: str):
-        """Drop users not seen for max_age_days, then the oldest beyond max_users (both off by default)."""
-        if self.max_age_days is not None:
-            try:
-                cutoff = (datetime.fromisoformat(now) - timedelta(days=self.max_age_days)).isoformat()
-            except ValueError:
-                cutoff = None
-            if cutoff:
-                for u in [u for u, e in data.items()
-                          if not (isinstance(e, dict) and isinstance(e.get("last"), dict)
-                                  and str(e["last"].get("at", "")) >= cutoff)]:
-                    del data[u]
-        if self.max_users is not None and len(data) > self.max_users:
-            for u in list(data)[:len(data) - self.max_users]:  # oldest writes first
-                del data[u]
 
     def forget(self, user: str):
         """Drop a removed account's positions, so a new account with the same name starts fresh."""
@@ -120,3 +98,63 @@ class ReadingState:
             data = self._load()
             if data.pop(user, None) is not None:
                 self._save(data)
+
+
+class GuestReading:
+    """Guests' positions: one small file per guest under reading.json.guests/, so a guest's read or write
+    never touches anyone else's and the number of guests doesn't slow anything. Files nobody wrote for
+    max_age_days are swept now and then (a guest session lasts 30 days); there is no cap on how many,
+    so minting lots of guests can't push real guests' places out. Same API as ReadingState."""
+
+    def __init__(self, folder: Path, max_mags: int = 20, max_age_days: int = 31, sweep_every: float = 3600):
+        self.folder, self.max_mags = folder, max_mags
+        self.max_age, self.sweep_every = max_age_days * 86400, sweep_every
+        self.lock = threading.Lock()
+        self._swept = 0.0
+
+    def _file(self, user: str) -> Path:
+        # guest names are "游客·" + 12 hex digits; anything else maps to a hash, never a path
+        gid = user.rsplit("·", 1)[-1]
+        if not (len(gid) == 12 and all(c in "0123456789abcdef" for c in gid)):
+            gid = hashlib.sha256(user.encode()).hexdigest()[:16]
+        return self.folder / f"{gid}.json"
+
+    def get(self, user: str) -> dict[str, dict]:
+        try:
+            entry = json.loads(self._file(user).read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return {}
+        return dict(reversed(ReadingState._pages(entry).items()))
+
+    def put(self, user: str, mag_id: str, page: int, at: str):
+        f = self._file(user)
+        with self.lock:
+            self.folder.mkdir(parents=True, exist_ok=True)
+            try:
+                pages = ReadingState._pages(json.loads(f.read_text(encoding="utf-8")))
+            except (FileNotFoundError, ValueError):
+                pages = {}
+            pages.pop(mag_id, None)
+            pages[mag_id] = {"page": page, "at": at}
+            body = json.dumps({"last": {"mag_id": mag_id, "page": page, "at": at},
+                               "pages": dict(list(pages.items())[-self.max_mags:])}, ensure_ascii=False)
+            fd, tmp = tempfile.mkstemp(prefix=f.name + ".", suffix=".tmp", dir=self.folder)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as out:
+                    out.write(body)
+                os.replace(tmp, f)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
+            now = time.time()
+            if now - self._swept >= self.sweep_every:
+                self._swept = now
+                for old in self.folder.glob("*.json"):
+                    try:
+                        if now - old.stat().st_mtime > self.max_age:
+                            old.unlink()
+                    except OSError:
+                        pass
+
+    def forget(self, user: str):
+        self._file(user).unlink(missing_ok=True)
