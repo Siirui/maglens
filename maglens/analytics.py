@@ -17,6 +17,8 @@ from .auth import GUEST_PREFIX
 
 EVENTS_MAX_BYTES = 30 * 1024 * 1024  # rotate events.jsonl -> events.jsonl.1 past this size
 BATCH_MAX = 60                       # events per POST
+FINISHED_MIN_PAGES = 5               # 翻到最后 counts only if they read this many pages of that issue
+LOCAL = timedelta(hours=8)           # readers are in China: 「隔天」 means a Beijing day
 DWELL_MAX_MS = 10 * 60 * 1000        # longer than this on one page: the reader walked away
 
 # event -> {property: allowed values (a tuple), or a type}
@@ -86,7 +88,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
     rows.sort(key=lambda r: r[0])
 
     people, days = set(), {}            # who came, and on which days
-    opened, ended = set(), set()
+    opened, ended, ends = set(), set(), []
     pages_by_user: dict[str, set] = {}
     sessions: dict[str, list] = {}      # sid -> [first, last, pages]
     dwell: list[int] = []
@@ -98,7 +100,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
 
     for t, user, sid, ev, p in rows:
         people.add(user)
-        days.setdefault(user, set()).add(t.date())
+        days.setdefault(user, set()).add((t + LOCAL).date())
         s = sessions.setdefault(sid, [t, t, 0])
         s[1] = t
         if ev == "session":
@@ -116,8 +118,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             m["readers"].add(user)
             m["deepest"][user] = max(m["deepest"].get(user, -1), p["page"])
         elif ev == "end" and "mag" in p:
-            ended.add(user)
-            mags.setdefault(p["mag"], {"readers": set(), "deepest": {}, "finished": set()})["finished"].add(user)
+            ends.append((user, p["mag"]))
         elif ev == "turn" and p.get("how") in turns:
             turns[p["how"]] += 1
         elif ev in ("mode", "tap", "fs", "wish", "chip", "end_next"):
@@ -125,6 +126,11 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
         elif ev == "toc":
             uses["toc_open" if p.get("act") == "open" else "toc_jump"].add(user)
 
+    # 翻到最后: reached the end card having actually read that issue, not just jumped to its last page
+    for user, mag in ends:
+        if sum(1 for m, _ in pages_by_user.get(user, ()) if m == mag) >= FINISHED_MIN_PAGES:
+            ended.add(user)
+            mags.setdefault(mag, {"readers": set(), "deepest": {}, "finished": set()})["finished"].add(user)
     read5 = {u for u, pg in pages_by_user.items() if len(pg) >= 5}
     guests = sum(1 for u in people if u.startswith(GUEST_PREFIX))
     minutes = [(b - a).total_seconds() / 60 for a, b, n in sessions.values() if n]

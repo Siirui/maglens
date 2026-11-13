@@ -1234,6 +1234,28 @@ def test_reader_behaviour_events(libdir, tmp_path):
     m = a["mags"][jan]
     assert (m["readers"], m["finished"], m["deepest"], m["title"]) == (1, 1, [6], "SAMPLE 2026年1月号")
 
+    # made-up or hidden issue ids are dropped; jumping to the end without reading isn't 「翻到最后」
+    _, feb = ids(store)
+    r = post(amy, [{"e": "page", "p": {"mag": "made-up", "page": 1, "ms": 5000}}], sid="s2")
+    assert r.json()["kept"] == 0
+    jumper = TestClient(app)
+    Auth(tmp_path / "auth.json").set_user("zoe", "pw-zoe", "reader")
+    login(jumper, "zoe")
+    post(jumper, [{"e": "page", "p": {"mag": jan, "page": 2, "ms": 5000}}, {"e": "end", "p": {"mag": jan}}], sid="s3")
+    a = admin.get("/api/analytics?hours=24").json()
+    assert a["funnel"]["finished"] == 1 and a["mags"][jan]["finished"] == 1 and "made-up" not in a["mags"]
+
+
+def test_behaviour_days_are_beijing_days():
+    """Two visits one Beijing morning (23:30 and 00:30 UTC) aren't 「隔天又来」; next day's are."""
+    from maglens import analytics
+    from datetime import datetime, timezone
+    now = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
+    ev = lambda t, u: {"time": t, "user": u, "sid": "x" + t, "e": "shelf", "p": {}}
+    rows = [ev("2026-11-12T23:30:00+00:00", "a"), ev("2026-11-13T00:30:00+00:00", "a"),
+            ev("2026-11-13T01:00:00+00:00", "b"), ev("2026-11-14T01:00:00+00:00", "b")]
+    assert analytics.summarize(rows, 72, now)["funnel"]["returned"] == 1
+
 
 def test_events_from_guests_and_rate_limit(libdir, tmp_path):
     app, store, clock = guarded_app(libdir, tmp_path)

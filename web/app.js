@@ -538,7 +538,7 @@ function prefetchAhead(vis) {
 function render() {
   const vis = visiblePages();
   closeBubble();
-  if (T.cur?.mag !== S.mag.id || T.cur?.page !== vis[0]) dwellStart(S.mag.id, vis[0]);
+  if (T.cur?.mag !== S.mag.id || T.cur?.key !== vis.join(",")) dwellStart(S.mag.id, vis);
   $("#pageinput").value = vis[0] + 1;
   $("#peek-page").textContent = `${vis.map(n => n + 1).join("–")} / ${S.mag.pages}`;
   $("#peek-text").textContent = "译文"; delete $("#peek-text").dataset.page;
@@ -837,18 +837,28 @@ const seriesRank = lib => s => { const i = (lib.order || []).indexOf(s); return 
 // ---------------------------------------------------------------- reader behaviour (maglens/analytics.py)
 // What readers do, so the reader can be improved: batched to our own server (/api/events) every ~15 s and
 // when the tab is hidden. Readers and guests only (not admins, not local mode). No third-party scripts.
-const T = { q: [], sid: "", sent: false, cur: null };
+const T = { q: [], sid: "", at: 0, sentFor: "", cur: null };
 const tracking = () => ME.auth && !!ME.user && !isAdmin();
+// A session (one sitting): kept in this tab across reloads, a new one after 30 quiet minutes. Its device and
+// settings are sent once per session, not on every reload.
+const QUIET_MS = 30 * 60 * 1000;
+function session() {
+  const ss = k => { try { return sessionStorage.getItem("maglens." + k); } catch { return null; } };
+  const put = (k, v) => { try { sessionStorage.setItem("maglens." + k, v); } catch {} };
+  let sid = ss("sid") || T.sid, at = +(ss("sidAt") || T.at || 0);
+  if (!sid || Date.now() - at > QUIET_MS) {
+    sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
+    put("sidSent", "");
+  }
+  T.at = Date.now(); put("sid", sid); put("sidAt", String(T.at));
+  return { sid, sent: (ss("sidSent") || (T.sentFor === sid ? sid : "")) === sid, mark: () => { put("sidSent", sid); T.sentFor = sid; } };
+}
 function track(e, p = {}) {
   if (!tracking()) return;
-  if (!T.sid) {
-    try { T.sid = sessionStorage.getItem("maglens.sid") || ""; } catch {}
-    if (!T.sid) {
-      T.sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
-      try { sessionStorage.setItem("maglens.sid", T.sid); } catch {}
-    }
-  }
-  if (!T.sent && e !== "session") { T.sent = true; track("session", sessionInfo()); }
+  const s = session();
+  if (T.sid && s.sid !== T.sid) flushEvents();  // the old session's events go out under its own id
+  T.sid = s.sid;
+  if (!s.sent && e !== "session") { s.mark(); T.q.push({ e: "session", p: sessionInfo() }); }
   T.q.push({ e, p });
   if (T.q.length >= 40) flushEvents();
 }
@@ -863,24 +873,29 @@ function sessionInfo() {
 }
 function flushEvents(leaving = false) {
   if (!T.q.length || !tracking()) return;
-  const body = JSON.stringify({ sid: T.sid, events: T.q.splice(0, 60) });
-  if (leaving && navigator.sendBeacon) navigator.sendBeacon("/api/events", new Blob([body], { type: "application/json" }));
-  else fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(() => {});
+  const events = T.q.splice(0, 60), body = JSON.stringify({ sid: T.sid, events });
+  if (leaving && navigator.sendBeacon && navigator.sendBeacon("/api/events", new Blob([body], { type: "application/json" }))) return;
+  // rate limited, server trouble or no network: put them back for the next flush (bounded)
+  const again = () => { T.q.unshift(...events); T.q.splice(300); };
+  fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })
+    .then(r => { if (r.status === 429 || r.status >= 500) again(); }).catch(again);
 }
 // time on a page: from when it is shown until the next page, the shelf, or the tab being hidden
-function dwellStart(mag, page) { dwellEnd(); T.cur = { mag, page, t: Date.now() }; }
+// (a two-page spread counts both pages)
+function dwellStart(mag, pages) { dwellEnd(); T.cur = { mag, pages, key: pages.join(","), t: Date.now() }; }
 function dwellEnd() {
   if (!T.cur) return;
-  track("page", { mag: T.cur.mag, page: T.cur.page, ms: Math.max(0, Date.now() - T.cur.t) });
+  const ms = Math.max(0, Date.now() - T.cur.t);
+  for (const page of T.cur.pages) track("page", { mag: T.cur.mag, page, ms });
   T.cur = null;
 }
 setInterval(() => flushEvents(), 15000);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
     const was = T.cur; dwellEnd(); flushEvents(true);
-    T.resume = was && { mag: was.mag, page: was.page };
+    T.resume = was && { mag: was.mag, pages: was.pages };
   } else if (T.resume && !$("#reader").hidden && S.mag?.id === T.resume.mag) {
-    dwellStart(T.resume.mag, T.resume.page); T.resume = null;
+    dwellStart(T.resume.mag, T.resume.pages); T.resume = null;
   }
 });
 

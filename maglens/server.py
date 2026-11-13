@@ -804,44 +804,43 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     events_log = guard.JsonlFile(cfg.data_dir / "events.jsonl", analytics.EVENTS_MAX_BYTES)
 
     @app.post("/api/events")
-    async def events_add(request: Request):
+    def events_add(request: Request, body: Any = Body(None)):
         """A batch of reader events. Readers and guests only: admins (and local single-user mode) aren't
-        recorded. JSON only, so a cross-site form can't post here."""
+        recorded. JSON only, so a cross-site form can't post here. Issue ids must be ones this account can
+        open, so nobody can add made-up issues to the admin's summary. (Sync: the file write runs in the
+        thread pool, not on the event loop.)"""
         user = request.state.user or {}
         if not auth.enabled or user.get("role") == "admin":
             return Response(status_code=204)
         if not request.headers.get("content-type", "").startswith("application/json"):
             raise HTTPException(415, "JSON only")
         throttle(request, "", -1, "events")
-        try:
-            body = await request.json()
-        except ValueError:
-            raise HTTPException(400, "bad JSON")
         sid, batch = (body.get("sid"), body.get("events")) if isinstance(body, dict) else (None, None)
         if not (isinstance(sid, str) and 0 < len(sid) <= 40 and isinstance(batch, list)):
             raise HTTPException(400, "bad batch")
-        now, kept = guard.utc_now(), 0
+        allowed = {m["id"] for m in visible_mags(request)}
+        now, rows = guard.utc_now(), []
         for raw in batch[:analytics.BATCH_MAX]:
             ev = analytics.clean(raw)
-            if ev is None:
+            if ev is None or ("mag" in ev[1] and ev[1]["mag"] not in allowed):
                 continue
-            try:  # best effort, like the access log
-                events_log.append({"time": now, "user": user["name"], "sid": sid, "e": ev[0], "p": ev[1]})
-            except OSError as e:
-                print(f"events log write failed: {e}", file=sys.stderr)
-                break
-            kept += 1
-        return {"ok": True, "kept": kept}
+            rows.append({"time": now, "user": user["name"], "sid": sid, "e": ev[0], "p": ev[1]})
+        try:  # best effort, like the access log
+            events_log.append_many(rows)
+        except OSError as e:
+            print(f"events log write failed: {e}", file=sys.stderr)
+            return {"ok": False, "kept": 0}
+        return {"ok": True, "kept": len(rows)}
 
     @app.get("/api/analytics")
     def analytics_summary(hours: int = 24 * 7):
         hours = max(1, min(hours, 24 * 90))
         s = analytics.summarize(events_log.entries(include_old=True), hours)
-        mags = store.magazines()
-        titles = {m["id"]: (m["title"], m["series"]) for m in mags + store.catalog({m["id"] for m in mags})}
+        mags = {m["id"]: m for m in store.magazines()}
+        for mag_id in [k for k in s["mags"] if k not in mags]:  # taken down since: nothing to show or open
+            del s["mags"][mag_id]
         for mag_id, m in s["mags"].items():
-            m["title"], m["series"] = titles.get(mag_id, (mag_id, ""))
-            m["pages"] = next((x["pages"] for x in mags if x["id"] == mag_id), 0)
+            m["title"], m["series"], m["pages"] = mags[mag_id]["title"], mags[mag_id]["series"], mags[mag_id]["pages"]
         return s
 
     # ------------------------------------------------------------------ access log (admin only)

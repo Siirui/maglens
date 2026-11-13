@@ -181,7 +181,9 @@ class JsonlFile:
         return self.path.with_name(self.path.name + ".1")
 
     def append(self, entry: dict):
-        line = json.dumps(entry, ensure_ascii=False) + "\n"
+        self.append_lines(json.dumps(entry, ensure_ascii=False) + "\n")
+
+    def append_lines(self, line: str):
         with self.lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if self.max_bytes is not None:
@@ -196,6 +198,11 @@ class JsonlFile:
                     if f.read(1) != b"\n":
                         line = "\n" + line
                 f.write(line.encode("utf-8"))
+
+    def append_many(self, entries: list[dict]):
+        """Several entries in one write (one lock, one open: a batch never splits across a rotation)."""
+        if entries:
+            self.append_lines("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entries))
 
     def entries(self, include_old: bool = False, newest: int | None = None) -> list[dict]:
         """Readable entries, newest first (at most `newest` of them); truncated or hand-edited
