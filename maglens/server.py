@@ -54,10 +54,16 @@ PUBLIC = {"/login.html", "/login.js", "/style.css", "/robots.txt", "/api/login",
 # the one page search engines may index (an introduction to the tool, no magazine content) and its files
 PUBLIC |= {"/about.html", "/sitemap.xml"}
 INDEXABLE = {"/about.html", "/sitemap.xml", "/robots.txt"}  # plus /about/*: everything else stays noindex
+
+
+def is_intro(path: str) -> bool:
+    """The introduction page and its images: public and indexable (call only on a path with no dot segments)."""
+    return path in INDEXABLE or path.startswith("/about/")
 # search engines and link-preview fetchers opening "/" get the introduction instead (no guest session, no
 # shelf): their User-Agent names them ("Googlebot/2.1", "Baiduspider") and, unlike browsers, they send no
 # Sec-Fetch-Dest. Both must hold, so a phone called "CUBOT ..." still gets the app.
-CRAWLER = re.compile(r"bot/|spider|crawl|slurp|bingpreview|facebookexternalhit|ia_archiver", re.I)
+CRAWLER = re.compile(r"bot\b|bot[/-]|spider|crawl|slurp|preview|inspectiontool|facebookexternalhit|"
+                     r"whatsapp|telegram|slack|discord|ia_archiver", re.I)
 # home-screen install: browsers fetch the manifest and its icons (iOS: apple-touch-icon) without cookies
 PUBLIC |= {"/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"}
 ADMIN_ONLY = [  # (method, path regex)
@@ -160,6 +166,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.middleware("http")
     async def session(request: Request, call_next):
         path = request.url.path
+        if any(seg in (".", "..") for seg in path.split("/")):
+            # "/about/../app.js" would pass a prefix check below and then be served as /app.js: refuse
+            return PlainTextResponse("not found", status_code=404, headers=SECURITY_HEADERS)
         auth.refresh()  # accounts edited from the CLI apply at once, including the very first one
         new_guest = None  # a guest session handed out on this request (guest mode, first visit)
         if not auth.enabled:
@@ -176,7 +185,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             request.state.user = auth.read_token(cookie)
             if request.state.user is None and path in ("/", "/index.html") and request.method in ("GET", "HEAD") \
                     and "sec-fetch-dest" not in request.headers and CRAWLER.search(request.headers.get("user-agent", "")):
-                return RedirectResponse("/about.html", status_code=302)  # temporary: people still get the app
+                resp = RedirectResponse("/about.html", status_code=302)  # temporary: people still get the app
+                resp.headers.update(SECURITY_HEADERS)
+                return resp
             if request.state.user is None and path in ("/", "/index.html") and request.method == "GET" \
                     and (not cookie or Auth.is_guest_token(cookie)) and top_level_page(request):
                 # guest mode: opening the site is enough, straight to the shelf as a guest (no login page).
@@ -185,7 +196,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 new_guest = mint_guest(request)
                 if new_guest:
                     request.state.user = auth.read_token(new_guest)
-            if request.state.user is None and path not in PUBLIC and not path.startswith(("/fonts/", "/about/")):
+            if request.state.user is None and path not in PUBLIC and not path.startswith("/fonts/") \
+                    and not is_intro(path):
                 if path.startswith("/api/"):
                     return JSONResponse({"detail": "login required"}, status_code=401)
                 return RedirectResponse("/login.html", status_code=303)
@@ -197,7 +209,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if new_guest:
             with_session(resp, request, new_guest)
         resp.headers.update(SECURITY_HEADERS)
-        if path in INDEXABLE or path.startswith("/about/"):
+        if is_intro(path):
             del resp.headers["X-Robots-Tag"]
         # Front-end files (html/js/css/icons) must revalidate on every load: without a Cache-Control header
         # browsers (Safari, WeChat, home-screen apps) guess a lifetime and keep serving an old app.js after a

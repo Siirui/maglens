@@ -128,6 +128,29 @@ def test_only_the_introduction_is_indexable(libdir, tmp_path):
         assert r.status_code == 302 and r.headers["location"] == "/about.html", ua
         assert "set-cookie" not in r.headers                             # crawlers never become guests
         assert bot.get("/api/library", headers={"user-agent": ua}).status_code == 401
+        assert "noindex" in r.headers.get("x-robots-tag", "") and "content-security-policy" in r.headers
+    for ua in ("TelegramBot (like TwitterBot)", "Slackbot-LinkExpanding 1.0", "WhatsApp/2.23.20.0"):
+        r = TestClient(app).get("/", headers={"user-agent": ua}, follow_redirects=False)
+        assert r.status_code == 302 and "set-cookie" not in r.headers, ua   # link previews: the introduction
+    import asyncio
+
+    def raw_get(path):  # as sent by curl --path-as-is (httpx would tidy the dots away first)
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(msg):
+            sent.append(msg)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+                 "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "",
+                 "headers": [(b"host", b"testserver")], "client": ("testclient", 50000), "server": ("testserver", 80)}
+        asyncio.run(app(scope, receive, send))
+        start = next(m for m in sent if m["type"] == "http.response.start")
+        return start["status"], {k.decode().lower(): v.decode() for k, v in start["headers"]}
+    for path in ("/about/../app.js", "/about/../index.html", "/fonts/../app.js", "/about/./../login.js"):
+        status, headers = raw_get(path)                                  # dot segments never reach a file
+        assert status == 404 and "noindex" in headers.get("x-robots-tag", ""), path
     phone = TestClient(app)                                              # a person whose phone is a "CUBOT"
     r = phone.get("/", headers={"user-agent": "Mozilla/5.0 (Linux; Android 10; CUBOT X30) Chrome/120 Mobile",
                                 "sec-fetch-dest": "document", "sec-fetch-mode": "navigate"}, follow_redirects=False)
