@@ -39,5 +39,9 @@ show_incomplete = true
 issues = 1
 
 [trial.series]
-# 个别杂志多放几期（系列名小写，和书架上的分组一致）
+# 个别杂志多放几期（系列名小写，和书架上的分组一致）；写 0 就是这本不进试读
 popeye = 3
+
+[signup]
+# 用邀请码自己注册账号（/api/register）。现在有游客模式就够了，等收费时再打开，界面也要接回来
+enabled = false

@@ -253,11 +253,15 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     lib1 = one.get("/api/library").json()                            # an account limited to named issues: as before
     assert [m["id"] for m in lib1["magazines"]] == [jan] and lib1["more"] == {} and lib1["order"] == ["sample"]
 
-    # config [trial]: a magazine can open more of its newest issues (POPEYE: 3)
-    app.state.jobs.cfg.trial_series = {"sample": 2}
-    assert cards(trial) == {jan: True, feb: True, mar: False}
-    assert trial.get(f"/api/mag/{jan}/page/0").status_code == 200
-    app.state.jobs.cfg.trial_series = {}
+    # config [trial]: a magazine can open more of its newest issues (POPEYE: 3), or none (0)
+    try:
+        app.state.jobs.cfg.trial_series = {"sample": 2}
+        assert cards(trial) == {jan: True, feb: True, mar: False}
+        assert trial.get(f"/api/mag/{jan}/page/0").status_code == 200
+        app.state.jobs.cfg.trial_series = {"sample": 0}
+        assert trial.get(f"/api/mag/{feb}/page/0").status_code == 404
+    finally:
+        app.state.jobs.cfg.trial_series = {}
 
     # admin sets it from the web; it survives a password reset, not a switch to admin
     scope = lambda r: {u["name"]: (u.get("mags"), u.get("trial", False)) for u in r.json()["users"]}
@@ -405,6 +409,7 @@ def test_invite_codes(twolib, tmp_path):
     jan, feb = t_["SAMPLE 2026年1月号"], t_["SAMPLE 2026年2月号"]
     admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
     login(admin, "boss"), login(amy, "amy")
+    app.state.jobs.cfg.signup = True                                 # config [signup]: off by default
     app.state.limiter.rules["register_ip"] = [(100, 86400)]          # the daily cap has its own test
 
     for c, code in ((anon, 401), (amy, 403)):                        # only the admin manages codes
@@ -466,6 +471,7 @@ def test_invite_codes(twolib, tmp_path):
 
 def test_invite_signup_limits(libdir, tmp_path):
     app, store, clock = guarded_app(libdir, tmp_path)
+    app.state.jobs.cfg.signup = True
     admin = TestClient(app)
     login(admin, "boss")
     code = admin.post("/api/invites", json={"max": 50, "days": 7}).json()["invites"][0]["code"]
@@ -551,6 +557,28 @@ def test_no_signup_without_accounts(libdir, tmp_path):
     app, _ = make_app(libdir, tmp_path)                               # local single-user mode
     r = TestClient(app).post("/api/register", headers=RH, json={"code": "X", "name": "a", "password": "secret-123"})
     assert r.status_code == 404
+
+
+def test_trial_and_signup_config(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[trial]\nissues = 2\n[trial.series]\nPOPEYE = 3\nbrutus = 0\n[signup]\nenabled = true\n', encoding="utf-8")
+    cfg = load_config(p, data_dir=tmp_path / "d")
+    assert (cfg.trial_issues, cfg.trial_series, cfg.signup) == (2, {"popeye": 3, "brutus": 0}, True)
+    assert load_config(tmp_path / "none.toml", data_dir=tmp_path / "d").signup is False   # off by default
+    p.write_text('[trial.series]\npopeye = "three"\n', encoding="utf-8")
+    with pytest.raises(ValueError):
+        load_config(p, data_dir=tmp_path / "d")
+
+
+def test_signup_is_off_unless_configured(libdir, tmp_path):
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin")])
+    assert app.state.jobs.cfg.signup is False
+    app.state.auth.create_invite(5, 7)
+    r = TestClient(app).post("/api/register", headers=RH, json={"code": "X", "name": "lily", "password": "secret-123"})
+    assert r.status_code == 404
+    admin = TestClient(app)
+    login(admin, "boss")
+    assert admin.get("/api/users").json()["invites"] == []
 
 
 def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):

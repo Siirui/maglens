@@ -212,8 +212,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(429, guard.TOO_FAST, headers={"Retry-After": str(over[1])})
 
     def trial_ids(mags: list[dict]) -> set[str]:
-        """The newest finished issues of each series (config [trial]: 1 each, POPEYE 3): all a trial account
-        or a guest may open. Follows new issues by itself."""
+        """The newest finished issues of each series, as many as config [trial] says (per series in
+        [trial.series], 0 = none): all a trial account or a guest may open. Follows new issues by itself."""
         seen: dict[str, int] = {}
         out = set()
         for m in library.newest_first([m for m in mags if available(m)]):
@@ -225,7 +225,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     def can_see(request: Request, mag_id: str, mags: list[dict] | None = None) -> bool:
         """Readers can be limited to some issues (auth.json `mags`) or be a trial account (`trial`: the newest
-        issue of each magazine); admins see everything. `mags`: store.magazines() if the caller has it."""
+        few issues of each magazine, config [trial]); admins see everything. `mags`: store.magazines() if the
+        caller has it."""
         user = request.state.user or {}
         if user.get("role") == "admin":
             return True
@@ -301,7 +302,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     register_lock = threading.Lock()
     @app.post("/api/register")
     def register(request: Request, code: str = Body(...), name: str = Body(...), password: str = Body(...)):
-        if not auth.enabled:
+        if not (cfg.signup and auth.enabled):  # config [signup]: off until accounts are paid for
             raise HTTPException(404, "这里不开放注册")
         if not auth.ok:  # never save over an auth.json we couldn't read (same as the account handlers)
             raise HTTPException(503, "暂时不能注册，请稍后再试")
@@ -382,6 +383,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         now = time.time()
         invites = [{**i, "used": list(i["used"]), "open": Auth.invite_open(i, now), "state": Auth.invite_state(i, now)}
                    for i in reversed(sorted(auth.invites.values(), key=lambda i: i["created"]))]  # newest first, also in one second
+        if not cfg.signup:
+            invites = []  # no sign-up page: nothing to manage
         return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open, "invites": invites,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
@@ -523,14 +526,14 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         translated but not for this account / not online yet: untranslated, or (published deployments) not
         exported yet (hidden by [reader] show_incomplete=false).
         A series with nothing to open (nothing of it translated yet) gets one placeholder card: its newest
-        issue, "即将上线". (Trial accounts always get one issue of every translated magazine, friends get all.)"""
+        issue, "即将上线". (Trial accounts get the newest issues of every translated magazine, friends get all.)"""
         mags = store.magazines()
         cards = visible_mags(request, mags)
         user = request.state.user or {}
         if not is_admin(request) and user.get("mags") is not None:
             return cards, {}, sorted({m["series"] for m in cards})  # limited to named issues: just those, as before
         # finished issues per series: the shelf leads with the magazines we translate most, the same order for
-        # every account (a trial account reads one issue of each but still starts with POPEYE). Only the
+        # every account (a trial account reads a few issues of each but still starts with POPEYE). Only the
         # order goes out: translation progress stays hidden from readers.
         ready = Counter(m["series"] for m in mags if available(m))
         shown = {m["id"] for m in cards}

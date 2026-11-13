@@ -52,7 +52,7 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "data_account": [(3000, HOUR)],
     "reading": [(60, MINUTE)],
     # Guests (login page 「先随便看看」): each guest is limited like a reader above, and on top of that all
-    # guests behind one IP together. What a guest can open (one issue per magazine) is a few thousand
+    # guests behind one IP together. What a guest can open (the newest few issues of each magazine, config [trial]) is a few thousand
     # requests in all, so these can't stop a determined scraper; they keep one address from flooding the
     # server. Generous: carrier NAT puts thousands of phones on one address (the 小红书 audience). There
     # is deliberately no cap over all guests together: anyone with a few addresses (or one IPv6 range)

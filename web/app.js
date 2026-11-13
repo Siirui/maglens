@@ -1118,7 +1118,7 @@ $("#ua-guest").onchange = async e => {
     umsg(on ? "已开放游客访问：登录页会出现「先随便看看」" : "已关闭游客访问，游客会被退出");
   } catch (err) { e.target.checked = !on; umsg(esc(err.message), true); }
 };
-// what a reader may open: "" = every issue, "trial" = the newest issue of each magazine (public trial
+// what a reader may open: "" = every issue, "trial" = the newest few issues of each magazine (public trial
 // account, follows new issues), else one issue id (several ids only come from the CLI)
 const TRIAL_LABEL = "试读：每种最新几期";
 function scopeOptions(mags, trial) {

@@ -45,7 +45,7 @@ def main(argv=None):
     s = sub.add_parser("scope", help="限定读者能看的杂志（不填 id 就是全部）")
     s.add_argument("name")
     s.add_argument("mags", nargs="*", help="杂志 id（list 里能看到）")
-    s.add_argument("--trial", action="store_true", help="试读：只能看每种杂志最新翻完的一期，出新刊自动跟着换")
+    s.add_argument("--trial", action="store_true", help="试读：只能看每种杂志最新翻完的几期（config.toml 的 [trial]），出新刊自动跟着换")
     sub.add_parser("list", help="列出账号和杂志 id")
     g = sub.add_parser("guest", help="游客访问：on 开（登录页出现「先随便看看」）/ off 关（所有游客立刻退出）")
     g.add_argument("state", choices=["on", "off"])
@@ -94,12 +94,12 @@ def main(argv=None):
             if bad:
                 sys.exit(f"没有这些已翻完的杂志 id：{' '.join(bad)}（用 list 查看）")
         auth.set_mags(args.name, args.mags or None, args.trial)
-        print(f"{args.name} 可以看：" + ("每种杂志最新的一期（试读）" if args.trial else ' '.join(args.mags) if args.mags else '全部'))
+        print(f"{args.name} 可以看：" + ("每种杂志最新的几期（试读）" if args.trial else ' '.join(args.mags) if args.mags else '全部'))
     else:
         if not auth.users:
             print("还没有账号（未启用登录，本地访问时所有人都是管理员）")
         for u in auth.users.values():
-            scope = "试读（每种最新一期）" if u.get("trial") else "全部" if u.get("mags") is None else " ".join(u["mags"]) or "（无）"
+            scope = "试读（每种最新几期）" if u.get("trial") else "全部" if u.get("mags") is None else " ".join(u["mags"]) or "（无）"
             print(f"{u['name']}\t{u['role']}\t{scope}")
         if cfg.db_path.exists():
             from .store import Store
