@@ -830,14 +830,15 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         who = f"{user['name']}·{vid}" if shared else user["name"]
         cleaned = [(raw, ev) for raw in batch[:analytics.BATCH_MAX] if (ev := analytics.clean(raw))]
         named = {ev[1]["mag"] for _, ev in cleaned if "mag" in ev[1]}
-        allowed = set()
+        allowed: dict[str, int] = {}  # issue -> its page count
         if named:  # only the issues this batch names, and only whether this account may open them
             mags = store.magazines()
-            allowed = {m["id"] for m in mags if m["id"] in named and available(m) and can_see(request, m["id"], mags)}
+            allowed = {m["id"]: m["pages"] for m in mags
+                       if m["id"] in named and available(m) and can_see(request, m["id"], mags)}
         now, rows = datetime.now(timezone.utc), []
         for raw, ev in cleaned:
-            if "mag" in ev[1] and ev[1]["mag"] not in allowed:
-                continue
+            if "mag" in ev[1] and (ev[1]["mag"] not in allowed or ev[1].get("page", 0) >= allowed[ev[1]["mag"]]):
+                continue  # not an issue this account can open, or a page it doesn't have
             t = now - timedelta(milliseconds=analytics.ago(raw))  # when it happened, not when it arrived
             rows.append({"time": t.isoformat(timespec="seconds"), "user": who, "sid": sid,
                          "e": ev[0], "p": ev[1]})

@@ -1241,8 +1241,9 @@ def test_reader_behaviour_events(libdir, tmp_path):
 
     # made-up or hidden issue ids are dropped; jumping to the end without reading isn't 「翻到最后」
     _, feb = ids(store)
-    r = post(amy, [{"e": "page", "p": {"mag": "made-up", "page": 1, "ms": 5000}}], sid="s2")
-    assert r.json()["kept"] == 0
+    r = post(amy, [{"e": "page", "p": {"mag": "made-up", "page": 1, "ms": 5000}},
+                   {"e": "page", "p": {"mag": jan, "page": 999999, "ms": 5000}}], sid="s2")
+    assert r.json()["kept"] == 0                                      # made-up issue, made-up page
     jumper = TestClient(app)
     Auth(tmp_path / "auth.json").set_user("zoe", "pw-zoe", "reader")
     login(jumper, "zoe")

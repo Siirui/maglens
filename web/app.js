@@ -165,9 +165,9 @@ async function showShelf() {
   $("#bar").classList.remove("reading");
   flushPos();  // coming back from the reader: save where it stopped right away
   dwellEnd();
-  track("shelf");  // the top of the funnel: people who came, whether or not they open anything
   const [lib, server] = await Promise.all([api("/api/library"), loadServerPos()]);
   setUser(lib.user, lib.auth);
+  track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
   lib.magazines.sort(byIssue);
   const ready = lib.magazines.filter(m => m.available).length;
   $("#status").textContent = "";
