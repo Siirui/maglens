@@ -384,10 +384,14 @@ def test_guest_mode_opens_the_shelf_directly(libdir, tmp_path):
     Auth(tmp_path / "auth.json").set_guest(True)
 
     v = TestClient(app)
-    for path in ("/api/library", "/app.js", "/login.html?x"):           # only a page load of the site itself
+    for path, code in (("/api/library", 401), ("/app.js", 303), ("/login.html", 200)):   # only a page load
         r = v.get(path, follow_redirects=False)
-        assert r.status_code in (200, 401, 303) and "set-cookie" not in r.headers, path
-    r = v.get("/", follow_redirects=False)
+        assert r.status_code == code and "set-cookie" not in r.headers, path
+    for h in ({"sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate"}, {"sec-fetch-dest": "image", "sec-fetch-mode": "no-cors"}):
+        r = v.get("/", headers=h, follow_redirects=False)              # another site framing / embedding us
+        assert r.status_code == 303 and "set-cookie" not in r.headers, h
+    r = v.get("/", headers={"sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "cross-site"},
+              follow_redirects=False)                                 # e.g. a link from 小红书
     assert r.status_code == 200 and "maglens_session" in r.headers.get("set-cookie", "")
     me = v.get("/api/me").json()["user"]
     assert me["guest"] and me["name"].startswith("游客·")
@@ -395,10 +399,16 @@ def test_guest_mode_opens_the_shelf_directly(libdir, tmp_path):
     assert v.get("/api/me").json()["user"] == me
     assert v.get(f"/api/mag/{jan}/page/0").status_code == 200
 
-    amy = TestClient(app)
-    login(amy, "amy")
-    assert "set-cookie" not in amy.get("/", follow_redirects=False).headers   # an account stays itself
-    assert amy.get("/api/me").json()["user"]["name"] == "amy"
+    for name in ("amy", "boss"):                                      # an account stays itself
+        c = TestClient(app)
+        login(c, name)
+        assert "set-cookie" not in c.get("/", follow_redirects=False).headers
+        assert c.get("/api/me").json()["user"]["name"] == name
+    old = TestClient(app)                                              # an account whose session ran out:
+    login(old, "amy")                                                  # the login page, not a guest
+    Auth(tmp_path / "auth.json").set_user("amy", "pw-amy", "reader")   # (a reset ends old sessions)
+    r = old.get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login.html"
 
     app.state.limiter.rules["guest_new"] = [(1, 3600)]                # new guests per IP are still capped
     app.state.limiter._hits.clear()

@@ -163,13 +163,16 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                                          "python -m maglens.users add <名字> --role admin", status_code=403)
             request.state.user = LOCAL_ADMIN
         else:
-            request.state.user = auth.read_token(request.cookies.get(COOKIE))
-            if (request.state.user is None and auth.guest_open and request.method == "GET" and path in ("/", "/index.html")
-                    and not app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))])):
+            cookie = request.cookies.get(COOKIE)
+            request.state.user = auth.read_token(cookie)
+            if request.state.user is None and path in ("/", "/index.html") and request.method == "GET" \
+                    and (not cookie or Auth.is_guest_token(cookie)) and top_level_page(request):
                 # guest mode: opening the site is enough, straight to the shelf as a guest (no login page).
-                # Only for a page load without any session, so nobody's account session is ever replaced.
-                new_guest = auth.make_guest_token()
-                request.state.user = auth.read_token(new_guest)
+                # Never over an account's session (an expired one goes to the login page), and only for the
+                # browser's own top-level page load, not an iframe / image another site points here.
+                new_guest = mint_guest(request)
+                if new_guest:
+                    request.state.user = auth.read_token(new_guest)
             if request.state.user is None and path not in PUBLIC and not path.startswith("/fonts/"):
                 if path.startswith("/api/"):
                     return JSONResponse({"detail": "login required"}, status_code=401)
@@ -293,14 +296,25 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         user = request.state.user
         if user:  # already in (an account, or a guest: keep its id, so its limits don't start over)
             return {"user": user}
-        if app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))]):
+        token = mint_guest(request)
+        if token is None:
             raise HTTPException(429, "太频繁了，请过一会儿再试")
-        token = auth.make_guest_token()
         user = auth.read_token(token)
-        if user is None:  # guest mode was switched off just now
-            raise HTTPException(404, "现在不开放游客访问")
-        log_access(request, "", -1, "guest", user["name"])  # a visit, even if they never open a page
+        log_access(request, "", -1, "guest", user["name"])  # a visit (the button: a person, not a crawler)
         return with_session(JSONResponse({"user": user}), request, token)
+
+    def mint_guest(request: Request) -> str | None:
+        """A new guest session, or None (guest mode off, or this IP made too many new guests this hour)."""
+        if not auth.guest_open or app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))]):
+            return None
+        return auth.make_guest_token()
+
+    def top_level_page(request: Request) -> bool:
+        """The browser opening the page itself (typed, a link, from 小红书), not a frame or image on another
+        site: those would set a guest cookie over a session whose Lax cookie wasn't sent. Old browsers that
+        send no Sec-Fetch headers are let through."""
+        dest, mode = request.headers.get("sec-fetch-dest"), request.headers.get("sec-fetch-mode")
+        return (dest is None or dest == "document") and (mode is None or mode == "navigate")
 
     def from_login_page(request: Request, what: str):
         """A custom header is the sure part: a cross-site form can't send one, and a cross-site fetch with

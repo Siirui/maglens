@@ -24,10 +24,9 @@ function setUser(user, auth, model = ME.model) {
   $("#user").innerHTML = auth && user
     ? `<span class="uname">${esc(user.guest ? "游客" : user.name)}</span>` + (isAdmin() ? `<button id="btn-ac" title="谁在看、看了什么">访问</button><button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
       + (user.guest ? `<button id="unlock" class="unlock" title="试读之外的往期">解锁全部</button>` : `<button id="logout" title="退出登录">退出</button>`) : "";
-  // a guest's 「登录」 just opens the login page: the guest session stays until a real login replaces it
-  if ($("#unlock")) $("#unlock").onclick = openUnlock;
-  if ($("#logout")) $("#logout").onclick = async () => {
-    if (!ME.user?.guest) await fetch("/api/logout", { method: "POST" });
+  if ($("#unlock")) $("#unlock").onclick = openUnlock;  // guests
+  if ($("#logout")) $("#logout").onclick = async () => {  // accounts
+    await fetch("/api/logout", { method: "POST" });
     location.href = "/login.html";
   };
   if ($("#btn-users")) $("#btn-users").onclick = openUsers;
@@ -217,11 +216,11 @@ async function showShelf() {
     if (!n) return "";
     const why = [c && (c === n ? closed : `${c} 期${closed}`), t && (t === n ? "即将上线" : `${t} 期即将上线`)]
       .filter(Boolean).join(" · ");
-    const lock = c && lib.user?.trial;  // a guest / trial reader: tap to see how to get the rest
+    const lock = c && lib.user?.guest;  // a guest: tap to see how to get the rest
     return `<div class="card more${lock ? " lock" : ""}"${lock ? ` role="button" tabindex="0"` : ""}>
       <div class="ph" aria-hidden="true"><span class="n">${n}</span><span>期</span></div>
       <div class="t">还有 ${n} 期</div>
-      <div class="s">${why}${lock ? "（即将开放）" : ""}</div>
+      <div class="s">${why}</div>
     </div>`;
   };
   $("#grid").innerHTML = series.length ? `
@@ -248,7 +247,8 @@ async function showShelf() {
 // placeholders are known by name only (no pages here): a magazine with nothing translated yet
 const canOpen = m => m.available || (isAdmin() && !m.placeholder);
 // what an account is told about issues that are translated but not open to it
-const closedWord = user => user?.trial ? "注册后解锁" : "不开放";  // trial accounts and guests: the rest comes with an account
+// guests: the rest comes with an account; a trial account already has one
+const closedWord = user => user?.guest ? "注册后解锁" : user?.trial ? "试读不开放" : "不开放";
 function card(m) {
   const open = canOpen(m);
   return `

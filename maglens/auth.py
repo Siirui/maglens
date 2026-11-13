@@ -412,6 +412,15 @@ class Auth:
     def guest_user(gid: str) -> dict:
         return {"name": GUEST_PREFIX + gid, "role": "reader", "trial": True, "guest": True}
 
+    @staticmethod
+    def is_guest_token(token: str | None) -> bool:
+        """Is this cookie, valid or not, a guest's? Only for routing (an expired account session goes to the
+        login page, an expired guest gets a new guest session); never for granting anything."""
+        try:
+            return "g" in json.loads(_unb64(token.rsplit(".", 1)[0]))
+        except Exception:  # noqa: BLE001 - anything unreadable is simply not a guest's
+            return False
+
     def read_token(self, token: str | None) -> dict | None:
         """Valid, unexpired token for a user that still exists -> {name, role[, mags]} (read fresh)."""
         if not token or "." not in token or not self.secret:
