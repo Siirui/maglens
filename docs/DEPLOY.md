@@ -77,6 +77,14 @@ deploy/sync.sh ubuntu@你的服务器IP 2026.12       # 只渲染新的一期；
 ### 读者行为数据
 服务器上的 `events.jsonl`（读者在阅读页的操作，见 DEVLOG 第 36 条）和 `access.jsonl` 一样只在服务器上，`sync.sh` 不覆盖，`backup.sh` 会一起备份。管理员在「访问」→「行为」里看汇总。
 
+### 服务器加固（2026-11-13 做过，重装服务器时照做）
+- SSH：只允许密钥登录、不许 root（原来就是）。另加 `/etc/ssh/sshd_config.d/10-maglens-hardening.conf`：`AllowUsers admin`、`MaxAuthTries 3`、`LoginGraceTime 20`、`MaxStartups 5:50:20`，关掉 X11 / 端口转发 / agent 转发 / 隧道（`rsync` 和 `sync.sh` 用不到）。改之前先 `sudo sshd -t` 校验，`systemctl reload sshd` 不会断开已有连接，改完用**新连接**确认能登录再退出旧的。
+- 防火墙（firewalld）：只放行 ssh / http / https；应用和 Caddy 管理端口只听 127.0.0.1。阿里云控制台的安全组也要只开 22 / 80 / 443。
+- 自动安全更新：`dnf-automatic` 只装安全补丁、不自动重启（原来就开着）。
+- 服务沙箱：`/etc/systemd/system/maglens.service.d/hardening.conf`——整个系统只读、只有 `/opt/maglens/data` 可写，PrivateTmp / PrivateDevices、不能提权、不碰内核参数、只允许 IP 和本机 socket、新文件只有自己能读（UMask 0077）。`systemd-analyze security maglens` 评分 3.0（OK）。
+- 备份：本机 launchd `net.maglens.backup` 每晚 21:00 跑 `deploy/backup.sh`，把只在服务器上的 auth.json、反馈、访问记录、行为数据、阅读进度拉回 `~/.maglens/server-backup/`（保留最新 30 份）。Mac 当时没开机就等下次。
+- fail2ban 系统源里没有，没装（不想为它加第三方源）；SSH 只认密钥，扫描的暴力尝试进不来。
+
 ## 4. 日常
 - 查看日志：`journalctl -u maglens -f`
 - 更新代码：本机直接 `deploy/sync.sh ubuntu@服务器IP`，代码会随数据一起上传并重启服务
