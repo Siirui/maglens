@@ -101,13 +101,15 @@ async function route() {
 const RS = { server: null, timer: 0, pending: null, skew: 0, SAVE_AFTER: 1500 };
 // local single-user mode and issue-limited accounts (the shared public trial account, used by many
 // strangers) keep the position in this browser only
-const syncOn = () => ME.auth && !!ME.user && (ME.user.role === "admin" || (ME.user.mags == null && !ME.user.trial));  // same rule as the server
+// same rule as the server: not for a shared account (the public trial: many strangers); a guest is one browser
+const syncOn = () => ME.auth && !!ME.user && (ME.user.role === "admin" || !!ME.user.guest || (ME.user.mags == null && !ME.user.trial));
 const atMs = e => (e && Date.parse(e.at)) || 0;
 const newer = (a, b) => (!a ? b : !b ? a : atMs(b) > atMs(a) ? b : a);
 function noteSkew(r) { const d = Date.parse(r.headers.get("date")); if (d) RS.skew = d - Date.now(); }
 function localPos(id) {
   const page = store.get("last." + id, null), who = store.get("who." + id, null);
-  if (!Number.isInteger(page) || (syncOn() && who !== null && who !== ME.user.name)) return null;
+  // another account's place on this browser isn't ours; a guest's always is (same browser, maybe a new guest id)
+  if (!Number.isInteger(page) || (syncOn() && !ME.user.guest && who !== null && who !== ME.user.name)) return null;
   return { mag_id: id, page, at: store.get("at." + id, "") };
 }
 // newest known position in one issue (server or this browser), or null
@@ -1487,6 +1489,14 @@ async function pollProgress() {
 if (navigator.standalone || matchMedia("(display-mode: standalone)").matches) {
   $("#btn-export").removeAttribute("target"); $("#btn-export").setAttribute("download", "");
 }
+// In-app browsers (小红书, WeChat, QQ, Weibo) may wipe what they store, and with it where a guest got to:
+// suggest opening in the phone's own browser, until closed.
+(() => {
+  const hint = $("#inapp"), ua = navigator.userAgent;
+  if (!hint || !/xhsdiscover|XiaoHongShu|MicroMessenger|QQ\/|Weibo/i.test(ua) || store.get("inapp", false)) return;
+  hint.hidden = false;
+  hint.querySelector("button").onclick = () => { hint.hidden = true; store.set("inapp", true); track("inapp_close"); };
+})();
 // iPhone Safari never offers to install, so the shelf says once how to add MagLens to the home screen.
 // Only real Safari: other iOS browsers and in-app web views (WeChat, QQ, Weibo...) lack "Safari/" or add their tag.
 (() => {

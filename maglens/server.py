@@ -146,6 +146,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     app.state.limiter = guard.RateLimiter()  # read per request, so a test can replace it
     access_log = app.state.access_log = guard.JsonlFile(cfg.data_dir / "access.jsonl", guard.ACCESS_MAX_BYTES)
     reading = app.state.reading = ReadingState(cfg.data_dir / "reading.json")  # see maglens/reading.py
+    # guests: one browser each, so their place can be kept too, in a file of their own (many, short-lived)
+    guest_reading = app.state.guest_reading = ReadingState(cfg.data_dir / "reading.json.guests", max_mags=20,
+                                                           max_users=5000, max_age_days=31)
 
     # ------------------------------------------------------------------ auth
     @app.middleware("http")
@@ -784,7 +787,12 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         """Issue-limited readers are shared trial accounts (posted publicly, used by many people), so a
         server-side position would leak one stranger's place to the next: keep theirs per browser."""
         user = request.state.user or {}
+        if user.get("guest"):  # a guest is one browser: its place is its own (kept in reading.json.guests)
+            return False
         return user.get("role") != "admin" and (user.get("mags") is not None or bool(user.get("trial")))
+
+    def reading_for(request: Request) -> ReadingState:
+        return guest_reading if (request.state.user or {}).get("guest") else reading
 
     @app.get("/api/reading")
     def reading_get(request: Request):
@@ -795,7 +803,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         mags = {m["id"]: m for m in store.magazines()
                 if is_admin(request) or (available(m) and can_see(request, m["id"]))}
         try:  # best effort, like the access log: the frontend falls back to localStorage
-            saved = reading.get(request.state.user["name"])  # newest first
+            saved = reading_for(request).get(request.state.user["name"])  # newest first
         except OSError as e:
             print(f"reading.json read failed: {e}", file=sys.stderr)
             saved = {}
@@ -818,7 +826,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if shared_account(request):
             return {"ok": True, "at": now, "saved": False}
         try:
-            reading.put(request.state.user["name"], mag_id, page, now)
+            reading_for(request).put(request.state.user["name"], mag_id, page, now)
         except OSError as e:
             print(f"reading.json write failed: {e}", file=sys.stderr)
             raise HTTPException(503, "暂时保存不了阅读进度")

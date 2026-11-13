@@ -39,6 +39,7 @@ SCHEMA: dict[str, dict] = {
     "end_next": {"mag": str},
     "wish": {},
     "unlock": {},
+    "inapp_close": {},
 }
 
 

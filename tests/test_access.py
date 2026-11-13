@@ -375,6 +375,35 @@ def test_last_account_removed_closes_guest_mode(tmp_path):
     assert not a.guest_open and a.read_token(old) is None
 
 
+def test_guests_keep_their_place_on_the_server(libdir, tmp_path):
+    """A guest is one browser: its place is kept server-side (own file), unlike the shared trial account."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("t", "reader")])
+    jan, _ = ids(store)
+    Auth(tmp_path / "auth.json").set_guest(True)
+    Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    g1, g2, t = TestClient(app), TestClient(app), TestClient(app)
+    for g in (g1, g2):
+        assert g.post("/api/guest", headers=GH).status_code == 200
+    login(t, "t")
+    assert g1.put("/api/reading", json={"mag_id": jan, "page": 2}).status_code == 200
+    assert g1.get("/api/reading").json()["last"]["page"] == 2
+    assert g2.get("/api/reading").json() == {"last": None, "pages": {}}      # another guest: nothing of g1's
+    assert t.put("/api/reading", json={"mag_id": jan, "page": 1}).status_code == 200
+    assert t.get("/api/reading").json() == {"last": None, "pages": {}}       # the shared trial: still per browser
+    assert (tmp_path / "reading.json.guests").exists() and not (tmp_path / "reading.json").exists()
+
+
+def test_guest_positions_are_pruned(tmp_path):
+    from maglens.reading import ReadingState
+    r = ReadingState(tmp_path / "g.json", max_users=2, max_age_days=31)
+    r.put("a", "m", 1, "2026-10-01T00:00:00+00:00")
+    r.put("b", "m", 1, "2026-11-10T00:00:00+00:00")
+    r.put("c", "m", 1, "2026-11-11T00:00:00+00:00")                 # a: older than 31 days, gone
+    assert r.get("a") == {} and r.get("b") and r.get("c")
+    r.put("d", "m", 1, "2026-11-12T00:00:00+00:00")                 # over 2: the oldest (b) goes
+    assert r.get("b") == {} and r.get("c") and r.get("d")
+
+
 def test_guest_mode_opens_the_shelf_directly(libdir, tmp_path):
     """Guest mode on: opening the site is enough (no login page); an account session is never replaced."""
     app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
