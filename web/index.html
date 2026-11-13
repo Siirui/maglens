@@ -114,7 +114,7 @@
   <form method="dialog">
     <h2>账号管理</h2>
     <p class="hint">读者只能看已经翻完的杂志，看不到管理功能和花费；「可看」可以把账号限制在某一期（比如公开发出去的试读账号）。新账号的密码只在这里显示一次，复制后发给对方即可；重置密码会让对方在所有设备上退出登录。</p>
-    <label class="guest-sw"><input type="checkbox" id="ua-guest"> 允许游客：不用账号，直接看每种杂志的最新一期（登录页出现「先随便看看」）</label>
+    <label class="guest-sw"><input type="checkbox" id="ua-guest"> 允许游客：不用账号，直接看每种杂志最新的几期（试读范围在 config.toml 的 [trial]；登录页出现「先随便看看」）</label>
     <div id="users-table"></div>
     <h3>新建账号</h3>
     <div class="uadd">
@@ -126,16 +126,6 @@
       <button type="button" id="ua-add" class="primary">创建</button>
     </div>
     <div id="users-msg" class="umsg" role="status"></div>
-    <h3>邀请码</h3>
-    <p class="hint">拿到邀请码的人可以在登录页自己注册，注册的账号默认是试读（每种杂志最新一期），上面可以再改。同一个网络每天最多注册 3 个。</p>
-    <div class="inv-add">
-      <label>名额 <input id="inv-max" type="number" min="1" max="1000" value="10"></label>
-      <label>有效 <input id="inv-days" type="number" min="1" max="365" value="14"> 天</label>
-      <input id="inv-note" placeholder="备注，比如：小红书第一篇" maxlength="60">
-      <button type="button" id="inv-add" class="primary">生成</button>
-    </div>
-    <div id="inv-msg" class="umsg" role="status"></div>
-    <div id="inv-list"></div>
     <div class="row">
       <span class="grow"></span>
       <button value="cancel">关闭</button>

@@ -212,11 +212,16 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(429, guard.TOO_FAST, headers={"Retry-After": str(over[1])})
 
     def trial_ids(mags: list[dict]) -> set[str]:
-        """The newest finished issue of each series: all a trial account may open (follows new issues)."""
-        best: dict[str, str] = {}
+        """The newest finished issues of each series (config [trial]: 1 each, POPEYE 3): all a trial account
+        or a guest may open. Follows new issues by itself."""
+        seen: dict[str, int] = {}
+        out = set()
         for m in library.newest_first([m for m in mags if available(m)]):
-            best.setdefault(m["series"], m["id"])
-        return set(best.values())
+            n = seen.get(m["series"], 0)
+            if n < cfg.trial_series.get(str(m["series"]).lower(), cfg.trial_issues):
+                out.add(m["id"])
+                seen[m["series"]] = n + 1
+        return out
 
     def can_see(request: Request, mag_id: str, mags: list[dict] | None = None) -> bool:
         """Readers can be limited to some issues (auth.json `mags`) or be a trial account (`trial`: the newest

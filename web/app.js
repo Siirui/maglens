@@ -1110,48 +1110,7 @@ async function openUsers() {
 function setUsers(j) {
   U.list = j.users; U.mags = (j.magazines || []).slice().sort(byIssue);
   $("#ua-guest").checked = !!j.guest;
-  U.invites = j.invites || []; drawInvites();
 }
-// invite codes: who signed up with each, and a link that opens the login page in sign-up mode
-const inviteLink = code => `${location.origin}/login.html?invite=${encodeURIComponent(code)}`;
-function drawInvites() {
-  const day = t => new Date(t * 1000).toLocaleDateString();
-  $("#inv-list").innerHTML = U.invites.length ? U.invites.map(i => `
-    <div class="inv-row${i.open ? "" : " off"}" data-code="${esc(i.code)}">
-      <code class="inv-code">${esc(i.code)}</code>
-      <span>${esc(i.state)} · ${i.used.length} / ${i.max} 人 · 到 ${esc(day(i.expires))}</span>
-      ${i.note ? `<span class="inv-note">${esc(i.note)}</span>` : ""}
-      <span class="grow"></span>
-      <button type="button" data-act="copy">复制链接</button>
-      <button type="button" data-act="${i.disabled ? "enable" : "disable"}">${i.disabled ? "启用" : "停用"}</button>
-      ${i.used.length ? `<div class="inv-who">注册的人：${i.used.map(esc).join("、")}</div>` : ""}
-    </div>`).join("") : `<div class="empty">还没有邀请码。</div>`;
-}
-$("#inv-add").onclick = async () => {
-  try {
-    const j = await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value, note: $("#inv-note").value });
-    setUsers(j);
-    $("#inv-note").value = "";
-    imsg(`已生成邀请码 <code class="secret">${esc(j.new)}</code>，可以复制链接发出去`);
-  } catch (err) { imsg(esc(err.message), true); }
-};
-// invite messages next to the invite list (the dialog may be scrolled down here)
-function imsg(html, err = false) { const m = $("#inv-msg"); m.innerHTML = html; m.classList.toggle("err", err); }
-for (const id of ["#inv-max", "#inv-days", "#inv-note"])  // Enter makes the code, not the dialog's 关闭
-  $(id).onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#inv-add").click(); } };
-$("#inv-list").onclick = async e => {
-  const act = e.target.dataset.act, code = e.target.closest(".inv-row")?.dataset.code;
-  if (!act || !code) return;
-  if (act === "copy") {
-    try { await navigator.clipboard.writeText(inviteLink(code)); imsg(`已复制 <b>${esc(code)}</b> 的链接`); }
-    catch { imsg(`复制失败，链接是：${esc(inviteLink(code))}`, true); }
-    return;
-  }
-  try {
-    setUsers(await uapi(`/api/invites/${encodeURIComponent(code)}`, "POST", { disabled: act === "disable" }));
-    imsg(act === "disable" ? `已停用 <b>${esc(code)}</b>，已经注册的账号不受影响` : `已启用 <b>${esc(code)}</b>`);
-  } catch (err) { imsg(esc(err.message), true); }
-};
 $("#ua-guest").onchange = async e => {
   const on = e.target.checked;
   try {
@@ -1161,7 +1120,7 @@ $("#ua-guest").onchange = async e => {
 };
 // what a reader may open: "" = every issue, "trial" = the newest issue of each magazine (public trial
 // account, follows new issues), else one issue id (several ids only come from the CLI)
-const TRIAL_LABEL = "试读：每种最新一期";
+const TRIAL_LABEL = "试读：每种最新几期";
 function scopeOptions(mags, trial) {
   const opts = [["", "全部杂志"], ["trial", TRIAL_LABEL], ...U.mags.map(m => [m.id, `仅 ${seriesName(m)} ${issueName(m)}`])];
   let v = trial ? "trial" : mags == null ? "" : mags.length === 1 ? mags[0] : "multi";

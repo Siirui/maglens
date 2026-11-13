@@ -33,3 +33,11 @@ coverage_threshold = 0.92
 [reader]
 # 读者账号是否在书架上看到还没翻完的杂志（显示为“即将上线”，不能打开）；false 则直接隐藏
 show_incomplete = true
+
+[trial]
+# 试读账号和游客：每种杂志能看最新的几期（已翻完的），出新刊自动跟着换
+issues = 1
+
+[trial.series]
+# 个别杂志多放几期（系列名小写，和书架上的分组一致）
+popeye = 3

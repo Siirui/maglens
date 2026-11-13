@@ -253,6 +253,12 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     lib1 = one.get("/api/library").json()                            # an account limited to named issues: as before
     assert [m["id"] for m in lib1["magazines"]] == [jan] and lib1["more"] == {} and lib1["order"] == ["sample"]
 
+    # config [trial]: a magazine can open more of its newest issues (POPEYE: 3)
+    app.state.jobs.cfg.trial_series = {"sample": 2}
+    assert cards(trial) == {jan: True, feb: True, mar: False}
+    assert trial.get(f"/api/mag/{jan}/page/0").status_code == 200
+    app.state.jobs.cfg.trial_series = {}
+
     # admin sets it from the web; it survives a password reset, not a switch to admin
     scope = lambda r: {u["name"]: (u.get("mags"), u.get("trial", False)) for u in r.json()["users"]}
     assert scope(admin.get("/api/users"))["t"] == (None, True)

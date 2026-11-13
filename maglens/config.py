@@ -23,6 +23,9 @@ class Config:
     render_long_edge: int = 2000
     coverage_threshold: float = 0.92
     reader_show_incomplete: bool = True  # readers see unfinished issues as "即将上线" (not openable)
+    # trial accounts and guests: how many of the newest finished issues of each magazine they may open
+    trial_issues: int = 1
+    trial_series: dict = field(default_factory=dict)  # series -> count, overrides trial_issues
     mock: bool = False
     manual: bool = False  # don't process pages; results are written to the DB by hand
     extra: dict = field(default_factory=dict)
@@ -41,7 +44,7 @@ def load_config(path: Path | None = None, **overrides) -> Config:
     raw: dict = {}
     if path.exists():
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    lib, mdl, tr, ex, rd = (raw.get(k, {}) for k in ("library", "model", "translate", "extract", "reader"))
+    lib, mdl, tr, ex, rd, tl = (raw.get(k, {}) for k in ("library", "model", "translate", "extract", "reader", "trial"))
     cfg = Config(
         library_dir=Path(lib.get("dir", "~/Magazines/2026")).expanduser(),
         data_dir=Path(lib.get("data_dir", "~/.maglens")).expanduser(),
@@ -56,6 +59,8 @@ def load_config(path: Path | None = None, **overrides) -> Config:
         render_long_edge=int(ex.get("render_long_edge", 2000)),
         coverage_threshold=float(ex.get("coverage_threshold", 0.92)),
         reader_show_incomplete=bool(rd.get("show_incomplete", True)),
+        trial_issues=max(1, int(tl.get("issues", 1))),
+        trial_series={str(k).lower(): max(1, int(v)) for k, v in (tl.get("series") or {}).items()},
     )
     for k, v in overrides.items():
         if v is None:
