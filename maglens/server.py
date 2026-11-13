@@ -152,6 +152,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     async def session(request: Request, call_next):
         path = request.url.path
         auth.refresh()  # accounts edited from the CLI apply at once, including the very first one
+        new_guest = None  # a guest session handed out on this request (guest mode, first visit)
         if not auth.enabled:
             # No accounts yet: only direct local access is trusted. Anything coming through a reverse
             # proxy (Caddy adds X-Forwarded-For) or from another machine is refused, so a server
@@ -163,6 +164,12 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             request.state.user = LOCAL_ADMIN
         else:
             request.state.user = auth.read_token(request.cookies.get(COOKIE))
+            if (request.state.user is None and auth.guest_open and request.method == "GET" and path in ("/", "/index.html")
+                    and not app.state.limiter.hit([("guest_new", (guard.client_key(client_ip(request)),))])):
+                # guest mode: opening the site is enough, straight to the shelf as a guest (no login page).
+                # Only for a page load without any session, so nobody's account session is ever replaced.
+                new_guest = auth.make_guest_token()
+                request.state.user = auth.read_token(new_guest)
             if request.state.user is None and path not in PUBLIC and not path.startswith("/fonts/"):
                 if path.startswith("/api/"):
                     return JSONResponse({"detail": "login required"}, status_code=401)
@@ -172,6 +179,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 request.method == m and re.fullmatch(p, path) for m, p in ADMIN_ONLY):
             return JSONResponse({"detail": "admin only"}, status_code=403)
         resp = await call_next(request)
+        if new_guest:
+            with_session(resp, request, new_guest)
         resp.headers.update(SECURITY_HEADERS)
         # Front-end files (html/js/css/icons) must revalidate on every load: without a Cache-Control header
         # browsers (Safari, WeChat, home-screen apps) guess a lifetime and keep serving an old app.js after a

@@ -375,6 +375,38 @@ def test_last_account_removed_closes_guest_mode(tmp_path):
     assert not a.guest_open and a.read_token(old) is None
 
 
+def test_guest_mode_opens_the_shelf_directly(libdir, tmp_path):
+    """Guest mode on: opening the site is enough (no login page); an account session is never replaced."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    jan, _ = ids(store)
+    anon = TestClient(app)
+    assert anon.get("/", follow_redirects=False).status_code == 303   # off: the login page, as before
+    Auth(tmp_path / "auth.json").set_guest(True)
+
+    v = TestClient(app)
+    for path in ("/api/library", "/app.js", "/login.html?x"):           # only a page load of the site itself
+        r = v.get(path, follow_redirects=False)
+        assert r.status_code in (200, 401, 303) and "set-cookie" not in r.headers, path
+    r = v.get("/", follow_redirects=False)
+    assert r.status_code == 200 and "maglens_session" in r.headers.get("set-cookie", "")
+    me = v.get("/api/me").json()["user"]
+    assert me["guest"] and me["name"].startswith("游客·")
+    assert v.get("/", follow_redirects=False).headers.get("set-cookie") is None   # keeps its guest
+    assert v.get("/api/me").json()["user"] == me
+    assert v.get(f"/api/mag/{jan}/page/0").status_code == 200
+
+    amy = TestClient(app)
+    login(amy, "amy")
+    assert "set-cookie" not in amy.get("/", follow_redirects=False).headers   # an account stays itself
+    assert amy.get("/api/me").json()["user"]["name"] == "amy"
+
+    app.state.limiter.rules["guest_new"] = [(1, 3600)]                # new guests per IP are still capped
+    app.state.limiter._hits.clear()
+    assert "set-cookie" in TestClient(app).get("/", follow_redirects=False).headers
+    r = TestClient(app).get("/", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == "/login.html"   # over the cap: the login page
+
+
 def test_guest_rate_limits(libdir, tmp_path):
     """Each guest is limited like a reader (also across IPs), and all guests on one IP together have a cap
     too, so fresh guest cookies don't buy more requests. There is deliberately no cap over all guests."""

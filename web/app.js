@@ -1,7 +1,7 @@
 "use strict";
 const $ = (s, el = document) => el.querySelector(s);
 const api = (p, opt) => fetch(p, opt).then(r => {
-  if (r.status === 401) { location.href = "/login.html"; throw new Error("login required"); }
+  if (r.status === 401) { location.href = "/"; throw new Error("login required"); }  // "/": a guest again, or the login page
   if (!r.ok) throw Object.assign(new Error(r.status), { status: r.status, retry: retryAfter(r) });
   return r.json();
 });
@@ -23,8 +23,9 @@ function setUser(user, auth, model = ME.model) {
   document.documentElement.classList.toggle("no-model", !ME.model);
   $("#user").innerHTML = auth && user
     ? `<span class="uname">${esc(user.guest ? "游客" : user.name)}</span>` + (isAdmin() ? `<button id="btn-ac" title="谁在看、看了什么">访问</button><button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
-      + (user.guest ? `<button id="logout" title="用账号登录">登录</button>` : `<button id="logout" title="退出登录">退出</button>`) : "";
+      + (user.guest ? `<button id="unlock" class="unlock" title="试读之外的往期">解锁全部</button>` : `<button id="logout" title="退出登录">退出</button>`) : "";
   // a guest's 「登录」 just opens the login page: the guest session stays until a real login replaces it
+  if ($("#unlock")) $("#unlock").onclick = openUnlock;
   if ($("#logout")) $("#logout").onclick = async () => {
     if (!ME.user?.guest) await fetch("/api/logout", { method: "POST" });
     location.href = "/login.html";
@@ -216,10 +217,11 @@ async function showShelf() {
     if (!n) return "";
     const why = [c && (c === n ? closed : `${c} 期${closed}`), t && (t === n ? "即将上线" : `${t} 期即将上线`)]
       .filter(Boolean).join(" · ");
-    return `<div class="card more">
+    const lock = c && lib.user?.trial;  // a guest / trial reader: tap to see how to get the rest
+    return `<div class="card more${lock ? " lock" : ""}"${lock ? ` role="button" tabindex="0"` : ""}>
       <div class="ph" aria-hidden="true"><span class="n">${n}</span><span>期</span></div>
       <div class="t">还有 ${n} 期</div>
-      <div class="s">${why}</div>
+      <div class="s">${why}${lock ? "（即将开放）" : ""}</div>
     </div>`;
   };
   $("#grid").innerHTML = series.length ? `
@@ -235,6 +237,10 @@ async function showShelf() {
       </div>
       <div class="issues">${mags.map(card).join("")}${moreCard(mags)}</div>
     </section>`).join("") : `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
+  for (const c of document.querySelectorAll("#grid .card.more.lock")) {
+    c.onclick = openUnlock;
+    c.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openUnlock(); } };
+  }
   for (const b of document.querySelectorAll("#grid .chip"))
     b.onclick = () => { track("chip"); document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
 }
@@ -242,7 +248,7 @@ async function showShelf() {
 // placeholders are known by name only (no pages here): a magazine with nothing translated yet
 const canOpen = m => m.available || (isAdmin() && !m.placeholder);
 // what an account is told about issues that are translated but not open to it
-const closedWord = user => user?.trial ? "试读不开放" : "不开放";
+const closedWord = user => user?.trial ? "注册后解锁" : "不开放";  // trial accounts and guests: the rest comes with an account
 function card(m) {
   const open = canOpen(m);
   return `
@@ -962,6 +968,14 @@ for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => {
   clearTimeout(fsShow); fsShow = setTimeout(() => { for (const x of all) x.textContent = "Aa"; }, 1200);
 };
 
+// 解锁全部: what a guest can read now, the rest comes with an account (sign-up isn't open yet);
+// friends with an account log in from here
+function openUnlock() {
+  track("unlock");
+  $("#unlockdlg").showModal();
+  $("#unlock-close").focus();
+}
+
 // ---------------------------------------------------------------- end of an issue
 // Turning past the last page: what to read next (one issue of every other magazine this account can
 // open, in shelf order) and a line to say what they'd like to read; that goes in as feedback 「想看：…」.
@@ -1073,7 +1087,7 @@ function renderBehaviour(el, b) {
     <div class="bh-line">字号：${split(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${split(b.settings.app, { true: "是", false: "否" })}</div>
     <div class="bh-line">翻页：滑动 ${n(b.turns.swipe)} · 按钮 ${n(b.turns.button)} · 键盘 ${n(b.turns.key)} 次</div>
     <div class="bh-line">用过的人：换模式 ${n(u.mode)} · 点读开关 ${n(u.tap)} · 字号 ${n(u.fs)} · 打开目录 ${n(u.toc_open)}（跳转 ${n(u.toc_jump)}） ·
-      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)}</div>`;
+      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)} · 点了「解锁全部」${n(u.unlock)}</div>`;
 }
 function renderAccess(body, s) {
   const g = s.guests, n = x => Number(x || 0).toLocaleString();

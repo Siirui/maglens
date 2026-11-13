@@ -343,6 +343,15 @@ dialog small { color: var(--ink3); font-weight: 400; }
 .fb .fb-send:disabled { opacity: .6; cursor: wait; }
 .fb .fb-msg.err { color: var(--accent); }
 #fbdlg { width: min(720px, 92vw); }
+/* 解锁全部 (guests) */
+#user .unlock { color: #111; background: var(--yellow); border: 2px solid var(--hard); font-weight: 700; box-shadow: 2px 2px 0 var(--hard); }
+#unlockdlg { width: min(460px, 92vw); }
+#unlockdlg h2 { font-family: var(--display); font-weight: 400; font-size: 22px; padding-right: 70px; }
+#unlockdlg p { font-size: 14px; line-height: 1.7; color: var(--ink2); margin: 10px 0 0; }
+#unlockdlg p b { color: var(--ink); }
+.unlock-login { align-self: center; font-size: 12.5px; color: var(--ink2); }
+.card.more.lock { cursor: pointer; }
+.card.more.lock .ph { border-color: var(--yellow); }
 /* end of an issue */
 #enddlg { width: min(560px, 92vw); }  /* keep the browser's own modal positioning and scrolling */
 .end-in { position: relative; }
