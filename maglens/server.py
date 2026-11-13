@@ -51,6 +51,13 @@ HSTS = "max-age=31536000"  # HTTPS only for a year; only sent over HTTPS (Caddy 
 PUBLIC = {"/login.html", "/login.js", "/style.css", "/robots.txt", "/api/login", "/api/me", "/favicon.ico", "/favicon.svg",
           "/api/guest",  # GET: is guest mode on; POST: come in as a guest (only while it is on)
           "/api/register"}  # sign up with an invite code
+# the one page search engines may index (an introduction to the tool, no magazine content) and its files
+PUBLIC |= {"/about.html", "/sitemap.xml"}
+INDEXABLE = {"/about.html", "/sitemap.xml", "/robots.txt"}  # plus /about/*: everything else stays noindex
+# search engines and link-preview fetchers opening "/" get the introduction instead (no guest session, no
+# shelf): their User-Agent names them ("Googlebot/2.1", "Baiduspider") and, unlike browsers, they send no
+# Sec-Fetch-Dest. Both must hold, so a phone called "CUBOT ..." still gets the app.
+CRAWLER = re.compile(r"bot/|spider|crawl|slurp|bingpreview|facebookexternalhit|ia_archiver", re.I)
 # home-screen install: browsers fetch the manifest and its icons (iOS: apple-touch-icon) without cookies
 PUBLIC |= {"/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"}
 ADMIN_ONLY = [  # (method, path regex)
@@ -167,6 +174,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         else:
             cookie = request.cookies.get(COOKIE)
             request.state.user = auth.read_token(cookie)
+            if request.state.user is None and path in ("/", "/index.html") and request.method in ("GET", "HEAD") \
+                    and "sec-fetch-dest" not in request.headers and CRAWLER.search(request.headers.get("user-agent", "")):
+                return RedirectResponse("/about.html", status_code=302)  # temporary: people still get the app
             if request.state.user is None and path in ("/", "/index.html") and request.method == "GET" \
                     and (not cookie or Auth.is_guest_token(cookie)) and top_level_page(request):
                 # guest mode: opening the site is enough, straight to the shelf as a guest (no login page).
@@ -175,7 +185,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 new_guest = mint_guest(request)
                 if new_guest:
                     request.state.user = auth.read_token(new_guest)
-            if request.state.user is None and path not in PUBLIC and not path.startswith("/fonts/"):
+            if request.state.user is None and path not in PUBLIC and not path.startswith(("/fonts/", "/about/")):
                 if path.startswith("/api/"):
                     return JSONResponse({"detail": "login required"}, status_code=401)
                 return RedirectResponse("/login.html", status_code=303)
@@ -187,6 +197,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if new_guest:
             with_session(resp, request, new_guest)
         resp.headers.update(SECURITY_HEADERS)
+        if path in INDEXABLE or path.startswith("/about/"):
+            del resp.headers["X-Robots-Tag"]
         # Front-end files (html/js/css/icons) must revalidate on every load: without a Cache-Control header
         # browsers (Safari, WeChat, home-screen apps) guess a lifetime and keep serving an old app.js after a
         # deploy. Revalidation is a cheap 304. Page images set their own max-age; fonts never change.

@@ -93,6 +93,49 @@ def test_login_required(libdir, tmp_path):
     assert "noindex" in c.get("/login.html").headers["x-robots-tag"]
 
 
+def test_only_the_introduction_is_indexable(libdir, tmp_path):
+    """/about.html (and its images, robots.txt, sitemap.xml): public and indexable. Everything else noindex;
+    a crawler opening "/" is sent to the introduction without a guest session."""
+    import re as _re
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    jan, _ = ids(store)
+    Auth(tmp_path / "auth.json").set_guest(True)
+    anon, amy, boss = TestClient(app), TestClient(app), TestClient(app)
+    login(amy, "amy"), login(boss, "boss")
+    for c in (anon, amy, boss):
+        for path in ("/about.html", "/about/one-tap.webp", "/about/og.jpg", "/sitemap.xml", "/robots.txt"):
+            r = c.get(path, follow_redirects=False)
+            assert r.status_code == 200 and "x-robots-tag" not in r.headers, path
+            assert "content-security-policy" in r.headers
+    page = anon.get("/about.html").text
+    assert "<title>MagLens 读日杂 · 日本杂志中日对照阅读器</title>" in page and "noindex" not in page
+    assert not _re.search(r"<script|\son[a-z]+=", page)                # nothing inline: the CSP stays as it is
+    assert "/api/" not in page and "/page/" not in page                 # no magazine content on the public page
+    robots = anon.get("/robots.txt").text
+    assert "Disallow: /\n" in robots and "Allow: /about.html" in robots and "Sitemap:" in robots
+    assert "about.html" in anon.get("/sitemap.xml").text
+
+    for c in (anon, amy, boss):                                          # everything else stays noindex
+        for path in ("/", "/index.html", "/login.html", "/app.js", "/api/me", f"/api/mag/{jan}/page/0"):
+            r = c.get(path, follow_redirects=False)
+            assert "noindex" in r.headers.get("x-robots-tag", ""), (path, r.status_code)
+
+    for ua in ("Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+               "Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)",
+               "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)"):
+        bot = TestClient(app)
+        r = bot.get("/", headers={"user-agent": ua}, follow_redirects=False)
+        assert r.status_code == 302 and r.headers["location"] == "/about.html", ua
+        assert "set-cookie" not in r.headers                             # crawlers never become guests
+        assert bot.get("/api/library", headers={"user-agent": ua}).status_code == 401
+    phone = TestClient(app)                                              # a person whose phone is a "CUBOT"
+    r = phone.get("/", headers={"user-agent": "Mozilla/5.0 (Linux; Android 10; CUBOT X30) Chrome/120 Mobile",
+                                "sec-fetch-dest": "document", "sec-fetch-mode": "navigate"}, follow_redirects=False)
+    assert r.status_code == 200 and "maglens_session" in r.headers.get("set-cookie", "")
+    r = amy.get("/", headers={"user-agent": "Googlebot/2.1"}, follow_redirects=False)
+    assert r.status_code == 200                                          # signed in: always the app
+
+
 def test_login_page_assets_and_security_headers(libdir, tmp_path):
     app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
     anon, reader, admin = TestClient(app), TestClient(app), TestClient(app)

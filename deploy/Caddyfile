@@ -2,8 +2,11 @@
 mag.example.com {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:8765
+	# noindex everywhere except the introduction page (the app sends the same itself; this also covers
+	# Caddy's own error pages when the app is down)
+	@private not path /about.html /about/* /sitemap.xml /robots.txt
+	header @private X-Robots-Tag "noindex, nofollow"
 	header {
-		X-Robots-Tag "noindex, nofollow"
 		Referrer-Policy "same-origin"
 		-Server
 	}

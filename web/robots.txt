@@ -1,2 +1,11 @@
+# Only the introduction (/about.html) is for search engines; the reader, the shelf, /api and page images are not.
 User-agent: *
+Allow: /$
+Allow: /about.html
+Allow: /about/
+Allow: /style.css
+Allow: /fonts/
+Allow: /favicon.svg
 Disallow: /
+
+Sitemap: https://maglens.net/sitemap.xml

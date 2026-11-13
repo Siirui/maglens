@@ -4,7 +4,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，87 个测试通过（含 `tests/test_frontend.py`，需要本机有 node），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，88 个测试通过（含 `tests/test_frontend.py`，需要本机有 node），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：12 本 POPEYE（2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：POPEYE 12 本 2,113 页里有 2,112 页翻好（4 月号第 145 页每次都被内容过滤拦下，只能看原图）；BRUTUS 只翻了最新的 No.1061（115/115，$1.04）；2nd、FUDGE、MEN'S FUDGE、LIGHTNING 各只翻了最新一期（2026.11 / 2026.10 / 2026.11 / 2026.11，都已翻完）。其余期数按用户要求暂不翻（试读和游客也只看最新一期） |
 | 翻译花费 | Haiku，按标价折算约 $25，实际计入 Claude 订阅额度 |
@@ -159,6 +159,12 @@ deploy/sync.sh ubuntu@服务器IP
    - 能救的是「浏览器清了页面存储但留着登录 cookie」：比如 iPhone 的 Safari 7 天没来就清网页自己存的东西。微信 / 小红书内置浏览器常常连 cookie 一起清，游客身份也就换了，服务器上的也找不回——这种只能靠下面的「在浏览器打开」提示，以后靠注册。
    - 游客在小红书、微信、QQ、微博的内置浏览器里，书架顶部提示「点右上角 ··· 选在浏览器打开，下次能接着读，还能加到主屏幕」，关掉就不再出现。
    - 跨设备接着读要等开放注册（游客注册成账号时把这个浏览器的进度带过去）。
+40. **能被搜到的介绍页（2026-11-13，运营转交、用户同意）**：
+   - 原因：小红书不许站外引流，图上写域名没过审、简介写域名被封号，以后只能提「MagLens」这个名字，读者得自己去搜。可原来全站都禁止收录，搜不到。
+   - 新增 `web/about.html`：标题「MagLens 读日杂 · 日本杂志中日对照阅读器」，只介绍工具（点读、三种模式、译注、手机抽屉、字号目录、接着读），配图只用小红书第 1 篇的「点一下」卡片；不放任何杂志页面、译文或目录，不写「免费」。不登录能看，没有脚本，有 canonical 和 og 标签（微信转发显示卡片）。
+   - 只有 `/about.html`、`/about/*`、`/sitemap.xml`、`/robots.txt` 不带 noindex；书架、阅读页、登录页、`/api`、页面图照旧 noindex，`robots.txt` 也只放开介绍页。
+   - 爬虫打开 `/`（User-Agent 带 bot/、spider 之类，而且没有浏览器才有的 `Sec-Fetch-Dest`）302 到介绍页，不领游客身份，也就不会算进访客。两个条件都要满足，免得叫 CUBOT 的安卓手机被误判。
+   - `deploy/Caddyfile` 改成按路径加 noindex；线上 `/etc/caddy/Caddyfile` 要另外改（sync.sh 不碰它）。
 
 ## 已知问题
 

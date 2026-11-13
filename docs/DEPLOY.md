@@ -122,3 +122,8 @@ deploy/sync.sh ubuntu@你的服务器IP 2026.12       # 只渲染新的一期；
 ### 可选
 - [x] 只读模式（`--manual`）下隐藏「框选识别」「重译」按钮和快捷键 R，免得用管理员登录线上时点了没反应。
 - [ ] 决定是否给读者开放「显示框（B）」：它不用模型，去掉 `index.html` 里按钮的 `admin-only`，再去掉 `app.js` 里 B 快捷键的 `isAdmin()` 判断即可。
+
+## 搜索引擎收录（只有介绍页）
+- 能被收录的只有 `https://maglens.net/about.html`（加上它的图片、`sitemap.xml`、`robots.txt`），其他都带 `X-Robots-Tag: noindex`。
+- 应用自己会加这个头；Caddy 也加一遍（覆盖 Caddy 自己的错误页），所以 `/etc/caddy/Caddyfile` 要和 `deploy/Caddyfile` 一样按路径区分，否则介绍页也会被标成 noindex。改完 `sudo systemctl reload caddy`，再用 `curl -sI https://maglens.net/about.html` 确认没有 `x-robots-tag`。
+- 收录要自己提交：必应网站管理员工具（国内必应也用它）和百度搜索资源平台，sitemap 填 `https://maglens.net/sitemap.xml`。

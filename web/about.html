@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1b1a18" media="(prefers-color-scheme: dark)">
+<title>MagLens 读日杂 · 日本杂志中日对照阅读器</title>
+<meta name="description" content="点一下杂志上的日文，旁边就出中文。POPEYE、BRUTUS 等日本杂志的中日对照阅读器，手机上也好读。">
+<link rel="canonical" href="https://maglens.net/about.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="MagLens">
+<meta property="og:title" content="MagLens 读日杂 · 日本杂志中日对照阅读器">
+<meta property="og:description" content="点一下杂志上的日文，旁边就出中文。">
+<meta property="og:url" content="https://maglens.net/about.html">
+<meta property="og:image" content="https://maglens.net/about/og.jpg">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+<style>
+  /* the app's style.css pins html/body to the viewport; this page scrolls like a normal page */
+  html, body { height: auto; min-height: 100%; }
+  body { overscroll-behavior: auto; line-height: 1.7;
+    background-image: radial-gradient(var(--dot) 1.3px, transparent 1.3px); background-size: 14px 14px; }
+  main { max-width: 760px; margin: 0 auto;
+    padding: calc(28px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
+  .logo { display: flex; align-items: center; gap: 12px; margin: 0; }
+  .logo svg { width: 44px; height: 44px; flex: none; }
+  .logo .wordmark { font-family: var(--display); font-weight: 400; font-size: 30px; line-height: 1; color: var(--ink);
+    text-shadow: 3px 3px 0 var(--yellow); }
+  .logo .kana { align-self: flex-start; font-family: var(--display); font-size: 11px; color: #fff; background: var(--blue);
+    border: 2px solid var(--hard); padding: 0 7px; transform: rotate(-5deg); box-shadow: 2px 2px 0 var(--hard); }
+  @media (prefers-color-scheme: dark) { .logo .wordmark { color: var(--yellow); text-shadow: 2px 2px 0 var(--red); } }
+  h1 { font-size: clamp(26px, 7vw, 40px); line-height: 1.25; margin: 26px 0 10px; letter-spacing: .01em; }
+  h1 small { display: block; font-size: .5em; color: var(--ink2); font-weight: 600; margin-top: 6px; }
+  .lead { font-size: 17px; color: var(--ink2); margin: 0 0 24px; }
+  .go { display: inline-block; font-weight: 700; font-size: 18px; text-decoration: none; color: var(--hard);
+    background: var(--yellow); border: 3px solid var(--hard); border-radius: 14px; padding: 12px 24px;
+    box-shadow: 5px 5px 0 var(--hard); }
+  .go:active { transform: translate(3px, 3px); box-shadow: 2px 2px 0 var(--hard); }
+  .note { font-size: 13px; color: var(--ink3); margin: 12px 0 0; }
+  figure { margin: 34px 0; }
+  figure img { display: block; width: 100%; max-width: 420px; height: auto; border: 3px solid var(--hard); border-radius: 14px;
+    box-shadow: 6px 6px 0 var(--hard); }
+  h2 { font-size: 20px; margin: 36px 0 14px; }
+  .features { list-style: none; padding: 0; margin: 0; display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+  .features li { background: var(--paper); border: 2px solid var(--hard); border-radius: 14px; padding: 14px 16px;
+    box-shadow: 3px 3px 0 var(--hard); }
+  .features b { display: block; font-size: 16px; margin-bottom: 4px; }
+  .features span { color: var(--ink2); font-size: 14px; }
+  p { margin: 0 0 12px; }
+  footer { margin-top: 40px; padding-top: 16px; border-top: 2px solid var(--line); font-size: 13px; color: var(--ink3); }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo" aria-label="MagLens">
+    <svg viewBox="0 0 96 96" aria-hidden="true">
+      <rect width="96" height="96" rx="24" fill="#E0442B"/>
+      <rect x="18" y="14" width="44" height="58" rx="5" fill="#FFF8EC" transform="rotate(-7 42 44)"/>
+      <circle cx="62" cy="60" r="21" fill="#2D5BE3" stroke="#FFF8EC" stroke-width="7"/>
+    </svg>
+    <span class="wordmark">MagLens</span>
+    <span class="kana" aria-hidden="true">マグレンズ</span>
+  </div>
+
+  <h1>MagLens 读日杂<small>日本杂志中日对照阅读器</small></h1>
+  <p class="lead">点一下杂志上的日文，旁边就出中文。杂志还是原来那一页，排版、照片一点不动。</p>
+  <a class="go" href="/">打开阅读器 →</a>
+  <p class="note">还在测试中，每种杂志最新几期可以试读。</p>
+
+  <figure>
+    <img src="about/one-tap.webp" width="720" height="960" loading="lazy"
+         alt="以前读日杂，一段话要截图、打开微信、识别翻译、切回来四步；用 MagLens 点一下就行">
+  </figure>
+
+  <h2>能做什么</h2>
+  <ul class="features">
+    <li><b>点哪段，译哪段</b><span>左边看原页，点到哪段，右边就是那段的中文。</span></li>
+    <li><b>中文 / 对照 / 原文</b><span>只看中文、中日对照，或者只看日文，随时切换。</span></li>
+    <li><b>译注</b><span>人名、店名、日本特有的说法，顺手解释一句。</span></li>
+    <li><b>手机也好读</b><span>竖屏看整页，点一下，译文从下面的抽屉里出来。</span></li>
+    <li><b>字号和目录</b><span>字小就调大；从目录直接跳到想看的那篇。</span></li>
+    <li><b>接着读</b><span>记得读到哪一页；加到主屏幕，像 App 一样打开。</span></li>
+  </ul>
+
+  <h2>读哪些杂志</h2>
+  <p>POPEYE、BRUTUS 等日本生活方式杂志，陆续增加。</p>
+  <p>不用装 App，手机、电脑的浏览器打开就能读。</p>
+
+  <footer>MagLens 读日杂 · 仅供个人阅读</footer>
+</main>
+</body>
+</html>
