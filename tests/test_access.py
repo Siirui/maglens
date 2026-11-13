@@ -1207,6 +1207,9 @@ def test_reader_behaviour_events(libdir, tmp_path):
     jan, _ = ids(store)
     admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
     login(admin, "boss"), login(amy, "amy")
+    store._q("UPDATE magazines SET pages=10 WHERE id=?", (jan,), commit=True)  # room for 6 pages read
+    for n in range(3, 10):
+        store.save_page(jan, n, {"page_kind": "article", "blocks": [], "meta": {}}, 0, "m", "v1")
     log = tmp_path / "events.jsonl"
     post = lambda c, events, sid="s1": c.post("/api/events", json={"sid": sid, "events": events})
 
@@ -1247,6 +1250,7 @@ def test_reader_behaviour_events(libdir, tmp_path):
          + [{"e": "end", "p": {"mag": jan}}], sid="s3")
     a = admin.get("/api/analytics?hours=24").json()
     assert a["funnel"]["finished"] == 1 and a["mags"][jan]["finished"] == 1 and "made-up" not in a["mags"]
+    assert a["mags"][jan]["readers"] == 1                             # the flicker read nothing of it
     assert a["funnel"]["read5"] == 1                                  # flicking 6 pages isn't reading them
 
 
@@ -1261,6 +1265,27 @@ def test_behaviour_days_are_beijing_days():
     assert analytics.summarize(rows, 72, now)["funnel"]["returned"] == 1
 
 
+def test_shared_trial_account_counts_each_browser(libdir, tmp_path):
+    """Strangers on the public trial account are different people; one account's sessions stay its own."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("t", "reader"), ("amy", "reader")])
+    jan, _ = ids(store)
+    Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    clients = [TestClient(app) for _ in range(3)]
+    for c in clients:
+        login(c, "t")
+    for i, c in enumerate(clients):
+        c.post("/api/events", json={"sid": "same", "vid": f"browser{i}", "events": [{"e": "shelf"}]})
+    amy = TestClient(app)
+    login(amy, "amy")
+    amy.post("/api/events", json={"sid": "same", "events": [{"e": "shelf"}]})
+    admin = TestClient(app)
+    login(admin, "boss")
+    a = admin.get("/api/analytics").json()
+    assert a["funnel"]["people"] == 4
+    lines = (tmp_path / "access.jsonl")
+    assert not lines.exists() or "limited:events" not in lines.read_text(encoding="utf-8")
+
+
 def test_events_from_guests_and_rate_limit(libdir, tmp_path):
     app, store, clock = guarded_app(libdir, tmp_path)
     app.state.limiter.rules["events"] = [(2, 60)]
@@ -1269,6 +1294,7 @@ def test_events_from_guests_and_rate_limit(libdir, tmp_path):
     assert g.post("/api/guest", headers=GH).status_code == 200
     ok = lambda: g.post("/api/events", json={"sid": "g", "events": [{"e": "shelf"}]}).status_code
     assert [ok(), ok(), ok()] == [200, 200, 429]
+    assert "limited:events" not in (tmp_path / "access.jsonl").read_text(encoding="utf-8") if (tmp_path / "access.jsonl").exists() else True
     a = TestClient(app)
     login(a, "boss")
     assert a.get("/api/analytics").json()["funnel"]["guests"] == 1

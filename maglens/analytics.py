@@ -76,7 +76,7 @@ def ago(raw) -> int:
     return min(max(v, 0), AGO_MAX_MS) if isinstance(v, int) and not isinstance(v, bool) else 0
 
 
-def _median(xs: list[float]) -> float:
+def median(xs: list[float]) -> float:
     return round(statistics.median(xs), 1) if xs else 0
 
 
@@ -110,7 +110,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
     for t, user, sid, ev, p in rows:
         people.add(user)
         days.setdefault(user, set()).add((t + LOCAL).date())
-        s = sessions.setdefault(sid, [t, t, 0])
+        s = sessions.setdefault((user, sid), [t, t, 0])  # a sid only counts within one person
         s[1] = t
         if ev == "session":
             for k in setting:
@@ -120,12 +120,12 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             opened.add(user)
         elif ev == "page" and "mag" in p and "page" in p:
             s[2] += 1
-            if p.get("ms", 0) >= 1000:  # a flick through counts as neither reading time nor a page read
+            if p.get("ms", 0) >= 1000:  # a flick or a jump: not reading time, not a page read, not a depth
                 dwell.append(p["ms"])
                 pages_by_user.setdefault(user, set()).add((p["mag"], p["page"]))
-            m = mags.setdefault(p["mag"], {"readers": set(), "deepest": {}, "finished": set()})
-            m["readers"].add(user)
-            m["deepest"][user] = max(m["deepest"].get(user, -1), p["page"])
+                m = mags.setdefault(p["mag"], {"readers": set(), "deepest": {}, "finished": set()})
+                m["readers"].add(user)
+                m["deepest"][user] = max(m["deepest"].get(user, -1), p["page"])
         elif ev == "end" and "mag" in p:
             ends.append((user, p["mag"]))
         elif ev == "turn" and p.get("how") in turns:
@@ -147,15 +147,15 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
     for mag, m in mags.items():
         deepest = sorted(m["deepest"].values())
         per_mag[mag] = {"readers": len(m["readers"] | m["finished"]), "finished": len(m["finished"]),
-                        "median_deepest": _median([d + 1 for d in deepest]),
+                        "median_deepest": median([d + 1 for d in deepest]),
                         "deepest": [d + 1 for d in deepest]}  # 1-based pages, for the drop-off chart
     return {
         "hours": hours,
         "funnel": {"people": len(people), "guests": guests, "opened": len(opened), "read5": len(read5),
                    "finished": len(ended), "returned": sum(1 for d in days.values() if len(d) >= 2)},
-        "time": {"sessions": sum(1 for s in sessions.values() if s[2]), "median_minutes": _median(minutes),
-                 "median_page_seconds": _median([ms / 1000 for ms in dwell]),
-                 "median_pages": _median([s[2] for s in sessions.values() if s[2]])},
+        "time": {"sessions": sum(1 for s in sessions.values() if s[2]), "median_minutes": median(minutes),
+                 "median_page_seconds": median([ms / 1000 for ms in dwell]),
+                 "median_pages": median([s[2] for s in sessions.values() if s[2]])},
         "settings": setting,
         "uses": {k: len(v) for k, v in uses.items()},
         "turns": turns,

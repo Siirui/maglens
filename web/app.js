@@ -847,25 +847,36 @@ function session() {
   const ss = k => { try { return sessionStorage.getItem("maglens." + k); } catch { return null; } };
   const put = (k, v) => { try { sessionStorage.setItem("maglens." + k, v); } catch {} };
   let sid = ss("sid") || T.sid, at = +(ss("sidAt") || T.at || 0);
-  if (!sid || Date.now() - at > QUIET_MS) {
+  const who = ME.user?.name || "";
+  if (!sid || Date.now() - at > QUIET_MS || (ss("sidWho") ?? who) !== who) {
     sid = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join("");
     put("sidSent", "");
   }
-  T.at = Date.now(); put("sid", sid); put("sidAt", String(T.at));
+  T.at = Date.now(); put("sid", sid); put("sidAt", String(T.at)); put("sidWho", who);
   return { sid, sent: (ss("sidSent") || (T.sentFor === sid ? sid : "")) === sid, mark: () => { put("sidSent", sid); T.sentFor = sid; } };
 }
 // `stay`: belongs to the sitting already under way (a long page view ending), never starts a new one
 function track(e, p = {}, stay = false) {
   if (!tracking()) return;
   const at = Date.now();
-  if (!(stay && T.sid)) {
+  if (stay && T.sid) {  // still the same sitting: just keep its quiet-timer fresh
+    T.at = at;
+    try { sessionStorage.setItem("maglens.sidAt", String(at)); } catch {}
+  } else {
     const s = session();
-    if (T.sid && s.sid !== T.sid) flushEvents();  // the old session's events go out under its own id
     T.sid = s.sid;
-    if (!s.sent && e !== "session") { s.mark(); T.q.push({ e: "session", p: sessionInfo(), at }); }
+    if (!s.sent && e !== "session") { s.mark(); T.q.push({ e: "session", p: sessionInfo(), at, sid: T.sid }); }
   }
-  T.q.push({ e, p, at });
+  T.q.push({ e, p, at, sid: T.sid });  // each event keeps its own session, also when sent again later
   if (T.q.length >= 40) flushEvents();
+}
+// one browser, for telling apart the strangers who share a public trial account (never sent for others)
+function visitorId() {
+  try {
+    let v = localStorage.getItem("maglens.vid");
+    if (!v) { v = Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, "0")).join(""); localStorage.setItem("maglens.vid", v); }
+    return v;
+  } catch { return T.sid; }
 }
 function sessionInfo() {
   const ua = navigator.userAgent;
@@ -876,11 +887,13 @@ function sessionInfo() {
     app: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
     orient: innerHeight >= innerWidth ? "portrait" : "landscape", mode: S.mode, tap: S.tap, fs: fsIdx };
 }
-function flushEvents(leaving = false) {
+function flushEvents() {
   if (!T.q.length || !tracking()) return;
-  // each event says how long ago it happened, so the server files it at the right time (not the flush's)
-  const events = T.q.splice(0, 60), now = Date.now();
-  const body = JSON.stringify({ sid: T.sid, events: events.map(x => ({ e: x.e, p: x.p, ago: now - x.at })) });
+  // one session per batch (the oldest queued); each event says how long ago it happened, so the server
+  // files it at the right time, not the flush's
+  const sid = T.q[0].sid, n = Math.min(60, (T.q.findIndex(x => x.sid !== sid) + 1 || T.q.length + 1) - 1);
+  const events = T.q.splice(0, n), now = Date.now();
+  const body = JSON.stringify({ sid, vid: visitorId(), events: events.map(x => ({ e: x.e, p: x.p, ago: now - x.at })) });
   // rate limited, server trouble or no network: put them back for the next flush (bounded)
   const again = () => { T.q.unshift(...events); T.q.splice(300); };
   // keepalive also carries it through the tab being hidden or closed (sendBeacon can't send JSON on Chromium)
@@ -901,7 +914,7 @@ function dwellEnd() {
 setInterval(() => flushEvents(), 15000);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    const was = T.cur; dwellEnd(); flushEvents(true);
+    const was = T.cur; dwellEnd(); flushEvents();
     T.resume = was && { mag: was.mag, pages: was.pages };
   } else if (T.resume && !$("#reader").hidden && S.mag?.id === T.resume.mag) {
     dwellStart(T.resume.mag, T.resume.pages); T.resume = null;
@@ -1005,6 +1018,8 @@ async function openAccess(hours) {
   if (!$("#acdlg").open) $("#acdlg").showModal();
   for (const b of document.querySelectorAll(".ac-range button")) b.classList.toggle("on", +b.dataset.h === hours);
   body.textContent = "加载中…";
+  const behaviour = uapi(`/api/analytics?hours=${hours}`);  // in parallel with the access summary
+  behaviour.catch(() => {});
   let s;
   try { s = await uapi(`/api/access/summary?hours=${hours}`); } catch (e) { if (req === acReq) body.textContent = e.message; return; }
   if (req !== acReq) return;
@@ -1013,7 +1028,7 @@ async function openAccess(hours) {
   const bh = $("#ac-behaviour");
   bh.textContent = "";
   let b;
-  try { b = await uapi(`/api/analytics?hours=${hours}`); } catch (e) { if (req === acReq) bh.textContent = e.message; return; }
+  try { b = await behaviour; } catch (e) { if (req === acReq) bh.textContent = e.message; return; }
   if (req !== acReq) return;
   try { renderBehaviour(bh, b); } catch (e) { bh.textContent = "行为数据格式不对（" + e.message + "）"; }
   for (const a of bh.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
@@ -1021,12 +1036,12 @@ async function openAccess(hours) {
 // 行为 (maglens/analytics.py): where people drop off, how long they read, which features they use
 function renderBehaviour(el, b) {
   const n = x => Number(x || 0).toLocaleString(), f = b.funnel;
-  const pct = (a, of) => of ? Math.round(100 * a / of) + "%" : "—";
-  const step = (v, k) => `<div class="bh-step"><b>${n(v)}</b><span>${k}</span><i>${pct(v, f.people)}</i></div>`;
-  const share = (d, names) => {
+  const share = (a, of) => of ? Math.round(100 * a / of) + "%" : "—";  // (pct() elsewhere returns a number)
+  const step = (v, k) => `<div class="bh-step"><b>${n(v)}</b><span>${k}</span><i>${share(v, f.people)}</i></div>`;
+  const split = (d, names) => {
     const all = Object.values(d || {}).reduce((x, y) => x + y, 0);
     return Object.entries(d || {}).sort((x, y) => y[1] - x[1])
-      .map(([k, v]) => `${esc(names[k] ?? k)} ${pct(v, all)}`).join(" · ") || "—";
+      .map(([k, v]) => `${esc(names[k] ?? k)} ${share(v, all)}`).join(" · ") || "—";
   };
   const u = b.uses, t = b.time;
   const mags = Object.entries(b.mags).sort((x, y) => y[1].readers - x[1].readers);
@@ -1049,13 +1064,13 @@ function renderBehaviour(el, b) {
     <h3>每本读到哪</h3>
     ${mags.length ? `<div class="ac-table">${mags.map(([id, m]) => `<div class="ac-row">
       <a href="#/m/${encodeURIComponent(id)}" class="ac-name">${esc(magName(m))}</a>
-      <span>${n(m.readers)} 人 · 读完 ${pct(m.finished, m.readers)} · 一般读到第 ${n(m.median_deepest)}${m.pages ? ` / ${m.pages}` : ""} 页</span>
+      <span>${n(m.readers)} 人 · 读完 ${share(m.finished, m.readers)} · 一般读到第 ${n(m.median_deepest)}${m.pages ? ` / ${m.pages}` : ""} 页</span>
       ${bars(m)}</div>`).join("")}</div>` : `<div class="empty">还没有数据。</div>`}
     <h3>怎么读的</h3>
-    <div class="bh-line">设备：${share(b.settings.device, { phone: "手机", desktop: "电脑" })}</div>
-    <div class="bh-line">浏览器：${share(b.settings.browser, { wechat: "微信", xhs: "小红书", safari: "Safari", chrome: "Chrome", edge: "Edge", firefox: "Firefox", other: "其他" })}</div>
-    <div class="bh-line">译文模式：${share(b.settings.mode, { zh: "中文", bi: "对照", ja: "原文" })} · 手机点读：${share(b.settings.tap, { sheet: "抽屉", bubble: "气泡" })}</div>
-    <div class="bh-line">字号：${share(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${share(b.settings.app, { true: "是", false: "否" })}</div>
+    <div class="bh-line">设备：${split(b.settings.device, { phone: "手机", desktop: "电脑" })}</div>
+    <div class="bh-line">浏览器：${split(b.settings.browser, { wechat: "微信", xhs: "小红书", safari: "Safari", chrome: "Chrome", edge: "Edge", firefox: "Firefox", other: "其他" })}</div>
+    <div class="bh-line">译文模式：${split(b.settings.mode, { zh: "中文", bi: "对照", ja: "原文" })} · 手机点读：${split(b.settings.tap, { sheet: "抽屉", bubble: "气泡" })}</div>
+    <div class="bh-line">字号：${split(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${split(b.settings.app, { true: "是", false: "否" })}</div>
     <div class="bh-line">翻页：滑动 ${n(b.turns.swipe)} · 按钮 ${n(b.turns.button)} · 键盘 ${n(b.turns.key)} 次</div>
     <div class="bh-line">用过的人：换模式 ${n(u.mode)} · 点读开关 ${n(u.tap)} · 字号 ${n(u.fs)} · 打开目录 ${n(u.toc_open)}（跳转 ${n(u.toc_jump)}） ·
       书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)}</div>`;

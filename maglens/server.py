@@ -815,10 +815,19 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             return Response(status_code=204)
         if not request.headers.get("content-type", "").startswith("application/json"):
             raise HTTPException(415, "JSON only")
-        throttle(request, "", -1, "events")
+        # rate limit, but not via throttle(): a busy reader's telemetry mustn't show up as 「被限速」 in 访问
+        ip = guard.client_key(client_ip(request))
+        checks = [("events", (user["name"], ip))] + ([("events_guests_ip", (ip,))] if user.get("guest") else [])
+        if over := app.state.limiter.hit(checks):
+            raise HTTPException(429, guard.TOO_FAST, headers={"Retry-After": str(over[1])})
         sid, batch = (body.get("sid"), body.get("events")) if isinstance(body, dict) else (None, None)
         if not (isinstance(sid, str) and 0 < len(sid) <= 40 and isinstance(batch, list)):
             raise HTTPException(400, "bad batch")
+        # who to count as one person: the account, or for a shared account (the public trial, a limited one:
+        # many strangers) the account plus this browser's random id; guests are one browser each already
+        vid = body.get("vid") if isinstance(body.get("vid"), str) and 0 < len(body["vid"]) <= 40 else sid
+        shared = not user.get("guest") and (user.get("trial") or user.get("mags") is not None)
+        who = f"{user['name']}·{vid}" if shared else user["name"]
         cleaned = [(raw, ev) for raw in batch[:analytics.BATCH_MAX] if (ev := analytics.clean(raw))]
         named = {ev[1]["mag"] for _, ev in cleaned if "mag" in ev[1]}
         allowed = set()
@@ -830,7 +839,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             if "mag" in ev[1] and ev[1]["mag"] not in allowed:
                 continue
             t = now - timedelta(milliseconds=analytics.ago(raw))  # when it happened, not when it arrived
-            rows.append({"time": t.isoformat(timespec="seconds"), "user": user["name"], "sid": sid,
+            rows.append({"time": t.isoformat(timespec="seconds"), "user": who, "sid": sid,
                          "e": ev[0], "p": ev[1]})
         try:  # best effort, like the access log
             events_log.append_many(rows)
@@ -848,6 +857,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             del s["mags"][mag_id]
         for mag_id, m in s["mags"].items():
             m["title"], m["series"], m["pages"] = mags[mag_id]["title"], mags[mag_id]["series"], mags[mag_id]["pages"]
+            m["deepest"] = [d for d in m["deepest"] if d <= m["pages"]]  # a made-up page 999999: dropped
+            m["median_deepest"] = analytics.median(m["deepest"])
         return s
 
     # ------------------------------------------------------------------ access log (admin only)
