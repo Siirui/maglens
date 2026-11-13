@@ -394,6 +394,24 @@ def test_guests_keep_their_place_on_the_server(libdir, tmp_path):
     assert not (tmp_path / "reading.json").exists()
 
 
+def test_reading_position_per_kind_of_reader(libdir, tmp_path):
+    """/api/reading: admin and reader on the server, guests in their own files, the shared trial in the
+    browser only, logged out refused."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader"), ("t", "reader")])
+    jan, _ = ids(store)
+    Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    Auth(tmp_path / "auth.json").set_guest(True)
+    for name, page in (("boss", 1), ("amy", 2)):
+        c = TestClient(app)
+        login(c, name)
+        assert c.put("/api/reading", json={"mag_id": jan, "page": page}).status_code == 200
+        assert c.get("/api/reading").json()["last"]["page"] == page
+    saved = json.loads((tmp_path / "reading.json").read_text())
+    assert set(saved) == {"boss", "amy"}                              # accounts: reading.json, never guests'
+    anon = TestClient(app)
+    assert anon.get("/api/reading").status_code == 401 and anon.put("/api/reading", json={"mag_id": jan, "page": 0}).status_code == 401
+
+
 def test_guest_positions_one_file_each_and_swept_by_age(tmp_path):
     import os
     from maglens.reading import GuestReading
@@ -407,9 +425,12 @@ def test_guest_positions_one_file_each_and_swept_by_age(tmp_path):
     r.put(b, "m", 5, "2026-11-12T00:00:01+00:00")
     assert r.get(a) == {} and r.get(b)["m"]["page"] == 5
     assert r._file("../../etc/passwd").parent == tmp_path / "g"      # never a path from the name
-    for i in range(50):                                               # many guests: nobody else is pushed out
-        r.put(f"游客·{i:012x}", "m", 1, "2026-11-12T00:00:02+00:00")
-    assert r.get(b)["m"]["page"] == 5
+    full = GuestReading(tmp_path / "f", max_files=3)
+    for i in range(10):                                               # flooding: new guests stop at the cap
+        full.put(f"游客·{i:012x}", "m", 1, "2026-11-12T00:00:02+00:00")
+    assert len(list((tmp_path / "f").glob("*.json"))) == 3
+    full.put("游客·000000000000", "m", 9, "2026-11-12T00:00:03+00:00")  # ...but those already there still save
+    assert full.get("游客·000000000000")["m"]["page"] == 9
 
 
 def test_guest_mode_opens_the_shelf_directly(libdir, tmp_path):

@@ -102,15 +102,23 @@ class ReadingState:
 
 class GuestReading:
     """Guests' positions: one small file per guest under reading.json.guests/, so a guest's read or write
-    never touches anyone else's and the number of guests doesn't slow anything. Files nobody wrote for
-    max_age_days are swept now and then (a guest session lasts 30 days); there is no cap on how many,
-    so minting lots of guests can't push real guests' places out. Same API as ReadingState."""
+    never touches anyone else's and the number of guests doesn't slow anything. Same get / put as
+    ReadingState. Files nobody wrote for max_age_days are swept now and then (a guest session lasts 30
+    days). At most max_files guests: past that, a new guest's place stays in its browser only, while
+    guests already here keep theirs, so minting lots of guests can neither fill the disk nor push real
+    guests' places out.
 
-    def __init__(self, folder: Path, max_mags: int = 20, max_age_days: int = 31, sweep_every: float = 3600):
-        self.folder, self.max_mags = folder, max_mags
+    It helps where a browser drops what the page stored but keeps the login cookie (iOS Safari clears
+    script storage after 7 days without a visit). An in-app browser that wipes cookies too starts a new
+    guest, and only an account can follow that."""
+
+    def __init__(self, folder: Path, max_mags: int = 20, max_age_days: int = 31, sweep_every: float = 3600,
+                 max_files: int = 20000):
+        self.folder, self.max_mags, self.max_files = folder, max_mags, max_files
         self.max_age, self.sweep_every = max_age_days * 86400, sweep_every
-        self.lock = threading.Lock()
+        self.lock, self.sweeping = threading.Lock(), threading.Lock()
         self._swept = 0.0
+        self._count = None  # files on disk, counted once, then kept up to date
 
     def _file(self, user: str) -> Path:
         # guest names are "游客·" + 12 hex digits; anything else maps to a hash, never a path
@@ -130,10 +138,17 @@ class GuestReading:
         f = self._file(user)
         with self.lock:
             self.folder.mkdir(parents=True, exist_ok=True)
+            if self._count is None:
+                self._count = sum(1 for _ in self.folder.glob("*.json"))
             try:
                 pages = ReadingState._pages(json.loads(f.read_text(encoding="utf-8")))
-            except (FileNotFoundError, ValueError):
-                pages = {}
+                new = False
+            except FileNotFoundError:
+                pages, new = {}, True
+            except ValueError:
+                pages, new = {}, False
+            if new and self._count >= self.max_files:
+                return  # full: this guest's place stays in its browser
             pages.pop(mag_id, None)
             pages[mag_id] = {"page": page, "at": at}
             body = json.dumps({"last": {"mag_id": mag_id, "page": page, "at": at},
@@ -142,19 +157,33 @@ class GuestReading:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as out:
                     out.write(body)
+                    out.flush()
+                    os.fsync(out.fileno())  # never a half-written file after a crash
                 os.replace(tmp, f)
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
-            now = time.time()
-            if now - self._swept >= self.sweep_every:
-                self._swept = now
-                for old in self.folder.glob("*.json"):
-                    try:
-                        if now - old.stat().st_mtime > self.max_age:
-                            old.unlink()
-                    except OSError:
-                        pass
+            if new:
+                self._count += 1
+        self._sweep()
 
-    def forget(self, user: str):
-        self._file(user).unlink(missing_ok=True)
+    def _sweep(self):
+        """Now and then, outside the write lock and one at a time: drop files (and stray temp files from a
+        killed write) nobody touched for max_age_days."""
+        now = time.time()
+        if now - self._swept < self.sweep_every or not self.sweeping.acquire(blocking=False):
+            return
+        try:
+            self._swept = now
+            gone = 0
+            for old in list(self.folder.glob("*.json")) + list(self.folder.glob("*.tmp")):
+                try:
+                    if now - old.stat().st_mtime > self.max_age:
+                        old.unlink()
+                        gone += old.suffix == ".json"
+                except OSError:
+                    pass
+            with self.lock:
+                self._count = max(0, (self._count or 0) - gone)
+        finally:
+            self.sweeping.release()

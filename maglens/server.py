@@ -790,7 +790,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             return False
         return user.get("role") != "admin" and (user.get("mags") is not None or bool(user.get("trial")))
 
-    def reading_for(request: Request) -> ReadingState:
+    def reading_for(request: Request) -> ReadingState | GuestReading:  # same get / put
         return guest_reading if (request.state.user or {}).get("guest") else reading
 
     @app.get("/api/reading")

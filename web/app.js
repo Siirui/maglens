@@ -107,9 +107,11 @@ const atMs = e => (e && Date.parse(e.at)) || 0;
 const newer = (a, b) => (!a ? b : !b ? a : atMs(b) > atMs(a) ? b : a);
 function noteSkew(r) { const d = Date.parse(r.headers.get("date")); if (d) RS.skew = d - Date.now(); }
 function localPos(id) {
+  // who.<id>: the account that read it here, or "" for a guest (this browser's, whoever it is now). An account
+  // takes its own and guests' places; a guest takes only guests' (never an account's who used this browser)
   const page = store.get("last." + id, null), who = store.get("who." + id, null);
-  // another account's place on this browser isn't ours; a guest's always is (same browser, maybe a new guest id)
-  if (!Number.isInteger(page) || (syncOn() && !ME.user.guest && who !== null && who !== ME.user.name)) return null;
+  const mine = who === null || who === "" || (!ME.user?.guest && who === ME.user?.name);
+  if (!Number.isInteger(page) || (syncOn() && !mine)) return null;
   return { mag_id: id, page, at: store.get("at." + id, "") };
 }
 // newest known position in one issue (server or this browser), or null
@@ -134,8 +136,7 @@ function rememberPos(id, page) {
   store.set("lastMag", id); store.set("last." + id, page);
   store.set("at." + id, new Date(Date.now() + RS.skew).toISOString());
   if (!syncOn()) return;
-  if (!ME.user.guest) store.set("who." + id, ME.user.name);  // a guest's place stays this browser's: an account
-                                                               // logging in here later picks it up
+  store.set("who." + id, ME.user.guest ? "" : ME.user.name);  // a guest's: this browser's (see localPos)
   if (RS.pending && RS.pending.mag_id !== id) flushPos();  // switched issues: keep where the last one stopped
   RS.pending = { mag_id: id, page };
   clearTimeout(RS.timer);
