@@ -4,7 +4,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，88 个测试通过（含 `tests/test_frontend.py`，需要本机有 node），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，89 个测试通过（含 `tests/test_frontend.py`，需要本机有 node），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：12 本 POPEYE（2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：POPEYE 12 本 2,113 页里有 2,112 页翻好（4 月号第 145 页每次都被内容过滤拦下，只能看原图）；BRUTUS 只翻了最新的 No.1061（115/115，$1.04）；2nd、FUDGE、MEN'S FUDGE、LIGHTNING 各只翻了最新一期（2026.11 / 2026.10 / 2026.11 / 2026.11，都已翻完）。其余期数按用户要求暂不翻（试读和游客也只看最新一期） |
 | 翻译花费 | Haiku，按标价折算约 $25，实际计入 Claude 订阅额度 |
@@ -165,6 +165,7 @@ deploy/sync.sh ubuntu@服务器IP
    - 只有 `/about.html`、`/about/*`、`/sitemap.xml`、`/robots.txt` 不带 noindex；书架、阅读页、登录页、`/api`、页面图照旧 noindex，`robots.txt` 也只放开介绍页。
    - 爬虫打开 `/`（User-Agent 带 bot/、spider 之类，而且没有浏览器才有的 `Sec-Fetch-Dest`）302 到介绍页，不领游客身份，也就不会算进访客。两个条件都要满足，免得叫 CUBOT 的安卓手机被误判。
    - `deploy/Caddyfile` 改成按路径加 noindex；线上 `/etc/caddy/Caddyfile` 要另外改（sync.sh 不碰它）。
+41. **批量翻译碰到用量上限会一直等（2026-11-13）**：原来一页连撞 3 次上限（每次停 15 分钟）就跳过，留给下次跑；订阅的 5 小时上限一等就是一两个小时，一期最后几页会被跳过、这期就上不了线。现在撞上限不算失败次数，每 15 分钟重试一次直到额度恢复；真正的错误（比如返回的不是合法 JSON）仍然最多试 3 次。
 
 ## 已知问题
 

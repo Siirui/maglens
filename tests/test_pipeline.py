@@ -174,6 +174,33 @@ def test_runner_pauses_on_limit(tmp_path, pdf, monkeypatch):
         r.do_page(store.magazine("x"), 0)
 
 
+
+def test_runner_waits_out_a_long_limit(tmp_path, pdf):
+    """Plan limits don't use up a page's attempts: however many it takes, the page is done in the end."""
+    from maglens import cli_runner
+    r, store = _runner(tmp_path, pdf)
+    r.limit_pause = 0
+    calls = []
+
+    def flaky(mag, n):
+        calls.append(n)
+        if len(calls) <= 6:
+            raise cli_runner.LimitError("You've hit your 5-hour limit")
+    r.do_page = flaky
+    errors = []
+    r.page_worker(store.magazine("x"), 0, errors)
+    assert len(calls) == 7 and errors == []
+
+    def broken(mag, n):
+        raise RuntimeError("bad json")
+    r.do_page = broken
+    cli_runner.time.sleep, real = (lambda s: None), cli_runner.time.sleep
+    try:
+        r.page_worker(store.magazine("x"), 1, errors)
+    finally:
+        cli_runner.time.sleep = real
+    assert errors == [1] and store.page_statuses("x")[1] == "error"   # real failures: still three tries
+
 def test_guess_series():
     from maglens.library import guess_series
     assert guess_series("popeye2026.11") == "popeye"

@@ -65,6 +65,7 @@ class Runner:
         self.status_file = cfg.data_dir / "runner.json"
         self.lock = threading.Lock()
         self.pause_until = 0.0
+        self.limit_pause = 15 * 60  # seconds to wait after hitting a plan limit
         self.stop = False
         self.started = time.time()
         self.run_done = 0
@@ -175,7 +176,10 @@ class Runner:
             self.run_cost += cost
 
     def page_worker(self, mag: dict, n: int, errors: list):
-        for attempt in range(3):
+        # A plan limit is not the page's fault: wait it out (retrying every 15 min, for as long as it takes)
+        # without using up the page's attempts, so a few hours' limit never leaves holes in an issue.
+        failures = 0
+        while True:
             while time.time() < self.pause_until and not self.stop:
                 time.sleep(5)
             if self.stop:
@@ -186,18 +190,17 @@ class Runner:
             except LimitError as e:
                 with self.lock:
                     if time.time() >= self.pause_until:
-                        self.pause_until = time.time() + 15 * 60
+                        self.pause_until = time.time() + self.limit_pause
                         self.emit(f"PAUSED    {mag['title']} p{n + 1}: {e} | retry in 15 min")
                 self.write_status(state="paused", last_error=str(e), resume_at=self.pause_until)
             except Exception as e:  # noqa: BLE001 - keep the run going, record the page as failed
-                if attempt == 2:
+                failures += 1
+                if failures == 3:
                     self.store.set_status(mag["id"], n, "error", f"{type(e).__name__}: {e}"[:500])
                     errors.append(n)
                     self.write_status(last_error=f"{mag['title']} p{n + 1}: {e}"[:300])
                     return
                 time.sleep(10)
-        # three limit pauses in a row: leave the page for the next run
-        errors.append(n)
 
     # ------------------------------------------------------------------ run
     def run(self, order: list[dict]):
