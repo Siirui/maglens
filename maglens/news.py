@@ -220,7 +220,7 @@ def _section_kind(heading: str) -> tuple[str, str]:
     h = heading.strip()
     clean = re.sub(r"^[^\w\u4e00-\u9fff]+", "", h).strip() or h
     low = h.lower()
-    if any(k in h for k in ("质感", "静奢", "工艺")):
+    if any(k in h for k in ("极简", "质感", "静奢", "工艺")):
         return "quiet_craft", clean
     if "city boy" in low or "都市通勤" in h:
         return "city_boy", clean

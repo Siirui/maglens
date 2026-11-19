@@ -1513,7 +1513,7 @@ async function pollProgress() {
 // ---------------------------------------------------------------- tokyo dispatch ("日潮速报")
 const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1, filter: "all" };
 const NEWS_EN = {
-  quiet_craft: "QUIET CRAFT & SELECT",
+  quiet_craft: "URBAN MINIMAL & QUIET CRAFT",
   city_boy: "CITY BOY & URBAN",
   amekaji_ivy: "AMEKAJI & IVY HERITAGE",
   tech_outdoor: "GORPCORE & URBAN TECH",
@@ -1525,7 +1525,7 @@ const NEWS_EN = {
   media: "WATCH & READ",
 };
 const NEWS_SHORT = {
-  quiet_craft: "质感静奢",
+  quiet_craft: "极简静奢",
   city_boy: "City Boy",
   amekaji_ivy: "阿美咔叽",
   tech_outdoor: "机能山系",
