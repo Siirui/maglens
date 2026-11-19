@@ -33,8 +33,9 @@ from .prompts import PROMPT_VERSION
 from .store import Store, available
 
 LOCAL_ADMIN = {"name": "本机", "role": "admin"}
-# Older Pythons / system mime.types may not know it; browsers want this exact type for the manifest.
+# Older Pythons / minimal Linux mime.types may not know these; nosniff requires exact MIME types.
 mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("image/webp", ".webp")
 # Sent on every response by the app itself (not only by Caddy), so local runs and tests see exactly what
 # readers get. Scripts only from this site: no inline <script> or on...= handlers anywhere in web/.
 SECURITY_HEADERS = {
@@ -953,7 +954,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         path = news.image_path(news_dir, date, name)
         if not path:
             raise HTTPException(404, "图片不存在")
-        return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
+        mtype = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}.get(
+            path.suffix.lower()
+        )
+        return FileResponse(path, media_type=mtype, headers={"Cache-Control": "private, max-age=86400"})
 
     web = ROOT / "web"
     app.mount("/", StaticFiles(directory=web, html=True), name="web")
