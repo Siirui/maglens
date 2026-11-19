@@ -82,10 +82,16 @@ const fixedFit = () => sheetOn() || LANDPHONE.matches;
 LANDPHONE.addEventListener("change", () => fitPages());
 
 // ---------------------------------------------------------------- routing
+function setTopNav(tab) {
+  for (const a of document.querySelectorAll("#topnav a"))
+    a.classList.toggle("on", a.dataset.tab === tab);
+}
 window.addEventListener("hashchange", route);
 async function route() {
   const m = location.hash.match(/^#\/m\/([\w]+)(?:\/(\d+))?/);
   if (m) return openReader(m[1], m[2] ? +m[2] - 1 : await resumePage(m[1]));
+  const n = location.hash.match(/^#\/news(?:\/(\d{4}-\d{2}-\d{2}))?/);
+  if (n) return openNews(n[1] || null);
   showShelf();
 }
 
@@ -165,12 +171,18 @@ window.addEventListener("pagehide", () => flushPos(true));
 
 // ---------------------------------------------------------------- shelf
 async function showShelf() {
-  $("#reader").hidden = true; $("#tools").hidden = true; $("#shelf").hidden = false;
+  $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = true; $("#shelf").hidden = false;
   $("#bar").classList.remove("reading");
+  setTopNav("shelf");
   flushPos();  // coming back from the reader: save where it stopped right away
   dwellEnd();
-  const [lib, server] = await Promise.all([api("/api/library"), loadServerPos()]);
+  const [lib, server, newsList] = await Promise.all([
+    api("/api/library"),
+    loadServerPos(),
+    api("/api/news").catch(() => ({ issues: [] })),
+  ]);
   setUser(lib.user, lib.auth);
+  renderShelfNewsBanner(newsList?.issues || []);
   track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
   inappHint();
   lib.magazines.sort(byIssue);
@@ -268,8 +280,9 @@ function card(m) {
 
 // ---------------------------------------------------------------- reader
 async function openReader(id, page) {
-  $("#shelf").hidden = true; $("#reader").hidden = false; $("#tools").hidden = false;
+  $("#shelf").hidden = true; $("#news").hidden = true; $("#reader").hidden = false; $("#tools").hidden = false;
   $("#bar").classList.add("reading");
+  setTopNav("");
   if (!S.mag || S.mag.id !== id) {
     S.mag = await api(`/api/mag/${id}`); S.data = {};
     track("open", { mag: id });
@@ -1495,6 +1508,274 @@ async function pollProgress() {
   try { const me = await api("/api/me"); if (me.auth && !me.user) { location.href = "/login.html"; return; } setUser(me.user, me.auth, me.model); } catch {}
   route();
   pollProgress();
+})();
+
+// ---------------------------------------------------------------- tokyo dispatch ("日潮速报")
+const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1 };
+const NEWS_EN = { drops: "FEATURED DROPS", shops: "SHOP NEWS", briefs: "TOKYO BRIEFS", media: "WATCH & READ" };
+const fmtNewsDate = d => (d || "").replace(/-/g, ".");
+const newsImgUrl = (date, name) => `/api/news/${encodeURIComponent(date)}/img/${encodeURIComponent(name)}`;
+
+function renderShelfNewsBanner(issues) {
+  const el = $("#news-banner");
+  if (!el) return;
+  if (!issues.length) { el.innerHTML = ""; return; }
+  const top = issues[0];
+  const lead = (top.trends || []).map(t => t.lead || t.text).filter(Boolean).slice(0, 2).join(" · ");
+  const cover = top.cover ? `<img alt="" src="${newsImgUrl(top.date, top.cover)}">` : "";
+  el.innerHTML = `<a class="ndisp" href="#/news/${esc(top.date)}">
+    <span class="sticker" aria-hidden="true">ソクホウ!</span>
+    ${cover}
+    <span class="info">
+      <span class="k">日潮速报 · 最新一期（共 ${issues.length} 期）</span>
+      <span class="ttl">${esc(fmtNewsDate(top.date))} · ${top.item_count} 篇精选</span>
+      ${lead ? `<span class="sub">${esc(lead)}</span>` : ""}
+    </span>
+    <span class="go">看本期速报 →</span>
+  </a>`;
+}
+
+async function openNews(reqDate) {
+  $("#shelf").hidden = true; $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = false;
+  $("#bar").classList.remove("reading");
+  $("#status").textContent = "";
+  setTopNav("news");
+  flushPos();
+  dwellEnd();
+  closeNewsLightbox();
+
+  const body = $("#news-body"), head = $("#news-head"), arch = $("#news-archive");
+  body.innerHTML = `<div class="empty"><div class="spinner"></div>加载中…</div>`;
+  head.innerHTML = ""; arch.innerHTML = "";
+
+  let listResp;
+  try { listResp = await api("/api/news"); }
+  catch (e) {
+    body.innerHTML = `<div class="empty">暂时无法加载日潮速报（${esc(String(e.status || e.message))}）</div>`;
+    return;
+  }
+  if (listResp.user !== undefined) setUser(listResp.user, listResp.auth);
+  const issues = NEWS.issues = listResp.issues || [];
+  if (!issues.length) {
+    body.innerHTML = `<div class="empty">还没有发布日潮速报。<br>本机生成并同步后会自动出现在这里。</div>`;
+    return;
+  }
+  const target = (reqDate && issues.some(i => i.date === reqDate)) ? reqDate : issues[0].date;
+  let issue;
+  try { issue = await api(`/api/news/${encodeURIComponent(target)}`); }
+  catch (e) {
+    if (e.status === 429) { slowDown(e.retry); body.innerHTML = `<div class="empty">稍等几秒再刷新</div>`; return; }
+    body.innerHTML = `<div class="empty">没有找到这一期速报。</div>`;
+    return;
+  }
+  NEWS.current = issue;
+  renderNewsIssue(issue, issues);
+  $("#news").scrollTop = 0;
+}
+
+function renderNewsIssue(issue, issues) {
+  NEWS.gallery = [];
+  const date = issue.date;
+  const regImg = (name, item) => {
+    const idx = NEWS.gallery.length;
+    NEWS.gallery.push({ src: newsImgUrl(date, name), title: item.title, url: item.url });
+    return idx;
+  };
+  const photoHtml = (name, item, extraBadge = "", play = false) => {
+    const idx = regImg(name, item);
+    return `<div class="nphoto" role="button" tabindex="0" data-lb-idx="${idx}" aria-label="放大查看：${esc(item.title)}">
+      <img loading="lazy" alt="${esc(item.title)}" src="${newsImgUrl(date, name)}">
+      ${play ? `<span class="nplay" aria-hidden="true">▶</span>` : ""}
+      ${extraBadge ? `<span class="nphoto-badge">${esc(extraBadge)}</span>` : ""}
+    </div>`;
+  };
+  const metaHtml = item => {
+    const srcs = (item.sources || []).map(s =>
+      s.url ? `<a class="nsrc" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">${esc(s.name)}</a>`
+            : `<span class="nsrc">${esc(s.name)}</span>`
+    ).join("");
+    const link = item.url ? `<a class="nout" href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">查看原文 ↗</a>` : "";
+    return `<div class="nmeta">${srcs}${link}</div>`;
+  };
+  const titleLink = item => item.url
+    ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>`
+    : esc(item.title);
+
+  // Masthead
+  const jumpBtns = [
+    ...(issue.trends?.length ? [{ id: "news-trends", label: "核心风向" }] : []),
+    ...(issue.sections || []).map(s => ({ id: `nsec-${s.id}`, label: s.title })),
+  ];
+  $("#news-head").innerHTML = `<header class="nh">
+    <div class="nh-top">
+      <span class="nh-stamp">TOKYO DISPATCH</span>
+      <span class="nh-sub">日潮速报 · ${issue.item_count} 篇精选 · 点击图片全屏看高清原图</span>
+      ${issues.length > 1 ? `<div class="nh-sel-wrap"><select id="news-sel" aria-label="切换期号">${
+        issues.map(i => `<option value="${esc(i.date)}"${i.date === date ? " selected" : ""}>${esc(fmtNewsDate(i.date))}（${i.item_count} 篇）</option>`).join("")
+      }</select></div>` : ""}
+    </div>
+    <div class="nh-row"><h1>${esc(fmtNewsDate(date))}</h1></div>
+    <nav class="njump" aria-label="栏目跳转">${jumpBtns.map(b =>
+      `<button type="button" data-jump="${esc(b.id)}">${esc(b.label)}</button>`
+    ).join("")}</nav>
+  </header>`;
+
+  // Editorial Brief ("本期核心风向")
+  let html = "";
+  if (issue.trends && issue.trends.length) {
+    html += `<section class="ntrends" id="news-trends" aria-label="本期核心风向">${
+      issue.trends.map((t, i) => `<div class="ntrend">
+        <span class="ntrend-num">0${i + 1}</span>
+        ${t.lead ? `<div class="ntrend-lead">${esc(t.lead)}</div>` : ""}
+        <p class="ntrend-txt">${txt(t.text)}</p>
+      </div>`).join("")
+    }</section>`;
+  }
+
+  // Sections with distinct magazine rhythms
+  for (const sec of issue.sections || []) {
+    const en = NEWS_EN[sec.kind] || "DISPATCH";
+    let inner = "";
+    if (sec.kind === "drops") {
+      const [lead, ...rest] = sec.items;
+      if (lead) {
+        const imgs = lead.images || [];
+        const media = imgs.length
+          ? `<div class="ndrop-lead-media${imgs.length >= 2 ? " two" : ""}">${
+              imgs.slice(0, 2).map((im, idx) => photoHtml(im, lead, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "")).join("")
+            }</div>`
+          : "";
+        for (const extra of imgs.slice(2)) regImg(extra, lead);
+        inner += `<article class="ndrop-lead">${media}<div class="ndrop-lead-body">
+          <span class="nfeat-k">LEAD PICK</span>
+          <h3>${titleLink(lead)}</h3>
+          ${lead.body ? `<p class="nbody">${txt(lead.body)}</p>` : ""}
+          ${metaHtml(lead)}
+        </div></article>`;
+      }
+      if (rest.length) {
+        inner += `<div class="ndrop-grid">${rest.map(item => {
+          const imgs = item.images || [];
+          const media = imgs.length
+            ? `<div class="ncard-media ${imgs.length >= 2 ? "two" : "one"}">${
+                imgs.slice(0, 2).map((im, idx) => photoHtml(im, item, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "")).join("")
+              }</div>`
+            : "";
+          for (const extra of imgs.slice(2)) regImg(extra, item);
+          return `<article class="ncard">${media}<div class="ncard-body">
+            <h3>${titleLink(item)}</h3>
+            ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
+            ${metaHtml(item)}
+          </div></article>`;
+        }).join("")}</div>`;
+      }
+    } else if (sec.kind === "shops") {
+      inner += `<div class="nshop-list">${sec.items.map(item => {
+        const imgs = item.images || [];
+        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
+        const media = imgs.length ? `<div class="nshop-media">${photoHtml(imgs[0], item, badge)}</div>` : "";
+        for (const extra of imgs.slice(1)) regImg(extra, item);
+        return `<article class="nshop">${media}<div class="nshop-body">
+          <h3>${titleLink(item)}</h3>
+          ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
+          ${metaHtml(item)}
+        </div></article>`;
+      }).join("")}</div>`;
+    } else if (sec.kind === "media") {
+      inner += `<div class="nmedia-grid">${sec.items.map(item => {
+        const imgs = item.images || [];
+        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
+        const media = imgs.length ? photoHtml(imgs[0], item, badge, !!item.is_video) : "";
+        for (const extra of imgs.slice(1)) regImg(extra, item);
+        return `<article class="nmedia">${media}<div class="nmedia-body">
+          <h3>${titleLink(item)}</h3>
+          ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
+          ${metaHtml(item)}
+        </div></article>`;
+      }).join("")}</div>`;
+    } else {
+      inner += `<div class="nbrief-grid">${sec.items.map(item => {
+        const imgs = item.images || [];
+        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
+        const media = imgs.length ? photoHtml(imgs[0], item, badge) : "";
+        for (const extra of imgs.slice(1)) regImg(extra, item);
+        return `<article class="nbrief">${media}<div class="nbrief-body">
+          <h3>${titleLink(item)}</h3>
+          ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
+          ${metaHtml(item)}
+        </div></article>`;
+      }).join("")}</div>`;
+    }
+    html += `<section class="nsec" id="nsec-${esc(sec.id)}">
+      <div class="nsec-head"><h2>${esc(sec.title)}</h2><span class="nsec-en">${en}</span></div>
+      ${inner}
+    </section>`;
+  }
+  $("#news-body").innerHTML = html;
+
+  // Archive strip
+  $("#news-archive").innerHTML = issues.length > 1 ? `<section class="narch">
+    <div class="narch-head">往期速报（${issues.length} 期）</div>
+    <div class="narch-row">${issues.map(i => `<a class="narch-card${i.date === date ? " cur" : ""}" href="#/news/${esc(i.date)}">
+      ${i.cover ? `<img loading="lazy" alt="" src="${newsImgUrl(i.date, i.cover)}">` : ""}
+      <span class="nt">${esc(fmtNewsDate(i.date))}</span>
+      <span class="ns">${i.item_count} 篇精选</span>
+    </a>`).join("")}</div>
+  </section>` : "";
+
+  // Wire controls (CSP-safe: zero inline handlers)
+  const sel = $("#news-sel");
+  if (sel) sel.onchange = () => { location.hash = `#/news/${sel.value}`; };
+  for (const b of document.querySelectorAll("#news-head .njump button"))
+    b.onclick = () => document.getElementById(b.dataset.jump)?.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+// CSP-safe HD lightbox
+function openNewsLightbox(idx) {
+  if (!NEWS.gallery.length) return;
+  NEWS.lbIdx = (idx + NEWS.gallery.length) % NEWS.gallery.length;
+  const g = NEWS.gallery[NEWS.lbIdx];
+  $("#nlb-img").src = g.src;
+  $("#nlb-img").alt = g.title;
+  $("#nlb-count").textContent = `${NEWS.lbIdx + 1} / ${NEWS.gallery.length}`;
+  $("#nlb-title").textContent = g.title;
+  const lk = $("#nlb-link");
+  if (g.url) { lk.href = g.url; lk.hidden = false; } else lk.hidden = true;
+  $("#news-lb").hidden = false;
+}
+function closeNewsLightbox() {
+  const lb = $("#news-lb");
+  if (lb) lb.hidden = true;
+  NEWS.lbIdx = -1;
+}
+$("#news-body").addEventListener("click", e => {
+  const ph = e.target.closest(".nphoto[data-lb-idx]");
+  if (ph) openNewsLightbox(+ph.dataset.lbIdx);
+});
+$("#news-body").addEventListener("keydown", e => {
+  const ph = e.target.closest(".nphoto[data-lb-idx]");
+  if (ph && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openNewsLightbox(+ph.dataset.lbIdx); }
+});
+$("#nlb-close").addEventListener("click", closeNewsLightbox);
+$("#nlb-prev").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx - 1));
+$("#nlb-next").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx + 1));
+$("#news-lb").addEventListener("click", e => { if (e.target === $("#news-lb")) closeNewsLightbox(); });
+document.addEventListener("keydown", e => {
+  if ($("#news-lb").hidden) return;
+  if (e.key === "Escape") closeNewsLightbox();
+  else if (e.key === "ArrowLeft") openNewsLightbox(NEWS.lbIdx - 1);
+  else if (e.key === "ArrowRight") openNewsLightbox(NEWS.lbIdx + 1);
+});
+// Touch swipe inside lightbox on phones
+(() => {
+  const lb = $("#news-lb");
+  let x0 = null;
+  lb.addEventListener("touchstart", e => { if (e.touches.length === 1) x0 = e.touches[0].clientX; }, { passive: true });
+  lb.addEventListener("touchend", e => {
+    if (x0 === null || !e.changedTouches.length) return;
+    const dx = e.changedTouches[0].clientX - x0; x0 = null;
+    if (Math.abs(dx) > 48) openNewsLightbox(NEWS.lbIdx + (dx < 0 ? 1 : -1));
+  }, { passive: true });
 })();
 
 // ---------------------------------------------------------------- home screen

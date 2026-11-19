@@ -22,7 +22,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool
 
-from . import analytics, guard, library, render
+from . import analytics, guard, library, news, render
 from .reading import GuestReading, ReadingState
 from .auth import (BAD_NAME, COOKIE, INVITE_MAX, MIN_PASSWORD, ROLES, SESSION_DAYS, Auth, InviteError, hash_password,
                    name_ok, norm_code)
@@ -929,6 +929,31 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             m["title"], m["series"] = titles.get(mag_id, (mag_id, ""))
             m["open"] = mag_id in openable  # still on this server: the admin can jump to it
         return s
+
+    # ------------------------------------------------------------------ tokyo dispatch ("日潮速报")
+    # Offline-generated daily/bi-daily fashion issues under <data_dir>/news/<YYYY-MM-DD>/.
+    # Read-only on the server (never calls models); open to every logged-in reader, guest and admin.
+    news_dir = cfg.data_dir / "news"
+
+    @app.get("/api/news")
+    def news_index(request: Request):
+        return {"issues": news.list_issues(news_dir), "user": request.state.user, "auth": auth.enabled}
+
+    @app.get("/api/news/{date}")
+    def news_issue(date: str, request: Request):
+        throttle(request, f"news:{date}", 0, "data")
+        issue = news.load_issue(news_dir, date)
+        if not issue:
+            raise HTTPException(404, "没有这一期速报")
+        return issue
+
+    @app.get("/api/news/{date}/img/{name}")
+    def news_image(date: str, name: str, request: Request):
+        throttle(request, f"news:{date}", 0, "thumb")
+        path = news.image_path(news_dir, date, name)
+        if not path:
+            raise HTTPException(404, "图片不存在")
+        return FileResponse(path, headers={"Cache-Control": "private, max-age=86400"})
 
     web = ROOT / "web"
     app.mount("/", StaticFiles(directory=web, html=True), name="web")

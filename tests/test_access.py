@@ -1653,3 +1653,108 @@ def test_shared_trial_account_keeps_no_server_position(libdir, tmp_path):
     assert b.get("/api/reading").json() == {"last": None, "pages": {}}
     assert amy.put("/api/reading", json={"mag_id": jan, "page": 1}).status_code == 200   # friends still sync
     assert amy.get("/api/reading").json()["last"]["page"] == 1
+
+
+def test_news_access_sanitization_and_publish(libdir, tmp_path):
+    """Tokyo dispatch (/api/news*): login required (reader, guest, admin may read), strict path checks,
+    noindex, rate-limited for readers, no admin/model metadata leaked, and synced by maglens.publish."""
+    from PIL import Image
+    from maglens import news
+
+    # Build a small sample digest Markdown + local image and import it
+    src_dir = tmp_path / "src_digest"
+    (src_dir / "assets" / "2026-11-18").mkdir(parents=True)
+    Image.new("RGB", (800, 600), (40, 60, 50)).save(src_dir / "assets" / "2026-11-18" / "hero.jpg", "JPEG")
+    md = src_dir / "2026-11-18.md"
+    md.write_text(
+        "# 日潮一手情报简报 · 2026-11-18\n\n"
+        "> 模式：AI 提炼 (secret-model)\n\n"
+        "## 本期核心风向\n\n"
+        "1. **机能冬装迭代**：测试风向。\n\n"
+        "## 🔥 重点关注品牌与重磅发售\n\n"
+        "* **[Engineered Garments × NANGA](https://mastered.jp/news/demo/)** — Mastered / [FASHIONSNAP](https://www.fashionsnap.com/demo/)\n"
+        "  12D 防水透气尼龙羽绒。\n\n"
+        "  ![EG](assets/2026-11-18/hero.jpg)\n\n"
+        "---\n\n"
+        "### 本期数据源健康状态\n\n"
+        "- ✅ **Mastered**：抓取 10 条\n",
+        encoding="utf-8",
+    )
+
+    data_dir = tmp_path / "data"
+    imported = news.import_markdown_digest(md, data_dir / "news")
+    assert imported["date"] == "2026-11-18" and imported["item_count"] == 1
+    first_item = imported["sections"][0]["items"][0]
+    assert first_item["sources"] == [
+        {"name": "Mastered", "url": "https://mastered.jp/news/demo/"},
+        {"name": "FASHIONSNAP", "url": "https://www.fashionsnap.com/demo/"},
+    ]
+    assert first_item["body"] == "12D 防水透气尼龙羽绒。"
+    img_name = first_item["images"][0]
+    assert img_name.endswith(".webp") and (data_dir / "news" / "2026-11-18" / img_name).is_file()
+
+    # Inject extra internal/admin fields into issue.json to verify the reader API strips them
+    raw_meta = json.loads((data_dir / "news" / "2026-11-18" / "issue.json").read_text(encoding="utf-8"))
+    raw_meta["model"] = "secret-model"
+    raw_meta["cost"] = 9.99
+    (data_dir / "news" / "2026-11-18" / "issue.json").write_text(json.dumps(raw_meta), encoding="utf-8")
+
+    app, _ = make_app(libdir, data_dir, users=[("boss", "admin"), ("amy", "reader")])
+    Auth(data_dir / "auth.json").set_guest(True)
+    anon, amy, boss, guest = (TestClient(app) for _ in range(4))
+    login(amy, "amy"), login(boss, "boss")
+    assert guest.post("/api/guest", headers={"X-MagLens": "guest"}).status_code == 200
+
+    # Unauthenticated: 401 on every news endpoint
+    for p in ("/api/news", "/api/news/2026-11-18", f"/api/news/2026-11-18/img/{img_name}"):
+        assert anon.get(p).status_code == 401, p
+
+    # Reader, guest, and admin all get 200 with clean sanitized payload
+    for client in (amy, guest, boss):
+        r_list = client.get("/api/news")
+        assert r_list.status_code == 200 and "noindex" in r_list.headers["x-robots-tag"]
+        assert len(r_list.json()["issues"]) == 1 and r_list.json()["issues"][0]["date"] == "2026-11-18"
+
+        r_issue = client.get("/api/news/2026-11-18")
+        assert r_issue.status_code == 200
+        body = r_issue.json()
+        assert "model" not in body and "cost" not in body
+        assert body["sections"][0]["kind"] == "drops" and body["trends"][0]["lead"] == "机能冬装迭代"
+
+        r_img = client.get(f"/api/news/2026-11-18/img/{img_name}")
+        assert r_img.status_code == 200 and r_img.headers["content-type"].startswith("image/")
+        assert "private" in r_img.headers["cache-control"]
+
+    # Path traversal and invalid ids/filenames are rejected with 404
+    for bad in ("/api/news/2026-01-01", "/api/news/bad-date",
+                "/api/news/2026-11-18/img/issue.json", "/api/news/2026-11-18/img/nope.webp"):
+        assert amy.get(bad).status_code == 404, bad
+
+    # publish syncs news/ into dist/news/ cleanly
+    dist = tmp_path / "dist"
+    publish.main(["--dir", str(libdir), "--data-dir", str(data_dir), "--out", str(dist)])
+    assert (dist / "news" / "2026-11-18" / "issue.json").is_file()
+    assert (dist / "news" / "2026-11-18" / img_name).is_file()
+    dist_meta = json.loads((dist / "news" / "2026-11-18" / "issue.json").read_text(encoding="utf-8"))
+    assert "model" not in dist_meta and "cost" not in dist_meta
+
+
+def test_news_rate_limit(libdir, tmp_path):
+    from maglens import news
+    data_dir = tmp_path / "data"
+    d = data_dir / "news" / "2026-11-18"
+    d.mkdir(parents=True)
+    (d / "issue.json").write_text(json.dumps({
+        "date": "2026-11-18", "title": "日潮速报 · 2026-11-18", "trends": [],
+        "sections": [{"id": "s0", "title": "重磅", "kind": "drops",
+                      "items": [{"title": "Demo", "url": "https://example.com", "body": "x", "images": []}]}],
+    }), encoding="utf-8")
+    app, _ = make_app(libdir, data_dir, users=[("boss", "admin"), ("amy", "reader")])
+    app.state.limiter = guard.RateLimiter({"data": [(2, 60)], "data_account": [(10, 60)]})
+    amy, boss = TestClient(app), TestClient(app)
+    login(amy, "amy"), login(boss, "boss")
+    assert amy.get("/api/news/2026-11-18").status_code == 200
+    assert amy.get("/api/news/2026-11-18").status_code == 200
+    assert amy.get("/api/news/2026-11-18").status_code == 429
+    assert boss.get("/api/news/2026-11-18").status_code == 200
+    assert news.valid_date("2026-11-18") and not news.valid_date("../2026-11-18")

@@ -27,6 +27,10 @@
     <span class="wordmark">MagLens</span>
     <span class="kana" aria-hidden="true">マグレンズ</span>
   </a>
+  <nav id="topnav" aria-label="频道切换">
+    <a href="#/" data-tab="shelf">杂志</a>
+    <a href="#/news" data-tab="news">日潮速报</a>
+  </nav>
   <div id="crumb"><select id="magsel" title="切换杂志"></select><span id="magname" hidden></span></div>
   <div id="tools" hidden>
     <div class="seg" id="mode">
@@ -54,8 +58,17 @@
     <div id="inapp" hidden><span>点右上角 <b>···</b> 选<b>在浏览器打开</b>，下次能接着读，还能加到主屏幕</span><button type="button" aria-label="知道了">×</button></div>
     <div id="a2hs" hidden><span>当 App 用：在 Safari 点<b>分享</b> → <b>添加到主屏幕</b></span><button type="button" aria-label="知道了">×</button></div>
     <div id="continue"></div>
+    <div id="news-banner"></div>
     <div id="grid"></div>
     <div id="shelf-head"></div>
+  </div>
+</main>
+
+<main id="news" hidden>
+  <div class="news-wrap">
+    <div id="news-head"></div>
+    <div id="news-body"></div>
+    <div id="news-archive"></div>
   </div>
 </main>
 
@@ -184,6 +197,19 @@
       <button value="cancel" id="unlock-close">好的</button></div>
   </form>
 </dialog>
+<div id="news-lb" class="nlb" hidden role="dialog" aria-modal="true" aria-label="大图预览">
+  <button type="button" id="nlb-close" class="nlb-x" aria-label="关闭">×</button>
+  <button type="button" id="nlb-prev" class="nlb-nav nlb-prev" aria-label="上一张">‹</button>
+  <figure class="nlb-stage">
+    <img id="nlb-img" src="" alt="">
+    <figcaption class="nlb-cap">
+      <span id="nlb-count"></span>
+      <span id="nlb-title"></span>
+      <a id="nlb-link" href="" target="_blank" rel="noopener noreferrer" hidden>原文 ↗</a>
+    </figcaption>
+  </figure>
+  <button type="button" id="nlb-next" class="nlb-nav nlb-next" aria-label="下一张">›</button>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

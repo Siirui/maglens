@@ -1,10 +1,10 @@
 # MagLens 开发记录
 
-## 当前状态（2026-11-12）
+## 当前状态（2026-11-18）
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，89 个测试通过（含 `tests/test_frontend.py`，需要本机有 node），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，91 个测试通过（含 `tests/test_frontend.py` 与日潮速报权限测试），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：12 本 POPEYE（2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：POPEYE 12 本 2,113 页里有 2,112 页翻好（4 月号第 145 页每次都被内容过滤拦下，只能看原图）；BRUTUS 只翻了最新的 No.1061（115/115，$1.04）；2nd、FUDGE、MEN'S FUDGE、LIGHTNING 各只翻了最新一期（2026.11 / 2026.10 / 2026.11 / 2026.11，都已翻完）。其余期数按用户要求暂不翻（试读和游客也只看最新一期） |
 | 翻译花费 | Haiku，按标价折算约 $25，实际计入 Claude 订阅额度 |
@@ -166,6 +166,10 @@ deploy/sync.sh ubuntu@服务器IP
    - 爬虫打开 `/`（User-Agent 带 bot/、spider 之类，而且没有浏览器才有的 `Sec-Fetch-Dest`）302 到介绍页，不领游客身份，也就不会算进访客。两个条件都要满足，免得叫 CUBOT 的安卓手机被误判。
    - `deploy/Caddyfile` 改成按路径加 noindex；线上 `/etc/caddy/Caddyfile` 要另外改（sync.sh 不碰它）。
 41. **批量翻译碰到用量上限会一直等（2026-11-13）**：原来一页连撞 3 次上限（每次停 15 分钟）就跳过，留给下次跑；订阅的 5 小时上限一等就是一两个小时，一期最后几页会被跳过、这期就上不了线。现在撞上限不算失败次数，每 15 分钟重试一次直到额度恢复；真正的错误（比如返回的不是合法 JSON）仍然最多试 3 次。
+42. **新增「日潮速报」章节（2026-11-18，用户要求把本机日潮资讯工具接入 MagLens 并升级杂志排版）**：新文件 `maglens/news.py`。
+   - **离线生成、只读服务**：本机 `~/jp-fashion-digest` 定时抓取日本一线潮流媒体、顶级选物店与 YouTube 源并用大模型提炼后，自动调用 `python -m maglens.news import` 转码为结构化 `issue.json` + 高清 WebP（长边 ≤ 1600px）存入 `~/.maglens/news/<YYYY-MM-DD>/`；服务器完全只读、不调模型；`maglens.publish` 导出 `dist/` 时自动同步 `news/` 目录，供 `deploy/sync.sh` 增量上传。
+   - **接口与权限**：新增 `GET /api/news`、`GET /api/news/{date}`、`GET /api/news/{date}/img/{name}`。全部受统一登录中间件保护（管理员、读者、开启游客模式时的游客均可访问，未登录返回 401，保持 `noindex` 与严格 CSP `img-src 'self'`）；图片通过本站 WebP 提供，避免大陆/微信访问境外图床与 YouTube 封面裂图；路径与文件名严格白名单校验防穿越；过滤所有非白名单字段，不向读者暴露模型名或花费；接入 `guard` 读者限速。
+   - **前端与视觉排版**：顶栏新增「杂志 / 日潮速报」轻切换（阅读页隐藏，不影响 360px 手机阅读顶栏）；书架顶部新增「日潮速报」街头风入口卡（贴纸 `ソクホウ!`）；独立速报页 `#/news` 保持安静日杂阅读质感，按栏目采用差异化版式（三栏编号核心风向、首条跨栏主视觉 + 双列非对称双图重磅发售、纸媒横排选物店专栏、三列快讯画报墙、16:9 视频卡）+ 纯事件委托的 CSP 合规全屏高清 Lightbox（支持键盘翻图与手机滑动），完整适配深色模式与 360/375px 手机屏幕。
 
 ## 已知问题
 

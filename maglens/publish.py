@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import library, render
+from . import library, news, render
 from .config import load_config
 from .server import WIDTHS
 from .store import SCHEMA, Store, available
@@ -129,8 +129,10 @@ def main(argv=None):
         size = sum(f.stat().st_size for f in d.iterdir()) / 1e6
         print(f"{m['title'].strip()}: {m['pages']} 页，新渲染 {made} 张，{size:.0f} MB，{time.time() - t0:.0f}s")
     build_db(src, ship, out / "maglens.sqlite3", names)
+    news_count, news_imgs = news.sync_news(cfg.data_dir / "news", out / "news")
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
-    print(f"完成：可读 {len(ship)} 本（这次渲染 {len(mags)} 本），只有名字 {len(names)} 本 → {out}（页面图共 {total:.2f} GB）")
+    extra = f"，日潮速报 {news_count} 期（新同步 {news_imgs} 张图）" if news_count else ""
+    print(f"完成：可读 {len(ship)} 本（这次渲染 {len(mags)} 本），只有名字 {len(names)} 本{extra} → {out}（页面图共 {total:.2f} GB）")
 
 
 if __name__ == "__main__":
