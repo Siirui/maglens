@@ -21,7 +21,10 @@ DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 IMG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}\.(?:webp|jpg|jpeg|png)$")
 HTTP_RE = re.compile(r"^https?://", re.I)
 
-VALID_KINDS = {"drops", "shops", "briefs", "media"}
+VALID_KINDS = {
+    "quiet_craft", "city_boy", "amekaji_ivy", "tech_outdoor", "street_sneaker", "avant_designer",
+    "drops", "shops", "briefs", "media",
+}
 WEBP_MAX_EDGE = 1600
 WEBP_QUALITY = 84
 
@@ -216,6 +219,19 @@ def sync_news(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
 def _section_kind(heading: str) -> tuple[str, str]:
     h = heading.strip()
     clean = re.sub(r"^[^\w\u4e00-\u9fff]+", "", h).strip() or h
+    low = h.lower()
+    if any(k in h for k in ("质感", "静奢", "工艺")):
+        return "quiet_craft", clean
+    if "city boy" in low or "都市通勤" in h:
+        return "city_boy", clean
+    if any(k in h for k in ("阿美咔叽", "美式复古", "军工装")) or "ivy" in low:
+        return "amekaji_ivy", clean
+    if any(k in h for k in ("机能", "山系", "户外")):
+        return "tech_outdoor", clean
+    if any(k in h for k in ("街头", "球鞋")):
+        return "street_sneaker", clean
+    if any(k in h for k in ("先锋", "设计师", "秀场", "时装")):
+        return "avant_designer", clean
     if any(k in h for k in ("重磅", "重点", "发售", "品牌")):
         return "drops", clean
     if any(k in h for k in ("选物", "买手", "店铺")):

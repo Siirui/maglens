@@ -1511,8 +1511,27 @@ async function pollProgress() {
 })();
 
 // ---------------------------------------------------------------- tokyo dispatch ("日潮速报")
-const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1 };
-const NEWS_EN = { drops: "FEATURED DROPS", shops: "SHOP NEWS", briefs: "TOKYO BRIEFS", media: "WATCH & READ" };
+const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1, filter: "all" };
+const NEWS_EN = {
+  quiet_craft: "QUIET CRAFT & SELECT",
+  city_boy: "CITY BOY & URBAN",
+  amekaji_ivy: "AMEKAJI & IVY HERITAGE",
+  tech_outdoor: "GORPCORE & URBAN TECH",
+  street_sneaker: "TOKYO STREET & SNEAKERS",
+  avant_designer: "TOKYO DESIGNERS & RUNWAY",
+  drops: "FEATURED DROPS",
+  shops: "SHOP NEWS",
+  briefs: "TOKYO BRIEFS",
+  media: "WATCH & READ",
+};
+const NEWS_SHORT = {
+  quiet_craft: "质感静奢",
+  city_boy: "City Boy",
+  amekaji_ivy: "阿美咔叽",
+  tech_outdoor: "机能山系",
+  street_sneaker: "街头球鞋",
+  avant_designer: "先锋时装",
+};
 const fmtNewsDate = d => (d || "").replace(/-/g, ".");
 const newsImgUrl = (date, name) => `/api/news/${encodeURIComponent(date)}/img/${encodeURIComponent(name)}`;
 
@@ -1601,23 +1620,24 @@ function renderNewsIssue(issue, issues) {
     ? `<a href="${esc(item.url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a>`
     : esc(item.title);
 
-  // Masthead
-  const jumpBtns = [
-    ...(issue.trends?.length ? [{ id: "news-trends", label: "核心风向" }] : []),
-    ...(issue.sections || []).map(s => ({ id: `nsec-${s.id}`, label: s.title })),
-  ];
+  // Masthead with instant style filter tabs
+  NEWS.filter = "all";
+  const secs = issue.sections || [];
   $("#news-head").innerHTML = `<header class="nh">
     <div class="nh-top">
       <span class="nh-stamp">TOKYO DISPATCH</span>
-      <span class="nh-sub">日潮速报 · ${issue.item_count} 篇精选 · 点击图片全屏看高清原图</span>
+      <span class="nh-sub">日潮速报 · ${secs.length} 大风格 · ${issue.item_count} 篇精选 · 点击图片全屏看高清原图</span>
       ${issues.length > 1 ? `<div class="nh-sel-wrap"><select id="news-sel" aria-label="切换期号">${
         issues.map(i => `<option value="${esc(i.date)}"${i.date === date ? " selected" : ""}>${esc(fmtNewsDate(i.date))}（${i.item_count} 篇）</option>`).join("")
       }</select></div>` : ""}
     </div>
     <div class="nh-row"><h1>${esc(fmtNewsDate(date))}</h1></div>
-    <nav class="njump" aria-label="栏目跳转">${jumpBtns.map(b =>
-      `<button type="button" data-jump="${esc(b.id)}">${esc(b.label)}</button>`
-    ).join("")}</nav>
+    <nav class="njump" aria-label="按风格筛选">
+      <button type="button" class="on" data-filter="all">全部 <span class="ncnt">${issue.item_count}</span></button>
+      ${secs.map(s =>
+        `<button type="button" data-filter="${esc(s.id)}">${esc(NEWS_SHORT[s.kind] || s.title)} <span class="ncnt">${s.items.length}</span></button>`
+      ).join("")}
+    </nav>
   </header>`;
 
   // Editorial Brief ("本期核心风向")
@@ -1632,48 +1652,58 @@ function renderNewsIssue(issue, issues) {
     }</section>`;
   }
 
-  // Sections with distinct magazine rhythms
-  for (const sec of issue.sections || []) {
+  // Sections with varied magazine rhythms across the 6 style pillars
+  const renderPhotoCard = (item, cls, twoUp = false) => {
+    const imgs = item.images || [];
+    let media = "";
+    if (imgs.length) {
+      if (twoUp && imgs.length >= 2) {
+        media = `<div class="ncard-media two">${
+          imgs.slice(0, 2).map((im, idx) => photoHtml(im, item, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "", idx === 0 && !!item.is_video)).join("")
+        }</div>`;
+        for (const extra of imgs.slice(2)) regImg(extra, item);
+      } else {
+        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
+        media = cls === "ncard"
+          ? `<div class="ncard-media one">${photoHtml(imgs[0], item, badge, !!item.is_video)}</div>`
+          : photoHtml(imgs[0], item, badge, !!item.is_video);
+        for (const extra of imgs.slice(1)) regImg(extra, item);
+      }
+    }
+    return `<article class="${cls}">${media}<div class="${cls}-body">
+      <h3>${titleLink(item)}</h3>
+      ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
+      ${metaHtml(item)}
+    </div></article>`;
+  };
+
+  for (const sec of secs) {
     const en = NEWS_EN[sec.kind] || "DISPATCH";
     let inner = "";
-    if (sec.kind === "drops") {
+    if (sec.kind === "drops" || sec.kind === "quiet_craft" || sec.kind === "avant_designer") {
       const [lead, ...rest] = sec.items;
       if (lead) {
         const imgs = lead.images || [];
         const media = imgs.length
           ? `<div class="ndrop-lead-media${imgs.length >= 2 ? " two" : ""}">${
-              imgs.slice(0, 2).map((im, idx) => photoHtml(im, lead, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "")).join("")
+              imgs.slice(0, 2).map((im, idx) => photoHtml(im, lead, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "", idx === 0 && !!lead.is_video)).join("")
             }</div>`
           : "";
         for (const extra of imgs.slice(2)) regImg(extra, lead);
+        const featTag = sec.kind === "avant_designer" ? "RUNWAY & DESIGN" : sec.kind === "quiet_craft" ? "CRAFT PICK" : "LEAD PICK";
         inner += `<article class="ndrop-lead">${media}<div class="ndrop-lead-body">
-          <span class="nfeat-k">LEAD PICK</span>
+          <span class="nfeat-k">${featTag}</span>
           <h3>${titleLink(lead)}</h3>
           ${lead.body ? `<p class="nbody">${txt(lead.body)}</p>` : ""}
           ${metaHtml(lead)}
         </div></article>`;
       }
-      if (rest.length) {
-        inner += `<div class="ndrop-grid">${rest.map(item => {
-          const imgs = item.images || [];
-          const media = imgs.length
-            ? `<div class="ncard-media ${imgs.length >= 2 ? "two" : "one"}">${
-                imgs.slice(0, 2).map((im, idx) => photoHtml(im, item, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "")).join("")
-              }</div>`
-            : "";
-          for (const extra of imgs.slice(2)) regImg(extra, item);
-          return `<article class="ncard">${media}<div class="ncard-body">
-            <h3>${titleLink(item)}</h3>
-            ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
-            ${metaHtml(item)}
-          </div></article>`;
-        }).join("")}</div>`;
-      }
-    } else if (sec.kind === "shops") {
+      if (rest.length) inner += `<div class="ndrop-grid">${rest.map(it => renderPhotoCard(it, "ncard", true)).join("")}</div>`;
+    } else if (sec.kind === "shops" || sec.kind === "amekaji_ivy") {
       inner += `<div class="nshop-list">${sec.items.map(item => {
         const imgs = item.images || [];
         const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
-        const media = imgs.length ? `<div class="nshop-media">${photoHtml(imgs[0], item, badge)}</div>` : "";
+        const media = imgs.length ? `<div class="nshop-media">${photoHtml(imgs[0], item, badge, !!item.is_video)}</div>` : "";
         for (const extra of imgs.slice(1)) regImg(extra, item);
         return `<article class="nshop">${media}<div class="nshop-body">
           <h3>${titleLink(item)}</h3>
@@ -1681,32 +1711,15 @@ function renderNewsIssue(issue, issues) {
           ${metaHtml(item)}
         </div></article>`;
       }).join("")}</div>`;
+    } else if (sec.kind === "tech_outdoor") {
+      inner += `<div class="ndrop-grid">${sec.items.map(it => renderPhotoCard(it, "ncard", true)).join("")}</div>`;
     } else if (sec.kind === "media") {
-      inner += `<div class="nmedia-grid">${sec.items.map(item => {
-        const imgs = item.images || [];
-        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
-        const media = imgs.length ? photoHtml(imgs[0], item, badge, !!item.is_video) : "";
-        for (const extra of imgs.slice(1)) regImg(extra, item);
-        return `<article class="nmedia">${media}<div class="nmedia-body">
-          <h3>${titleLink(item)}</h3>
-          ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
-          ${metaHtml(item)}
-        </div></article>`;
-      }).join("")}</div>`;
+      inner += `<div class="nmedia-grid">${sec.items.map(it => renderPhotoCard(it, "nmedia", false)).join("")}</div>`;
     } else {
-      inner += `<div class="nbrief-grid">${sec.items.map(item => {
-        const imgs = item.images || [];
-        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
-        const media = imgs.length ? photoHtml(imgs[0], item, badge) : "";
-        for (const extra of imgs.slice(1)) regImg(extra, item);
-        return `<article class="nbrief">${media}<div class="nbrief-body">
-          <h3>${titleLink(item)}</h3>
-          ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
-          ${metaHtml(item)}
-        </div></article>`;
-      }).join("")}</div>`;
+      // city_boy, street_sneaker, briefs: crisp 3-column visual lookbook wall
+      inner += `<div class="nbrief-grid">${sec.items.map(it => renderPhotoCard(it, "nbrief", false)).join("")}</div>`;
     }
-    html += `<section class="nsec" id="nsec-${esc(sec.id)}">
+    html += `<section class="nsec" id="nsec-${esc(sec.id)}" data-sec-id="${esc(sec.id)}">
       <div class="nsec-head"><h2>${esc(sec.title)}</h2><span class="nsec-en">${en}</span></div>
       ${inner}
     </section>`;
@@ -1726,8 +1739,18 @@ function renderNewsIssue(issue, issues) {
   // Wire controls (CSP-safe: zero inline handlers)
   const sel = $("#news-sel");
   if (sel) sel.onchange = () => { location.hash = `#/news/${sel.value}`; };
-  for (const b of document.querySelectorAll("#news-head .njump button"))
-    b.onclick = () => document.getElementById(b.dataset.jump)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  for (const b of document.querySelectorAll("#news-head .njump button")) {
+    b.onclick = () => {
+      const targetId = b.dataset.filter;
+      NEWS.filter = targetId;
+      for (const btn of document.querySelectorAll("#news-head .njump button"))
+        btn.classList.toggle("on", btn === b);
+      const trends = $("#news-trends");
+      if (trends) trends.hidden = targetId !== "all";
+      for (const sEl of document.querySelectorAll("#news-body .nsec"))
+        sEl.hidden = targetId !== "all" && sEl.dataset.secId !== targetId;
+    };
+  }
 }
 
 // CSP-safe HD lightbox
