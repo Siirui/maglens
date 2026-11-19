@@ -1,14 +1,14 @@
 # MagLens 开发记录
 
-## 当前状态（2026-11-18）
+## 当前状态（2026-11-19）
 
 | 项目 | 状态 |
 |---|---|
 | 代码 | `~/Projects/maglens`，`main` 分支，91 个测试通过（含 `tests/test_frontend.py` 与日潮速报权限测试），pyflakes 无警告 |
-| 杂志 PDF | `~/Magazines/2026`：12 本 POPEYE（2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
-| 翻译数据 | `~/.maglens/maglens.sqlite3`：POPEYE 12 本 2,113 页里有 2,112 页翻好（4 月号第 145 页每次都被内容过滤拦下，只能看原图）；BRUTUS 只翻了最新的 No.1061（115/115，$1.04）；2nd、FUDGE、MEN'S FUDGE、LIGHTNING 各只翻了最新一期（2026.11 / 2026.10 / 2026.11 / 2026.11，都已翻完）。其余期数按用户要求暂不翻（试读和游客也只看最新一期） |
-| 翻译花费 | Haiku，按标价折算约 $25，实际计入 Claude 订阅额度 |
-| 部署包 | `~/.maglens/dist`（17 本可读 + 47 期只有名字，1.35GB WebP + 精简数据库） |
+| 杂志 PDF | `~/Magazines/2026`：13 本 POPEYE（2026.12 是 11-18 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
+| 翻译数据 | `~/.maglens/maglens.sqlite3`：6 个系列 65 期全部翻完（2026-11-18），10,388 页里翻好 10,387 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 13 期 2,301 页；BRUTUS 17 期 2,041 页；2nd 5 期 985 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 11 期 2,700 页 |
+| 翻译花费 | Haiku，数据库里各页花费合计按标价约 $108，实际计入 Claude 订阅额度 |
+| 部署包 | `~/.maglens/dist`（65 期全部可读，4.7GB WebP + 精简数据库），已同步到线上 |
 | 线上 | 服务器地址等私密信息在本机的 `docs/PRIVATE.md`（已加入 .gitignore，仓库是公开的）。**https://maglens.net**（2026-11-12 上线）：阿里云吉隆坡轻量通用型，Alibaba Cloud Linux 4，`ssh admin@<服务器IP>`，同步用 `deploy/sync.sh admin@<服务器IP>`。详见 [DEPLOY.md](DEPLOY.md) 开头 |
 | 本机服务 | `python run.py --manual`（只读，不调用模型）→ http://127.0.0.1:8765/ |
 
@@ -170,6 +170,10 @@ deploy/sync.sh ubuntu@服务器IP
    - **离线生成、只读服务**：本机 `~/jp-fashion-digest` 定时抓取日本一线潮流媒体、顶级选物店与 YouTube 源并用大模型提炼后，自动调用 `python -m maglens.news import` 转码为结构化 `issue.json` + 高清 WebP（长边 ≤ 1600px）存入 `~/.maglens/news/<YYYY-MM-DD>/`；服务器完全只读、不调模型；`maglens.publish` 导出 `dist/` 时自动同步 `news/` 目录，供 `deploy/sync.sh` 增量上传。
    - **接口与权限**：新增 `GET /api/news`、`GET /api/news/{date}`、`GET /api/news/{date}/img/{name}`。全部受统一登录中间件保护（管理员、读者、开启游客模式时的游客均可访问，未登录返回 401，保持 `noindex` 与严格 CSP `img-src 'self'`）；图片通过本站 WebP 提供，避免大陆/微信访问境外图床与 YouTube 封面裂图；路径与文件名严格白名单校验防穿越；过滤所有非白名单字段，不向读者暴露模型名或花费；接入 `guard` 读者限速。
    - **前端与视觉排版**：顶栏新增「杂志 / 日潮速报」轻切换（阅读页隐藏，不影响 360px 手机阅读顶栏）；书架顶部新增「日潮速报」街头风入口卡（贴纸 `ソクホウ!`）；独立速报页 `#/news` 保持安静日杂阅读质感，按**六大日潮风格主题**（都市极简·质感静奢、City Boy 都市通勤、阿美咔叽复古 & Ivy、都市机能山系、东京街头球鞋、先锋设计师时装秀场）支持一键风格筛选与差异化杂志版式（首条跨栏主视觉、双列非对称双图、纸媒横排复古专栏、三列画报墙）+ 纯事件委托的 CSP 合规全屏高清 Lightbox（支持键盘翻图与手机滑动），完整适配深色模式与 360/375px 手机屏幕。
+43. **全部期数翻完并上线（2026-11-13 ~ 11-18，用户要求把剩下的期都翻掉）**：没有改代码，用 `cli_runner` 从新到旧整库跑，配合本机脚本 `~/.maglens/ship-watch.sh`（不在仓库里）翻完一期上传一期。
+   - 中间空转了两次，都不是额度问题：一是电脑合盖/电池供电时睡眠，`claude -p` 的请求等到 10 分钟超时，一期会拖十几个小时并留下几十页错误（Lightning 2026.04、BRUTUS No.1054、1049 都是这样）；二是 11-16 晚到 11-18 晚 `claude -p` 报 `OAuth session expired and could not be refreshed`，334 页直接标成失败，重新打开一次 Claude Code 之后恢复。
+   - 出错的页不会在同一轮里重试，所以每轮跑完又接着排了一轮，前后四轮才补齐。
+   - POPEYE 2026.12（188 页）11-18 下载后用 `--only popeye2026.12` 插到最前面先翻，60 分钟翻完上线，$2.49。
 
 ## 已知问题
 
@@ -189,6 +193,8 @@ deploy/sync.sh ubuntu@服务器IP
 - 深色模式的安卓手机打开主屏幕 App 时，启动画面会先闪一下浅色（manifest 不支持深色主题色）。
 - 限速计数在内存里，服务重启就清零（登录、反馈的限速也一样）。公开试读账号的「整账号每小时 3000 次」是所有人共用的：有人故意用很多 IP 刷满，其他试读的人会被拦最多一小时。觉得太紧可以调 `guard.RULES`。
 - 反馈的频率限制记在内存里，重启服务后清零（量很小，够用）。
+- 长时间跑批要插电、开着盖子：合盖后电脑照样睡眠，防睡眠（`caffeinate`）拦不住，睡眠期间的请求会超时成错误页。想合盖跑要先 `sudo pmset -a disablesleep 1`，跑完改回 `0`。
+- `claude -p` 的登录过期时，`cli_runner` 把它当成页面错误，会一路把整期标成失败（重跑能补上，不丢数据）。应该和额度上限一样暂停等待，还没改。
 - 4 月号第 145 页没有译文（内容过滤）。可以换 Sonnet 单独重试，也可以不管。
 - Haiku 的小毛病：个别术语音译（如 Nomex 写成「诺梅克斯」），页面类型标签常标错（已对读者隐藏）。之前的译注噪音已经在显示层过滤，提示词也改了，但已经翻好的数据没有重翻。
 - `deploy/setup.sh` 只支持 Ubuntu（`apt-get`）。线上那台是 Alibaba Cloud Linux 4，是照着脚本手动部署的，`sync.sh` 可以直接用。
