@@ -220,6 +220,15 @@ deploy/sync.sh ubuntu@服务器IP
    - 跨页里的缩放是临时的：每翻到一个跨页都从整幅开始，放大只管到翻页为止，不改单页的缩放设置（否则单页放大过的读者打开跨页就不是整幅，滚轮还会被页面区吃掉）。跨页里按 1–4 不切换适应方式。弹出的那一段跟随「中文 / 对照 / 原文」。
    - 顺手修的：跨页布局下页面区没有可滚动内容时把它设成 `overflow: hidden`，不然取整多出来的半个像素会把鼠标滚轮「吸」在页面区，滚不到下面的译文。
 
+48. **日潮速报「本周发售 · 活动」一栏验证与配图修复（2026-11-21）**：
+   - 完整用模型（`agy` / `gemini-4-neon-high`）在临时目录试跑（复用 `data/instagram.json` 缓存，不动正式数据）：62/62 源正常，74 条候选（20 条一手 + 54 条文章）产出 39 篇、7 栏目；「本周发售 · 活动」10 条排在「本期核心风向」之后，正确合并同一事件的多来源（A.PRESSE 的 IG + COVERCHORD、refomed × SUBU 的官方店 + DIVERSE）、按日期先预告后已售排好，且不与后面六个风格栏重复。
+   - 试跑暴露并修掉的四处问题（`~/jp-fashion-digest`）：
+     1. **Shopify 商品页配图全军覆没**：直接抓 Shopify 商品页 HTML 全返 HTTP 429，导致「本周发售 · 活动」里所有店铺新上架条目无图；改为在 `src/fetcher.py` 的 `parse_shopify_products` 直接取 `/products.json` 自带的 `cdn.shopify.com` 图片地址（多件商品优先各取首图，单件取前几张），通过 `known_images` 传给 `src/images.py` 的 `enrich_digest_images`。
+     2. **极简棚拍图被体积阈值误杀**：如 Graphpaper × VBC（640×639，14.5KB）被 `min_bytes = 15000` 拦下；`src/images.py` 改为先探像素尺寸，确认 ≥ 500×280 且非细长横幅后下限放宽到 6KB。修完后 45/45 链接、10/10 发售条目（合计 71 张 WebP）全部拿到高清配图。
+     3. **去重顺序受并发竞态影响**：`fetch_all_sources` 原按线程池完成顺序汇总 `all_items`，选物店可能随机压过排在前面的品牌官方店；改为按 `config.toml` 顺序汇总。
+     4. **`max_drop_items = 0` 未清标志**：`src/filter.py` 在 `max_drops <= 0` 时未清 `drop = True`，导致提示词与规则模式仍归入「本周发售 · 活动」；已清标志并去掉 drop 专属加分，同时在 `src/summarizer.py` 提示词里写明「无该类条目时跳过此栏」。
+   - MagLens 侧：临时目录导入确认首栏 `kind == "drops"`、条目与配图齐全；桌面（1280px）和手机（375px）实测版式、筛选按钮和双图卡片均正常、无横向溢出；顺手把 `web/app.js` 顶栏副标题「N 大风格」改为「N 个栏目」（7 栏不再显示「7 大风格」），`.ndrop-lead` 无图时加 `.no-media` 单栏兜底；`tests/test_access.py` 补上 `news._section_kind("本周发售 · 活动")[0] == "drops"` 断言。
+
 ## 已知问题
 
 - 行为数据只从这次上线后开始有；读者开着页面不动时，那一页的停留时间要等翻页或切到后台才记，超过 10 分钟的按 10 分钟算。
@@ -258,33 +267,18 @@ deploy/sync.sh ubuntu@服务器IP
 
 ## 下一步
 
-**2026-11-21 凌晨：接手说明（上一个会话停在这里，用户换会话继续）**
+**2026-11-21 凌晨：日潮速报「本周发售 · 活动」已验证完毕**
 
 已经做完、不用再管的：
 - 跨页放宽规则（第 47 条的 2026-11-21 那一段）：已合并、全库重找（630 个）、已同步到线上并核对过。
-- 日潮速报的两类新来源（工具在本机 `~/jp-fashion-digest`，不在这个仓库、没有用 git；2026-11-21 之前的原样留在各文件旁边的 `*.bak-20261121`）：店铺新上架（`shopify_products`）和品牌官方 Instagram（`instagram`，新文件 `src/chrome.py`、`src/instagram.py`；不登录，25 个账号实测读通；读过的帖子在 `data/instagram.json`，专用浏览器资料夹在 `data/chrome-profile`）。细节见下面「2026-11-21：被切断的段落」那一节里日潮速报的几条。
-
-**做到一半的：速报里单开一栏「本周发售 · 活动」**（用户 2026-11-21 说可以继续做）
-- 想法：品牌和店铺自己发的一手消息（Instagram 帖子、线上店新上架）不再和文章抢每个风格 10 条的名额，自己一个名额池，在速报里排在「本期核心风向」后面单独成栏。MagLens 这边不用改：栏目标题里有「发售」，`maglens/news.py` 的 `_section_kind` 会把它认成 `drops`，阅读页本来就有这种版式（头条大图 + 两栏卡片）。
-- 工具里已经改了的（都过了 pyflakes）：
-  - `src/fetcher.py`、`src/instagram.py`：一手条目带上 `drop: True` 和 `brand`。
-  - `src/filter.py`：一手条目单独选（`[general] max_drop_items = 20`、`max_drops_per_brand = 2`，同一品牌的 Instagram 和新上架各最多一条；`max_drop_items = 0` 就不单独成栏）；写了发售日 / 活动字样的加 2 分（`_EVENT`），免得造型照挤掉活动通知。返回值是「一手条目 + 原来的 54 条」。
-  - `src/summarizer.py`：提示词加了第 2 点（怎么写这一栏：只用标了「建议栏目:本周发售 · 活动」的条目、挑 5～10 条、和店铺上架合并、写清什么 · 哪天 · 多少钱 · 在哪、不在风格栏里重复），原来的第 2–4 点顺延成 3–5；不调模型的规则模式也会先出这一栏（`DROPS_LABEL`）。
-  - `config.toml`：上面两个新设置。
-- 验证过的：规则模式（`--no-llm`）在临时目录完整跑通——62 个来源都正常，这一栏排在最前，后面六个风格栏只剩文章；候选池 20 条里有 refomed 的 SMALL SHOP、A.PRESSE 1st Delivery、ssstein × Fritz Hansen 活动、YOKE × foot the coacher 这些该有的。
-- **还没验证的（接手先做这几件）**：
-  1. **用模型写一期**看它照不照新提示词写这一栏（上一个会话刚要跑就被用户叫停换会话，没有结果）。跑之前先和用户说一声：会调用他配置的 `agy`（Gemini），最多等 4 分钟。
-  2. 把生成的 Markdown 用 `python -m maglens.news --data-dir <临时目录> import <md> --date <日期>` 导进一个临时数据目录，确认第一栏的 `kind` 是 `drops`、条目和配图都在；再用 `run.py --manual --data-dir <临时目录> --port <空闲端口>` 在阅读页里看一眼这一栏（电脑和 375px）。
-  3. 在 `tests/test_access.py` 认栏目标题的那组断言旁边加一句：`news._section_kind("本周发售 · 活动")[0] == "drops"`（这个标题是工具和 MagLens 之间的约定）。
-  4. 都没问题再让正式的定时任务用；有问题先把 `max_drop_items` 设成 0（一手条目回到各风格栏里；这时提示词里那一段找不到带标记的条目，模型应当跳过这一栏——这个状态也没用模型试过）。
-- **要留意**：定时任务是每 2 天 09:30（上次是 11-19），**2026-11-21 09:30 那次会直接用上面这些没用模型试过的改动**，并自动导入本机的 `~/.maglens/news/2026-11-21/`（只在本机，下次 `deploy/sync.sh` 才会到线上）。那次也是 Instagram 第一次在定时任务里跑（桌面上会弹出工具自己的 Chrome 窗口四五分钟）。接手后先看 `~/jp-fashion-digest/logs/launchd.out.log` 和生成的那一期：不满意就改好后 `python3 digest.py run --force` 重出一期，再同步。
-- 试跑的办法（不动正式数据）：复制一份 `config.toml`，把 `output_dir`、`db_path` 指到临时目录，`[maglens] enabled = false`、`macos_notification = false`，然后 `python3 digest.py --config <那份配置> run --force --no-notify [--no-llm]`。不想再开浏览器读一遍 Instagram，就在调用前把 `src.instagram.fetch_instagram` 换成一个从 `data/instagram.json` 用 `items_of` 组条目的函数。
+- 日潮速报两类新来源 + 「本周发售 · 活动」单独一栏（第 48 条）：工具（`~/jp-fashion-digest`）已用模型跑通并修掉 Shopify 配图 429、极简棚拍图体积误杀、并发去重顺序、`max_drop_items = 0` 四处问题；MagLens 侧已补测试断言、修「N 个栏目」副标题与 `.ndrop-lead.no-media` 兜底，并在 1280px / 375px 下验证通过。
+- 定时任务（今天 2026-11-21 09:30）会首次正式用这套改动出一期并自动导入本机 `~/.maglens/news/2026-11-21/`（只在本机，下次 `deploy/sync.sh` 才会到线上；桌面会弹出工具专用 Chrome 窗口跑 Instagram，已缓存的 51 条帖子不会重抓，只会抓新增的）。出完看一眼 `~/jp-fashion-digest/logs/launchd.out.log` 和本机速报页，满意就可以 `deploy/sync.sh` 同步到线上；不满意改好后 `python3 digest.py run --force` 重出再同步。
 
 等用户确认的清理（都没动）：
 - 跨页 demo：分支 `feat/spread-demo`、工作区 `~/Projects/maglens-spread-demo`、8766 端口上的 demo 服务、浏览器里那个 demo 标签页。
 - 数据库备份 `~/.maglens/backup/maglens-before-boxfix-20261120.sqlite3`、`maglens-before-reflow-20261121.sqlite3`（确认线上没问题后可以删）。
 - 8765 端口上有一个 11-18 起就开着的旧预览服务（旧代码，接口里没有跨页数据），要看新效果得另起一个。
-- `main` 比远端多 70 个提交，没推送（用户没说推就不推）。
+- `main` 比远端多 70+ 个提交，没推送（用户没说推就不推）。
 
 没找到确定官方 Instagram 账号、所以没加的品牌：crepuscule、Gorsch、CCU。
 
