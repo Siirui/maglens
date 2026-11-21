@@ -7,7 +7,7 @@
   --line: #e2ddd2; --accent: #d2452d; --accent-soft: rgba(210, 69, 45, .14);
   --hl: rgba(255, 196, 0, .30); --hl-line: #e0a800; --stage: #2a2825;
   --yellow: #ffd400; --red: #e0442b; --blue: #2d5be3; --hard: #111; --dot: #e3dccb;
-  --sheet-shadow: 0 -6px 24px rgba(0, 0, 0, .28);
+  --sheet-shadow: 0 -6px 24px rgba(0, 0, 0, .28); --page-shadow: 0 4px 30px rgba(0, 0, 0, .5);
   --font: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
   --display: "Dela Gothic One", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
   --serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", serif;
@@ -126,7 +126,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 #right { flex: 1 1 42%; overflow: auto; background: var(--paper); min-width: 280px; }
 #stage { flex: 1; overflow: auto; min-height: 0; display: flex; padding: 16px; overscroll-behavior: contain; }
 #pages { display: flex; gap: 0; margin: auto; flex: none; }
-.pg { position: relative; flex: none; box-shadow: 0 4px 30px rgba(0,0,0,.5); background: #fff; }
+.pg { position: relative; flex: none; box-shadow: var(--page-shadow); background: #fff; }
 .pg img { height: 100%; width: 100%; display: block; user-select: none; -webkit-user-drag: none; }
 .ov { position: absolute; inset: 0; }
 /* per-account watermark (app.js setWatermark): two tiles across the page, so it scales with the page.
@@ -157,6 +157,41 @@ html.has-wm .pg::before { content: ""; position: absolute; inset: 0; pointer-eve
 #thumbs img { height: 64px; opacity: .55; cursor: pointer; border: 2px solid transparent; flex: none; background: #fff; }
 #thumbs img.cur { opacity: 1; border-color: var(--accent); }
 #thumbs img.done { opacity: .85; }
+
+/* A picture printed across two pages (desktop; app.js spreadLayout): the two pages across the window as one
+   sheet, each page's translation under that page. The reader scrolls as a whole; the heads of the two
+   columns show at the bottom of the first screen. */
+#reader.spread { display: block; overflow-y: auto; }
+#reader.spread #left { height: calc(100% - 56px); min-height: 340px; }
+#reader.spread #stage { overscroll-behavior: auto; }
+#reader.spread #stage:not(.pannable) { overflow: hidden; }   /* nothing to pan: the wheel is the window's (half a pixel of rounding would hold it here) */
+#reader.spread #pages { overflow: hidden; overflow: clip; box-shadow: var(--page-shadow); }   /* clips the grey bands (fitPages) */
+#reader.spread .pg { box-shadow: none; }
+#reader.spread #fit { visibility: hidden; }     /* a spread is always shown whole (zoom still works) */
+#reader.spread #divider { display: none; }
+#reader.spread #right { overflow: visible; min-width: 0; border-top: 2px solid var(--hard); }
+#reader.spread #panel { max-width: none; margin: 0; padding: 0 0 70px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#reader.spread .psec { grid-row: 1; padding: 4px max(clamp(18px, 3.2vw, 52px), calc(50% - 330px)) 30px; }
+#reader.spread .psec.at-l { grid-column: 1; }
+#reader.spread .psec.at-r { grid-column: 2; border-left: 1px solid var(--line); }
+#reader.spread #panel > .fb { grid-column: 1 / -1; grid-row: 2; margin: 0 clamp(18px, 3.2vw, 52px); }
+.phead .order { align-self: center; font-family: var(--display); font-size: 10px; line-height: 1.6; background: var(--yellow); color: var(--hard);
+  border: 2px solid var(--hard); padding: 0 6px; box-shadow: 2px 2px 0 var(--hard); }
+.bx.flash, .blk.flash { animation: flash 1.1s ease-out; }
+@keyframes flash { 0%, 40% { background: var(--hl); box-shadow: 0 0 0 3px var(--hl-line); } 100% { box-shadow: 0 0 0 0 transparent; } }
+@media (prefers-reduced-motion: reduce) { .bx.flash, .blk.flash { animation: none; } }
+#totop { position: fixed; right: 22px; bottom: 22px; z-index: 5; display: flex; gap: 8px; }
+#totop button { border: 2px solid var(--hard); background: var(--yellow); color: var(--hard); box-shadow: 2px 2px 0 var(--hard);
+  font-size: 13px; line-height: 1.4; padding: 5px 12px; }
+#totop button:active { transform: translate(2px, 2px); box-shadow: none; }
+#pop { position: fixed; z-index: 8; width: min(400px, calc(100vw - 24px)); max-height: 60vh; overflow: hidden;
+  background: var(--paper); color: var(--ink); border: 2px solid var(--hard); box-shadow: 4px 4px 0 var(--hard);
+  border-radius: 4px; padding: 10px 14px 12px; pointer-events: none; }
+#pop .pt { font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; margin-bottom: 2px; }
+#pop .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.8; white-space: pre-wrap; }
+#pop .zh + .zh { margin-top: 10px; }
+#pop .ja { font-family: var(--ja); font-size: calc(13px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); margin: 6px 0 10px; padding-top: 6px;
+  border-top: 1px dashed var(--line); white-space: pre-wrap; }
 
 /* panel */
 #panel { max-width: 720px; margin: 0 auto; padding: 22px 30px 80px; }

@@ -48,3 +48,37 @@ def test_paragraphs_of_one_column_share_its_box():
     src = APP.read_text(encoding="utf-8")
     assert "drawn.has(boxKey(b))" in src        # one box drawn for them
     assert "(box && mates.length ? mates : [id])" in src    # pointing at it lights up all of them
+
+
+# Which pages are on screen together, for each setting of the 跨页 button.
+PAGES = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const pick = re => src.match(re)[0];
+var WIDE = { matches: true };
+var S = { page: 0, spread: "auto", mag: { pages: 8, skip: [5], spreads: { binding: "rb", pairs: [[1, 2], [4, 6], [3, 7]] } } };
+eval(pick(/const autoSpread = .*\n/).replace("const", "var") + pick(/const spreadLayout = .*\n/).replace("const", "var"));
+eval(pick(/const posOf = .*\n/).replace("const", "var"));
+eval(pick(/function setOrder\(\) \{[\s\S]*?\n\}/) + pick(/function visiblePages\(\) \{[\s\S]*?\n\}/));
+setOrder();
+const at = (p, mode, wide = true) => { S.page = p; S.spread = mode; WIDE.matches = wide; const v = visiblePages(); return [v, spreadLayout(v)]; };
+console.log(JSON.stringify([at(1, "auto"), at(2, "auto"), at(3, "auto"), at(6, "auto"), at(7, "auto"), at(1, "auto", false),
+  at(2, "off"), at(0, "all"), at(2, "all"), at(3, "all")]));
+S.mag.spreads = null; setOrder();
+console.log(JSON.stringify([at(1, "auto"), at(2, "all")]));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_pages_that_are_one_picture_are_shown_together():
+    out = subprocess.run(["node", "-e", PAGES, str(APP)], capture_output=True, text=True, check=True).stdout.split("\n")
+    assert json.loads(out[0]) == [
+        [[1, 2], True], [[1, 2], True],     # either page of a spread opens the spread, across the window
+        [[3], False],                       # an ordinary page stays a page ([3, 7] do not follow each other)
+        [[4, 6], True],                     # across a page left out of the reading order
+        [[7], False],
+        [[1], False],                       # not on a small screen
+        [[2], False],                       # 关
+        [[0], False], [[1, 2], False], [[3, 4], False]]     # 全部: every two pages, side by side as before
+    assert json.loads(out[1]) == [[[1], False], [[1, 2], False]]    # an issue nobody looked at: as before
+    src = APP.read_text(encoding="utf-8")
+    assert 'store.get("spread", false) === true ? "all" : "auto"' in src    # the old on/off setting carries over

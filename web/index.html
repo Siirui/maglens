@@ -37,7 +37,7 @@
       <button data-mode="zh">中文</button><button data-mode="bi">对照</button><button data-mode="ja">原文</button>
     </div>
     <button id="btn-tap" class="phone-only" title="点页面上的文字，就地弹出译文">点读</button>
-    <button id="btn-spread" title="单页 / 跨页 (S)">跨页</button>
+    <button id="btn-spread" title="自动：照片横跨两页时并成一幅，译文排在下面 · 全部：每次都看左右两页 · 关：一页一页看 (S)">跨页·自动</button>
     <button id="btn-dir" title="翻页方向：中式下一页在右边，日式下一页在左边">中式 ⇒</button>
     <button id="btn-boxes" class="admin-only" title="在页面上显示所有文本框 (B)">显示框</button>
     <button id="btn-select" class="admin-only needs-model" title="框选一块区域重新识别 (R)">框选识别</button>
@@ -108,6 +108,7 @@
     </div>
     <div id="panel"></div>
   </section>
+  <div id="totop" hidden><button data-go="prev" aria-label="向左翻页">‹</button><button>↑ 回到页面</button><button data-go="next" aria-label="向右翻页">›</button></div>
 </main>
 
 <dialog id="gloss">

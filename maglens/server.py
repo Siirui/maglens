@@ -677,10 +677,14 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def get_mag(mag_id: str, request: Request):
         m = mag_or_404(mag_id, request)
         st, skip = store.page_statuses(mag_id), inserted_pages(store, mag_id)
+        # pages that are one picture across both, which side the issue is bound on, the grey band above and
+        # below its page images (maglens.spreads; None for an issue not looked at)
+        sp = store.spreads(mag_id)
+        sp = sp and {k: sp.get(k) for k in ("binding", "pairs", "trim")}
         if not is_admin(request):
             info = next(x for x in store.magazines() if x["id"] == mag_id)
-            return {**reader_mag(info), "statuses": st, "skip": skip}
-        return {**m, "statuses": st, "skip": skip}
+            return {**reader_mag(info), "statuses": st, "skip": skip, "spreads": sp}
+        return {**m, "statuses": st, "skip": skip, "spreads": sp}
 
     @app.get("/api/mag/{mag_id}/page/{n}.png")
     def page_png(mag_id: str, n: int, request: Request, w: int = 1600):

@@ -29,6 +29,10 @@ CREATE TABLE IF NOT EXISTS batches (
 CREATE TABLE IF NOT EXISTS catalog (
   id TEXT PRIMARY KEY, title TEXT, series TEXT, pages INTEGER
 );
+-- Which neighbouring pages of an issue are one picture printed across both (maglens.spreads).
+CREATE TABLE IF NOT EXISTS spreads (
+  mag_id TEXT PRIMARY KEY, data TEXT
+);
 """
 
 
@@ -158,6 +162,14 @@ class Store:
         for r in rows:
             r["data"] = json.loads(r["data"]) if r["data"] else None
         return rows
+
+    def spreads(self, mag_id: str) -> dict | None:
+        r = self._q("SELECT data FROM spreads WHERE mag_id=?", (mag_id,), one=True)
+        return json.loads(r["data"]) if r and r["data"] else None
+
+    def set_spreads(self, mag_id: str, data: dict):
+        self._q("INSERT OR REPLACE INTO spreads (mag_id, data) VALUES (?,?)",
+                (mag_id, json.dumps(data, ensure_ascii=False)), commit=True)
 
     def total_cost(self) -> float:
         r = self._q("SELECT COALESCE(SUM(cost),0) AS c FROM pages", one=True)

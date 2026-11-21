@@ -65,7 +65,10 @@ const KIND_LABEL = { article: "文章", feature_opener: "专题开篇", toc: "�
   listing: "信息列表", column: "专栏", cover: "封面", other: "其他" };
 
 const S = {
-  mag: null, page: 0, mode: store.get("mode", "bi"), spread: store.get("spread", false),
+  mag: null, page: 0, mode: store.get("mode", "bi"),
+  // two pages at once: "auto" = only where one picture runs across both, "all" = always, "off" = never
+  // (the setting this replaces was on or off: on meant always)
+  spread: ["auto", "all", "off"].includes(store.get("spreads")) ? store.get("spreads") : store.get("spread", false) === true ? "all" : "auto",
   rtl: store.get("rtl", false),  // page-turn direction; default is how Chinese books turn (next = →)
   boxes: false, selecting: false, data: {}, polls: {},
   fit: store.get("fit", "page"), zoom: store.get("zoom", 1),
@@ -80,6 +83,13 @@ const sheetOn = () => SHEET.mq.matches;
 const LANDPHONE = matchMedia("(max-height: 500px) and (orientation: landscape)");
 const fixedFit = () => sheetOn() || LANDPHONE.matches;
 LANDPHONE.addEventListener("change", () => fitPages());
+// A picture printed across two pages (the server tells which pages: maglens.spreads) is shown as one, across
+// the window, with each page's translation under it. On a screen with the room for it only.
+const WIDE = matchMedia("(min-width: 900px) and (min-height: 501px)");
+const autoSpread = () => S.spread === "auto" && WIDE.matches;
+const spreadLayout = vis => autoSpread() && vis.length === 2;
+const spreadOn = () => $("#reader").classList.contains("spread");   // what render() last decided
+WIDE.addEventListener("change", () => { if (S.mag && !$("#reader").hidden && S.spread === "auto") render(); });
 
 // ---------------------------------------------------------------- routing
 function setTopNav(tab) {
@@ -88,6 +98,7 @@ function setTopNav(tab) {
 }
 window.addEventListener("hashchange", route);
 async function route() {
+  hidePop();    // (it hangs on <body>: leaving the reader with the pointer on a passage would leave it up)
   const m = location.hash.match(/^#\/m\/([\w]+)(?:\/(\d+))?/);
   if (m) return openReader(m[1], m[2] ? +m[2] - 1 : await resumePage(m[1]));
   const n = location.hash.match(/^#\/news(?:\/(\d{4}-\d{2}-\d{2}))?/);
@@ -301,9 +312,12 @@ async function openReader(id, page) {
 // Page size = base size for the chosen fit mode × zoom.
 //   page: whole page/spread visible · width: fill the width · height: fill the height · fill: cover the stage
 const ZOOM_MIN = 0.25, ZOOM_MAX = 5;
-function basePageHeight(w, h, n) {
-  const ar = S.mag.aspect * n;                      // width / height of everything shown
-  switch (fixedFit() ? "page" : S.fit) {           // phones: always the whole page (no fit buttons there)
+// The page images of most issues carry a grey band above and below the page itself. In the spread layout
+// the band is left out (`k`: the share of the image's height that is page), so the two pages meet as one sheet.
+const trimOf = () => { const t = spreadOn() && S.mag.spreads?.trim; return Array.isArray(t) && t[0] >= 0 && t[1] >= 0 && t[0] + t[1] < 0.4 ? t : [0, 0]; };
+function basePageHeight(w, h, n, k = 1) {
+  const ar = S.mag.aspect * n / k;                  // width / height of everything shown
+  switch (fixedFit() || spreadOn() ? "page" : S.fit) {   // phones (no fit buttons there) and spreads: always whole
     case "width": return w / ar;
     case "height": return h;
     case "fill": return Math.max(h, w / ar);
@@ -322,12 +336,15 @@ function fitPages(anchor) {
   const cs = getComputedStyle(st);
   const w = st.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const h = st.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-  const ph = Math.max(80, Math.floor(basePageHeight(w, h, pgs.length) * (fixedFit() ? 1 : S.zoom)));
+  const [top, bottom] = trimOf(), k = 1 - top - bottom;
+  const ph = Math.max(80, Math.floor(basePageHeight(w, h, pgs.length, k) * (fixedFit() ? 1 : zoomNow()) / k));  // of the whole image
   const pw = Math.floor(ph * S.mag.aspect);
   const want = pw * (window.devicePixelRatio || 1) > 1700 ? 2400 : 1600;
   S.imgW = want;  // next render() and the prefetch use the same width -> one download per page
   pgs.forEach(p => {
     p.style.height = ph + "px"; p.style.width = pw + "px";
+    // the bands hang out of #pages (which clips them); the boxes on the page still go by the whole image
+    p.style.marginTop = top ? -Math.round(top * ph) + "px" : ""; p.style.marginBottom = bottom ? -Math.round(bottom * ph) + "px" : "";
     const img = p.querySelector("img");
     if (img && !img.src.endsWith("w=" + want) && !(want === 1600 && img.src.endsWith("w=2400")))
       img.src = `/api/mag/${S.mag.id}/page/${p.dataset.page}.png?w=${want}`;
@@ -335,24 +352,27 @@ function fitPages(anchor) {
   st.scrollLeft = fx * st.scrollWidth - ax; st.scrollTop = fy * st.scrollHeight - ay;
   const over = st.scrollWidth > st.clientWidth + 1 || st.scrollHeight > st.clientHeight + 1;
   st.classList.toggle("pannable", over && !S.selecting);
-  $("#zoom-reset").textContent = Math.round(S.zoom * 100) + "%";
+  $("#zoom-reset").textContent = Math.round(zoomNow() * 100) + "%";
   document.querySelectorAll("#fit button").forEach(b => b.classList.toggle("on", b.dataset.fit === S.fit));
 }
+// A spread opens whole, whatever zoom single pages were left at; zooming into it lasts until the page is turned.
+const zoomNow = () => spreadOn() ? S.szoom || 1 : S.zoom;
 function setZoom(z, anchor) {
-  S.zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(z * 100) / 100));
-  store.set("zoom", S.zoom); fitPages(anchor);
+  z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(z * 100) / 100));
+  if (spreadOn()) S.szoom = z; else { S.zoom = z; store.set("zoom", z); }
+  fitPages(anchor);
 }
 function setFit(f) { S.fit = f; store.set("fit", f); S.zoom = 1; store.set("zoom", 1); fitPages(); $("#stage").scrollTo(0, 0); }
 $("#fit").onclick = e => { if (e.target.dataset.fit) setFit(e.target.dataset.fit); };
-$("#zoom-in").onclick = () => setZoom(S.zoom * 1.25);
-$("#zoom-out").onclick = () => setZoom(S.zoom / 1.25);
+$("#zoom-in").onclick = () => setZoom(zoomNow() * 1.25);
+$("#zoom-out").onclick = () => setZoom(zoomNow() / 1.25);
 $("#zoom-reset").onclick = () => setZoom(1);
 // ⌘/Ctrl + wheel and trackpad pinch (reported as ctrl+wheel) zoom around the pointer
 $("#stage").addEventListener("wheel", e => {
   if (!e.ctrlKey && !e.metaKey) return;
   e.preventDefault();
   // one mouse-wheel notch (~100px) ≈ ×1.28; trackpad pinch sends small deltas → smooth
-  setZoom(S.zoom * Math.exp(-e.deltaY * (e.deltaMode ? 0.08 : 0.0025)), { x: e.clientX, y: e.clientY });
+  setZoom(zoomNow() * Math.exp(-e.deltaY * (e.deltaMode ? 0.08 : 0.0025)), { x: e.clientX, y: e.clientY });
 }, { passive: false });
 // swipe left/right to turn pages (touch), unless zoomed in far enough to pan
 const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a pinch-zoomed page
@@ -525,6 +545,11 @@ function setOrder() {
   S.skip = new Set(S.mag.skip || []);
   S.order = [...Array(S.mag.pages).keys()].filter(i => !S.skip.has(i));
   if (!S.order.length) { S.skip = new Set(); S.order = [...Array(S.mag.pages).keys()]; }
+  S.pairOf = {};        // page -> the two pages that are one picture (only pages that follow each other here)
+  for (const pr of S.mag.spreads?.pairs || []) {
+    const i = S.order.indexOf(pr[0]);
+    if (i >= 0 && S.order[i + 1] === pr[1]) S.pairOf[pr[0]] = S.pairOf[pr[1]] = [pr[0], pr[1]];
+  }
 }
 const posOf = p => Math.max(0, S.order.indexOf(p));
 const clampPage = p => {
@@ -533,8 +558,9 @@ const clampPage = p => {
 };
 function visiblePages() {
   const o = S.order, pos = posOf(S.page);
-  if (!S.spread || pos === 0) return [o[pos]];
-  const a = pos % 2 ? pos : pos - 1; // spreads: [1,2] [3,4] ... (cover alone)
+  if (autoSpread()) return S.pairOf[o[pos]] || [o[pos]];
+  if (S.spread !== "all" || pos === 0) return [o[pos]];
+  const a = pos % 2 ? pos : pos - 1; // every two pages: [1,2] [3,4] ... (cover alone)
   return a + 1 < o.length ? [o[a], o[a + 1]] : [o[a]];
 }
 function go(delta, how) {
@@ -550,7 +576,7 @@ function go(delta, how) {
 const prefetched = new Set();
 function prefetchAhead(vis) {
   const pos = posOf(vis[vis.length - 1]);
-  for (const n of S.order.slice(pos + 1, pos + 1 + (S.spread ? 4 : 2))) {
+  for (const n of S.order.slice(pos + 1, pos + 1 + (S.spread === "all" ? 4 : 2))) {
     const url = `/api/mag/${S.mag.id}/page/${n}.png?w=${S.imgW || 1600}`;
     if (prefetched.has(url)) continue;
     prefetched.add(url);
@@ -561,16 +587,18 @@ function prefetchAhead(vis) {
 }
 
 function render() {
-  const vis = visiblePages();
-  closeBubble();
+  const vis = visiblePages(), wide = spreadLayout(vis);
+  closeBubble(); hidePop();
+  $("#reader").classList.toggle("spread", wide);
+  if (S.szoomOf !== vis.join()) { S.szoomOf = vis.join(); S.szoom = 1; }
   if (T.cur?.mag !== S.mag.id || T.cur?.key !== vis.join(",")) dwellStart(S.mag.id, vis);
   $("#pageinput").value = vis[0] + 1;
   $("#peek-page").textContent = `${vis.map(n => n + 1).join("–")} / ${S.mag.pages}`;
   $("#peek-text").textContent = "译文"; delete $("#peek-text").dataset.page;
   syncToolButtons();
-  // left: page images. Spreads keep the magazine's own right binding (lower page number on the right)
-  // whatever the turn direction, so two-page photos and layouts stay in one piece.
-  const order = [...vis].reverse();
+  // left: page images. Two pages keep the magazine's own binding (bound on the right, as most are: the lower
+  // page number on the right) whatever the turn direction, so two-page photos and layouts stay in one piece.
+  const order = S.mag.spreads?.binding === "lb" ? vis : [...vis].reverse();
   $("#pages").innerHTML = order.map(n => `
     <div class="pg" data-page="${n}">
       <img src="/api/mag/${S.mag.id}/page/${n}.png?w=${S.imgW || 1600}" draggable="false">
@@ -588,8 +616,9 @@ function render() {
   });
   const cur = $("#thumbs img.cur"); if (cur) cur.scrollIntoView({ block: "nearest", inline: "center" });
   // right
-  $("#panel").innerHTML = vis.map(n => `<div class="psec" data-page="${n}"></div>`).join("") + feedbackForm();
-  $("#panel").scrollTop = 0;
+  // right: the translation. Under a spread: each page's under that page.
+  $("#panel").innerHTML = vis.map(n => `<div class="psec${wide ? (n === order[0] ? " at-l" : " at-r") : ""}" data-page="${n}"></div>`).join("") + feedbackForm();
+  $("#panel").scrollTop = 0; $("#reader").scrollTop = 0; syncTop();
   bindFeedback();
   vis.forEach(loadPage);
 }
@@ -645,7 +674,8 @@ const showNote = note => !!note && (isAdmin() || (note.length >= 12 && !NOTE_MET
 function head(n, d, r) {
   const meta = d ? [d.meta?.coverage != null ? `文字层覆盖 ${(d.meta.coverage * 100).toFixed(0)}%` : !isAdmin() ? "" : (d.meta?.passes?.includes("manual") ? "人工翻译" : d.meta?.passes?.includes("cli") ? "批处理" : d.meta?.text_layer === false ? "无文字层·已做分块复查" : ""),
     d.meta?.passes?.length > 1 ? `${d.meta.passes.length} 轮识别` : "", isAdmin() && r?.cost ? `$${r.cost.toFixed(3)}` : ""].filter(Boolean).join(" · ") : "";
-  return `<div class="phead"><b>P.${n + 1}</b>${d ? `<span class="kind">${KIND_LABEL[d.page_kind] || d.page_kind}</span>` : ""}<span class="meta">${meta}</span></div>`;
+  const v = visiblePages(), first = spreadLayout(v) ? `<span class="order">${n === v[0] ? "先读" : "后读"}</span>` : "";
+  return `<div class="phead"><b>P.${n + 1}</b>${first}${d ? `<span class="kind">${KIND_LABEL[d.page_kind] || d.page_kind}</span>` : ""}<span class="meta">${meta}</span></div>`;
 }
 
 // "2", "#1", "A": photo numbers and markers. Nothing to read, so keep them out of the panel.
@@ -672,7 +702,7 @@ function drawPanel(n, r) {
   sec.querySelectorAll(".blk").forEach(el => {
     el.onmouseenter = () => activate(n, el.dataset.id, false);
     el.onmouseleave = () => activate(n, null);
-    el.onclick = () => activate(n, el.dataset.id, false);
+    el.onclick = () => { activate(n, el.dataset.id, false); if (spreadOn() && getSelection().isCollapsed) toBox(n, el.dataset.id); };
   });
 }
 
@@ -691,8 +721,8 @@ function drawBoxes(n) {
     return `<div class="bx" data-id="${b.id}" style="left:${x0 * 100}%;top:${y0 * 100}%;width:${(x1 - x0) * 100}%;height:${(y1 - y0) * 100}%"></div>`;
   }).join("");
   ov.querySelectorAll(".bx").forEach(el => {
-    el.onmouseenter = () => { if (!sheetOn()) activate(n, el.dataset.id, true, true); };
-    el.onmouseleave = () => { if (!sheetOn()) activate(n, null); };
+    el.onmouseenter = () => { if (!sheetOn()) { activate(n, el.dataset.id, true, true); showPop(n, el.dataset.id, el); } };
+    el.onmouseleave = () => { if (!sheetOn()) { activate(n, null); hidePop(); } };
     el.onclick = e => { e.stopPropagation(); tapBox(n, el.dataset.id, el); };
   });
 }
@@ -705,11 +735,57 @@ function activate(n, id, scrollPanel, box) {
   const blks = (box && mates.length ? mates : [id]).map(i => $(`.blk[data-page="${n}"][data-id="${i}"]`)).filter(Boolean), blk = blks[0];
   const bx = [id, ...mates].map(i => $(`.pg[data-page="${n}"] .bx[data-id="${i}"]`)).find(Boolean);
   blks.forEach(b => b.classList.add("active")); bx?.classList.add("active");
-  if (!scrollPanel || !blk) return;
+  if (!scrollPanel || !blk || spreadOn()) return;   // under a spread, pointing at a passage must not scroll the pages away
   if (!sheetOn()) return blk.scrollIntoView({ block: "nearest", behavior: "smooth" });
   const pn = $("#panel");  // scroll only the sheet; scrollIntoView could also shift the clipped #right
   pn.scrollTo({ top: pn.scrollTop + blk.getBoundingClientRect().top - pn.getBoundingClientRect().top - 6, behavior: "smooth" });
 }
+
+// ---------------------------------------------------------------- spreads: the translation is under the pages
+const blkOf = (n, id) => boxMates(S.data[n]?.blocks, id).map(b => $(`.blk[data-page="${n}"][data-id="${b.id}"]`)).find(Boolean);
+const bxOf = (n, id) => boxMates(S.data[n]?.blocks, id).map(b => $(`.pg[data-page="${n}"] .bx[data-id="${b.id}"]`)).find(Boolean);
+function flash(el) { el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash"); }
+function inView(el) {
+  const r = el.getBoundingClientRect(), v = $("#reader").getBoundingClientRect();
+  return r.top < v.bottom - 30 && r.bottom > v.top + 30;
+}
+// a click on a passage of the page goes down to its translation, a click on a translation up to its passage
+// (Only the window is moved. scrollIntoView would also shift the pages inside #pages, which is what hides the
+// bands above and below them.)
+function bring(el) {
+  const rd = $("#reader"), r = el.getBoundingClientRect(), v = rd.getBoundingClientRect();
+  rd.scrollTo({ top: rd.scrollTop + r.top - v.top - Math.max(24, (rd.clientHeight - r.height) / 2), behavior: "smooth" });
+}
+function toText(n, id) { hidePop(); const blk = blkOf(n, id); if (blk) { bring(blk); flash(blk); } }
+function toBox(n, id) { const bx = bxOf(n, id); if (bx && !inView(bx)) bring(bx); if (bx) flash(bx); }
+// pointing at a passage whose translation is further down: it comes up beside the passage
+function showPop(n, id, el) {
+  const bs = boxMates(S.data[n]?.blocks, id).filter(b => !trivial(b)), blk = blkOf(n, id);
+  if (!spreadOn() || S.selecting || !bs.length || !blk || inView(blk)) return hidePop();
+  let pop = $("#pop");
+  if (!pop) { pop = document.createElement("div"); pop.id = "pop"; document.body.appendChild(pop); }
+  // what the panel below shows: the translation, both, or the Japanese alone
+  const only = S.mode === "ja", jaOf = b => only ? b.ja || "" : S.mode === "bi" && showJa(b) && b.ja.length < 160 ? b.ja : "";
+  const body = bs.map(b => (only ? "" : `<div class="zh">${txt(b.zh)}</div>`) + (jaOf(b) ? `<div class="ja" lang="ja">${txt(jaOf(b))}</div>` : "")).join("");
+  if (!body) return hidePop();
+  pop.innerHTML = `<div class="pt">P.${n + 1} · 点一下看下面的${only ? "原文" : "译文"}</div>` + body;
+  pop.hidden = false;
+  const r = el.getBoundingClientRect(), pw = pop.offsetWidth, ph = pop.offsetHeight, vw = innerWidth, vh = innerHeight;
+  let x, y;   // beside the passage if there is room (so it is not covered), else under or over it
+  if (r.right + 10 + pw <= vw) { x = r.right + 10; y = r.top; }
+  else if (r.left - 10 - pw >= 0) { x = r.left - 10 - pw; y = r.top; }
+  else { x = Math.min(vw - pw - 8, Math.max(8, r.left)); y = r.bottom + 8 + ph <= vh ? r.bottom + 8 : r.top - 8 - ph; }
+  pop.style.left = `${x}px`; pop.style.top = `${Math.min(vh - ph - 8, Math.max(8, y))}px`;
+}
+function hidePop() { const p = $("#pop"); if (p) p.hidden = true; }
+// reading the translation under a spread: a way back up to the pages, and on to the next ones
+function syncTop() { $("#totop").hidden = !(spreadOn() && $("#reader").scrollTop > $("#left").offsetHeight * 0.5); }
+$("#reader").addEventListener("scroll", () => { syncTop(); hidePop(); }, { passive: true });
+$("#totop").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.dataset.go) $(b.dataset.go === "prev" ? "#prev" : "#next").click();
+  else $("#reader").scrollTo({ top: 0, behavior: "smooth" });
+};
 
 // ---------------------------------------------------------------- phones: bottom sheet + tap mode
 function sheetLevels() {
@@ -772,7 +848,7 @@ function peekTitle(d) {
 }
 function tapBox(n, id, el) {
   if (S.selecting) return;
-  if (!sheetOn()) return activate(n, id, true, true);
+  if (!sheetOn()) { activate(n, id, true, true); return spreadOn() ? toText(n, id) : undefined; }
   if (S.tap === "bubble") return showBubble(n, id, el);
   const raise = SHEET.lvl === 0;
   if (raise) setSheet(1);
@@ -1202,7 +1278,8 @@ const markThumb = n => $(`#thumbs img[data-page="${n}"]`)?.classList.add("done")
 function syncToolButtons() {
   document.querySelectorAll("#mode button").forEach(b => b.classList.toggle("on", b.dataset.mode === S.mode));
   $("#panel").className = "mode-" + S.mode + (S.boxes ? "" : " hidemeta");
-  $("#btn-spread").classList.toggle("on", S.spread);
+  $("#btn-spread").classList.toggle("on", S.spread !== "off");
+  $("#btn-spread").textContent = { auto: "跨页·自动", all: "跨页·全部", off: "跨页·关" }[S.spread];
   $("#btn-dir").textContent = S.rtl ? "日式 ⇐" : "中式 ⇒";
   $("#btn-boxes").classList.toggle("on", S.boxes);
   $("#btn-select").classList.toggle("on", S.selecting);
@@ -1210,7 +1287,9 @@ function syncToolButtons() {
 }
 function setSelecting(v) { S.selecting = v; $("#pages").classList.toggle("selecting", v); syncToolButtons(); }
 $("#mode").onclick = e => { if (e.target.dataset.mode) { S.mode = e.target.dataset.mode; store.set("mode", S.mode); syncToolButtons(); track("mode", { to: S.mode }); } };
-$("#btn-spread").onclick = () => { S.spread = !S.spread; store.set("spread", S.spread); render(); };
+$("#btn-spread").onclick = () => {      // 自动 -> 全部 -> 关 -> 自动
+  S.spread = { auto: "all", all: "off", off: "auto" }[S.spread]; store.set("spreads", S.spread); render();
+};
 $("#btn-dir").onclick = () => { S.rtl = !S.rtl; store.set("rtl", S.rtl); render(); };
 $("#btn-boxes").onclick = () => { S.boxes = !S.boxes; render(); };
 $("#btn-select").onclick = () => setSelecting(!S.selecting);
@@ -1230,10 +1309,10 @@ document.addEventListener("keydown", e => {
   else if (e.key === "b" && isAdmin()) $("#btn-boxes").click();
   else if (e.key === "r" && canTranslate()) $("#btn-select").click();
   else if (e.key === "Escape") setSelecting(false);
-  else if (e.key === "+" || e.key === "=") setZoom(S.zoom * 1.25);
-  else if (e.key === "-" || e.key === "_") setZoom(S.zoom / 1.25);
+  else if (e.key === "+" || e.key === "=") setZoom(zoomNow() * 1.25);
+  else if (e.key === "-" || e.key === "_") setZoom(zoomNow() / 1.25);
   else if (e.key === "0") setZoom(1);
-  else if (["1", "2", "3", "4"].includes(e.key)) setFit(["page", "width", "height", "fill"][+e.key - 1]);
+  else if (["1", "2", "3", "4"].includes(e.key)) { if (!spreadOn()) setFit(["page", "width", "height", "fill"][+e.key - 1]); }  // (no fit to choose for a spread)
 });
 // resizable divider
 $("#divider").onmousedown = e => {

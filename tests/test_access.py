@@ -298,6 +298,26 @@ def test_a_block_drawn_on_a_page_whose_paragraphs_were_joined(libdir, tmp_path):
     assert len(store.page(mid, 0)["data"]["meta"]["blocks_cut"]) == 3
 
 
+def test_spreads_of_an_issue(libdir, tmp_path):
+    """Which pages are one picture across both (maglens.spreads) comes with the issue, for readers too."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    done, todo = ids(store)
+    for name in ("amy", "boss"):
+        c = TestClient(app)
+        login(c, name)
+        assert c.get(f"/api/mag/{done}").json()["spreads"] is None              # not looked at
+    store.set_spreads(done, {"v": 1, "binding": "rb", "pairs": [[1, 2]], "trim": [0.05, 0.1]})
+    store.set_spreads(todo, {"v": 1, "binding": "rb", "pairs": [[0, 1]], "trim": [0, 0]})
+    for name in ("amy", "boss"):
+        c = TestClient(app)
+        login(c, name)
+        assert c.get(f"/api/mag/{done}").json()["spreads"] == {"binding": "rb", "pairs": [[1, 2]], "trim": [0.05, 0.1]}
+    assert c.get(f"/api/mag/{todo}").json()["spreads"]["pairs"] == [[0, 1]]      # (admin: unfinished issues too)
+    login(c, "amy")
+    assert c.get(f"/api/mag/{todo}").status_code == 404                         # readers: not openable, as before
+    assert TestClient(app).get(f"/api/mag/{done}").status_code == 401
+
+
 def test_reader_hide_incomplete(libdir, tmp_path):
     app, store = make_app(libdir, tmp_path, users=[("amy", "reader")])
     app.state.jobs.cfg.reader_show_incomplete = False

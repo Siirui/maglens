@@ -25,6 +25,7 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   publish.py        导出部署包 dist/（WebP 三档 360/1600/2400 + 精简库）
   boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
   reflow.py         把换栏时被切断的段落接回去（cli_runner --reflow 问模型，这里校验并写进页面）
+  spreads.py        找出哪些相邻两页是同一张照片（跨页）和装订方向：只看导出的页面图，离线、不调用模型，需要 numpy（只在本机）
 web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html
 deploy/             Caddyfile、systemd 服务、setup.sh（仅 Ubuntu）、sync.sh
 tests/              test_access.py（权限）、test_pipeline.py（流程）；fake_claude / fake_client 回放响应
@@ -42,6 +43,7 @@ python run.py --mock --dir <测试目录>       # 只用 PDF 文字层调界面
 python tests/make_sample.py x.pdf          # 生成 3 页测试杂志
 python -m maglens.boxfix                   # 校正新翻页面的文字框（导出时也会自动做）
 python -m maglens.cli_runner --reflow && python -m maglens.reflow   # 旧数据里被切断的段落：先问模型，再写进页面（新翻的页自动做）
+python -m maglens.spreads                  # 找跨页（导出时也会自动做；--redo 重找）
 python -m maglens.publish --out ~/.maglens/dist
 deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （真实地址见 docs/PRIVATE.md）
 ```
@@ -51,6 +53,7 @@ deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （�
 - **UI 文案用简体中文**，口吻简短、直接。代码注释和提交信息用英文。
 - **设计取向**：大道至简，能藏就藏，少加选项。书架、登录页、品牌用街头风（黑粗边框、硬投影、黄 `--yellow` / 红 `--red` / 蓝 `--blue`、贴纸、片假名マグレンズ）；**阅读页本身保持安静**，风格只点缀在按钮、页码、标题这类地方。颜色一律用 `style.css` 里 `:root` 的变量，深色模式要一起改。Logo（图标 A + Dela Gothic 字标）已定稿，不要改。
 - **字体本地托管**：读者在大陆，不能依赖 Google Fonts 或任何境外 CDN。前端不引第三方脚本。
+- **跨页布局只在电脑上**（`#reader.spread`：两页并排占满窗口，译文在下面）。改阅读页时单页、跨页两种布局都要看；手机和窄窗口永远走单页。
 - **手机是一等公民**：改阅读页要在 375px 宽（iPhone）和 360px 宽（安卓）下检查，注意 `100dvh`、`env(safe-area-inset-*)`、微信内置浏览器。
 - 不要引入前端构建工具或框架，除非用户同意。
 - 改提示词要升 `PROMPT_VERSION`；已经翻好的数据不会自动重翻。

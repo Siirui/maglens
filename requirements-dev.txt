@@ -2,3 +2,4 @@
 pytest
 httpx       # FastAPI TestClient
 playwright  # UI screenshots (python -m playwright install chromium)
+numpy       # maglens.spreads (which pages are one picture): run on export, on this machine only

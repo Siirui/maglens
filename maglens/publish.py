@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import boxfix, library, news, render
+from . import boxfix, library, news, render, spreads
 from .config import load_config
 from .server import WIDTHS
 from .store import SCHEMA, Store, available
@@ -75,6 +75,9 @@ def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ())
             if s == "error":
                 db.execute("INSERT INTO pages (mag_id,page,status,error,cost,updated) VALUES (?,?,?,?,0,?)",
                            (m["id"], p, "error", "no translation", time.time()))
+        sp = src.spreads(m["id"])
+        if sp:
+            db.execute("INSERT INTO spreads (mag_id,data) VALUES (?,?)", (m["id"], json.dumps(sp)))
     for m in catalog:
         db.execute("INSERT OR REPLACE INTO catalog (id,title,series,pages) VALUES (?,?,?,?)",
                    (m["id"], m["title"].strip(), m["series"], m["pages"]))
@@ -138,6 +141,12 @@ def main(argv=None):
         boxfix.run(cfg.data_dir, src, ship, out / "pages", build=False, say=lambda line: print("文字框 · " + line))
     except Exception as e:  # noqa: BLE001
         print(f"文字框这次没校正（不影响导出）：{type(e).__name__}: {e}")
+    # Which pages are one picture across both: looked for once per issue, in the images just made.
+    try:
+        if spreads.run(src, ship, out / "pages", say=lambda line: print("跨页 · " + line)) is None:
+            print("跨页这次没找（本机没装 numpy，不影响导出）")
+    except Exception as e:  # noqa: BLE001
+        print(f"跨页这次没找（不影响导出）：{type(e).__name__}: {e}")
     build_db(src, ship, out / "maglens.sqlite3", names)
     news_count, news_imgs = news.sync_news(cfg.data_dir / "news", out / "news")
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
