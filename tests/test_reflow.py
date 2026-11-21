@@ -49,6 +49,16 @@ def test_what_may_be_one_text_in_pieces():
     assert reflow.chains([blk(0, "古着を仕入れていたという。同時に、アメリカならではのヴィンテ"), blk(1, "ージを入手する機会も増えた。")]) == [[0, 1]]
     assert reflow.chains([blk(0, "フランスのシャツのさりげなさとは違う。それに対して、英国のものはこれ見よがしな"), blk(1, "デザインが多く見られます。")]) == [[0, 1]]
     assert reflow.chains([blk(0, "歳を重ねる万作先生の舞台をずっと観続けています。七十代、八十代、"), blk(1, "九十代と変わっていく。")]) == [[0, 1]]
+    # a polite ending is an ending, full stop or not (a memo set without one, and a scrap of another text
+    # after it); what hangs on to it is still its sentence
+    memo = "還暦の彼ですら業界では貴重。未来の服飾界のために、段ボールに眠る名刺を整理しながらこの記録を続けます"
+    assert reflow.chains([blk(0, memo), blk(1, "している。")]) == []
+    assert reflow.chains([blk(0, memo), blk(1, "が、それはまた別の話。")]) == [[0, 1]]
+    assert reflow.chains([blk(0, memo[:-2] + "ていません"), blk(1, "でした。あの頃は。")]) == [[0, 1]]
+    assert reflow.chains([blk(0, memo[:-2] + "ていました"), blk(1, "ら、連絡が来た。")]) == [[0, 1]]
+    assert reflow.chains([blk(0, memo), blk(1, "し今日は休みだ。")]) == [[0, 1]]
+    assert reflow.chains([blk(0, memo[:-4] + "目を覚ます"), blk(1, "ために走った。")]) == [[0, 1]]        # not polite: a verb
+    assert reflow.chains([blk(0, memo), blk(1, "そんな日々のこと。")]) == []
     # a block the admin drew by hand is left as it is
     assert reflow.chains([{**blk(0, A), "id": "r1"}, blk(1, B)]) == []
     mid = "のなかで懐かしい話をした。それから気安い酒場へ行って、まずは熱燗"

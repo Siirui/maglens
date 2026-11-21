@@ -42,6 +42,12 @@ _STOP = re.compile(r"[。！？!?]+[」』）)”’\"]*[ \t　]*\n*|\n+")
 _HIRA = re.compile(r"[ぁ-ゖ]")
 _KATA = re.compile(r"[ァ-ヺー]")
 _KANJI = re.compile(r"[㐀-鿿々]")
+# A polite ending is the end of a sentence with or without a full stop (memos and captions leave it out).
+# Only what cannot be anything else: 「続けます」「選びました」「貴重です」, not 「目を覚ます」「見ます」.
+_OVER = re.compile(r"(?:[いきしちにひみりぎじびえけせてねへめれげべでぜ]ま(?:す|した|せん|しょう)|です|でした|でしょう)$")
+# What may hang on to such an ending (「…ます」「が、」, 「…ません」「でした」, 「…です」「よね」, its full stop);
+# anything else starts another text. Wide on purpose: when in doubt the page is asked about, as before.
+_HANGS_ON = re.compile(r"(?:[がけのでかよねとっらなわにぞぜもんー〜♪…‥―─（(。．、，！？!?」』）)”’\"]|し(?!て))")
 
 SCHEMA = {
     "type": "object",
@@ -73,6 +79,8 @@ def _cut(a: dict, b: dict) -> bool:
         return False
     if ta[-1] in "、，":
         return True
+    if _OVER.search(ta) and not _HANGS_ON.match(tb):
+        return False            # nothing is missing: the next block is another text (or a scrap of one)
     if "。" not in ta:
         return False            # lists, addresses, prices: nothing there ends on a full stop
     tail = pieces(ta)[-1]
