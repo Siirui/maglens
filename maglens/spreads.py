@@ -5,8 +5,9 @@
 Looks at the page images already exported (<data dir>/dist/pages, 1600 px wide) and calls no model: the
 strip along the inner edge of two neighbouring pages is compared row by row, and where both carry picture
 (not paper) in matching colours that are not just one flat colour, over a good part of the page's height,
-the picture runs across the gutter. Two pages that only share a background colour, a header band or the
-rules of a table are not a spread. The same pass tells which side the issue is bound on (whether the lower
+the picture runs across the gutter. It need not fill the page: a picture across the upper half, with
+something else below it on each page, is a spread too. Two pages that only share a background colour, a
+header band or the rules of a table are not one. The same pass tells which side the issue is bound on (whether the lower
 page number sits on the right) and how much of each image is the grey band above and below the page.
 
 The result is kept in the library's database (table `spreads`) and goes into the published one. It is
@@ -23,10 +24,11 @@ from . import library
 from .config import load_config
 from .store import Store
 
-VERSION = 1                     # of the rules below; issues looked at with another version are looked at again
+VERSION = 2                     # of the rules below; issues looked at with another version are looked at again
 WIDTH = 1600                    # the exported size the rules were tuned on
 SKIP, K, TOL = 6, 12, 20.0      # px left out at the very edge, strip width, colour tolerance (0-255)
 PICTURE = 0.12                  # of the page's height: how much picture has to run across the gutter
+MATCH = 0.35                    # of the gutter that carries anything: how much has to match (see is_picture)
 
 
 def _strips(image: Path, trim=(0.0, 0.0)):
@@ -83,7 +85,11 @@ def gutter(a, b) -> tuple[float, float]:
 
 
 def is_picture(score) -> bool:
-    return score[0] >= 0.6 and score[1] >= PICTURE
+    """`score`: what `gutter` made of two pages. The matched share is low on purpose: a picture often runs
+    across part of the height only, and what each page has above or below it does not match. Looked at on
+    the whole library (2026-11): from 0.35 up nearly all are one picture; under it, half are two
+    photographs of one place that happen to share colours, and nothing tells those from the rest."""
+    return score[0] >= MATCH and score[1] >= PICTURE
 
 
 def _trim(images: list[Path]) -> list[float]:

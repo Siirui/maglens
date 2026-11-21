@@ -72,6 +72,20 @@ def test_a_picture_across_two_pages_is_a_spread(tmp_path, binding):
     assert got["w"][binding == "lb"] > 1.2 and got["w"][binding == "rb"] == 0
 
 
+def test_a_picture_across_half_the_height_is_a_spread(tmp_path):
+    """One photograph across the upper half of both pages; below it each page has a picture of its own."""
+    order = issue(tmp_path)
+    low, high = halves(20, "rb")
+    cut = TOP + (H - TOP - BOTTOM) // 2
+    for im, seed in ((low, 21), (high, 22)):
+        im.paste(picture(seed, 1).crop((0, cut, W, H)), (0, cut))
+    save(tmp_path, 5, low)
+    save(tmp_path, 6, high)
+    assert spreads.find(tmp_path, order)["pairs"] == [[1, 2], [5, 6], [9, 10]]      # (and still not [7|8])
+    match, across = spreads.scores(tmp_path, order)["rb"][5]
+    assert match < 0.6 and across > 0.3         # half the gutter does not match: the picture is what counts
+
+
 def test_the_papers_own_margin_is_not_cut_off(tmp_path):
     """Scans without a band: the white above and below the text of most pages is the page itself."""
     order = issue(tmp_path, bands=False)
