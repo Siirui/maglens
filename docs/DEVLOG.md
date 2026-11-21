@@ -8,7 +8,7 @@
 | 杂志 PDF | `~/Magazines/2026`：13 本 POPEYE（2026.12 是 11-18 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：6 个系列 65 期全部翻完（2026-11-18），10,388 页里翻好 10,387 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 13 期 2,301 页；BRUTUS 17 期 2,041 页；2nd 5 期 985 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 11 期 2,700 页 |
 | 翻译花费 | Haiku，数据库里各页花费合计按标价约 $108，实际计入 Claude 订阅额度 |
-| 部署包 | `~/.maglens/dist`（65 期全部可读，4.9GB WebP + 精简数据库），已同步到线上（2026-11-21：接好被切断段落的数据和跨页显示；同日又同步一次，带上放宽规则后重找的跨页，630 个） |
+| 部署包 | `~/.maglens/dist`（65 期全部可读，4.9GB WebP + 精简数据库；日潮速报 2 期：2026-11-19、2026-11-21），已同步到线上（2026-11-21：接好被切断段落的数据、放宽规则后的 630 个跨页、以及含「本周发售 · 活动」栏目的 2026-11-21 日潮速报） |
 | 线上 | 服务器地址等私密信息在本机的 `docs/PRIVATE.md`（已加入 .gitignore，仓库是公开的）。**https://maglens.net**（2026-11-12 上线）：阿里云吉隆坡轻量通用型，Alibaba Cloud Linux 4，`ssh admin@<服务器IP>`，同步用 `deploy/sync.sh admin@<服务器IP>`。详见 [DEPLOY.md](DEPLOY.md) 开头 |
 | 本机服务 | `python run.py --manual`（只读，不调用模型）→ http://127.0.0.1:8765/ |
 
@@ -228,6 +228,7 @@ deploy/sync.sh ubuntu@服务器IP
      3. **去重顺序受并发竞态影响**：`fetch_all_sources` 原按线程池完成顺序汇总 `all_items`，选物店可能随机压过排在前面的品牌官方店；改为按 `config.toml` 顺序汇总。
      4. **`max_drop_items = 0` 未清标志**：`src/filter.py` 在 `max_drops <= 0` 时未清 `drop = True`，导致提示词与规则模式仍归入「本周发售 · 活动」；已清标志并去掉 drop 专属加分，同时在 `src/summarizer.py` 提示词里写明「无该类条目时跳过此栏」。
    - MagLens 侧：临时目录导入确认首栏 `kind == "drops"`、条目与配图齐全；桌面（1280px）和手机（375px）实测版式、筛选按钮和双图卡片均正常、无横向溢出；顺手把 `web/app.js` 顶栏副标题「N 大风格」改为「N 个栏目」（7 栏不再显示「7 大风格」），`.ndrop-lead` 无图时加 `.no-media` 单栏兜底；`tests/test_access.py` 补上 `news._section_kind("本周发售 · 活动")[0] == "drops"` 断言。
+   - **正式发版与清理（2026-11-21）**：按用户确认正式跑了一期 `2026-11-21`（62/62 源全部正常、含 25 个品牌官方 Instagram 实时扫描，534 条原始 → 74 条候选 → 40 篇 / 7 栏目 / 72 张高清 WebP，39/40 条有图，自动导入 `~/.maglens/news/2026-11-21`），并通过 `deploy/sync.sh` 同步代码与速报上线（线上确认 2026-11-21 与 2026-11-19 两期均在、服务 active；由于本机已记入 2026-11-21 运行记录，09:30 定时任务会自动跳过，下次按每 2 天周期在 11-23 09:30 跑）。同日按用户确认清掉了跨页 demo（8766 服务、`~/Projects/maglens-spread-demo` 工作区、`feat/spread-demo` 分支）、8765 上 11-18 的旧预览服务，以及 `~/.maglens/backup/` 下两个旧数据库备份（`maglens-before-boxfix-20261120.sqlite3`、`maglens-before-reflow-20261121.sqlite3`）。
 
 ## 已知问题
 
@@ -267,20 +268,16 @@ deploy/sync.sh ubuntu@服务器IP
 
 ## 下一步
 
-**2026-11-21 凌晨：日潮速报「本周发售 · 活动」已验证完毕**
+**2026-11-21：日潮速报「本周发售 · 活动」已正式发版上线，清理完成**
 
 已经做完、不用再管的：
-- 跨页放宽规则（第 47 条的 2026-11-21 那一段）：已合并、全库重找（630 个）、已同步到线上并核对过。
-- 日潮速报两类新来源 + 「本周发售 · 活动」单独一栏（第 48 条）：工具（`~/jp-fashion-digest`）已用模型跑通并修掉 Shopify 配图 429、极简棚拍图体积误杀、并发去重顺序、`max_drop_items = 0` 四处问题；MagLens 侧已补测试断言、修「N 个栏目」副标题与 `.ndrop-lead.no-media` 兜底，并在 1280px / 375px 下验证通过。
-- 定时任务（今天 2026-11-21 09:30）会首次正式用这套改动出一期并自动导入本机 `~/.maglens/news/2026-11-21/`（只在本机，下次 `deploy/sync.sh` 才会到线上；桌面会弹出工具专用 Chrome 窗口跑 Instagram，已缓存的 51 条帖子不会重抓，只会抓新增的）。出完看一眼 `~/jp-fashion-digest/logs/launchd.out.log` 和本机速报页，满意就可以 `deploy/sync.sh` 同步到线上；不满意改好后 `python3 digest.py run --force` 重出再同步。
+- 跨页放宽规则（第 47 条）：已合并、全库 630 个跨页已上线；跨页 demo（8766 服务、`~/Projects/maglens-spread-demo` 工作区、`feat/spread-demo` 分支）、11-18 旧预览服务（8765）和两个旧数据库备份（`~/.maglens/backup/`）均已清理。
+- 日潮速报新来源 + 「本周发售 · 活动」一栏（第 48 条）：`2026-11-21` 正式一期（40 篇、7 栏目、72 张 WebP）已生成并随最新前端代码通过 `deploy/sync.sh` 同步到 `https://maglens.net`。下次定时任务按每 2 天周期自动运行（今天 09:30 会自动跳过，下次在 2026-11-23 09:30）。
 
-等用户确认的清理（都没动）：
-- 跨页 demo：分支 `feat/spread-demo`、工作区 `~/Projects/maglens-spread-demo`、8766 端口上的 demo 服务、浏览器里那个 demo 标签页。
-- 数据库备份 `~/.maglens/backup/maglens-before-boxfix-20261120.sqlite3`、`maglens-before-reflow-20261121.sqlite3`（确认线上没问题后可以删）。
-- 8765 端口上有一个 11-18 起就开着的旧预览服务（旧代码，接口里没有跨页数据），要看新效果得另起一个。
-- `main` 比远端多 70+ 个提交，没推送（用户没说推就不推）。
-
-没找到确定官方 Instagram 账号、所以没加的品牌：crepuscule、Gorsch、CCU。
+留给后面的：
+- `main` 比远端多 74 个提交，没推送（用户没说推就不推）。
+- 没找到确定官方 Instagram 账号、所以没加的品牌：crepuscule、Gorsch、CCU。
+- `docs/ROADMAP.md` 里剩下的主要是用户侧事项（G4 真机实测、小红书试读账号/笔记）和 P2 工程清理（`setup.sh` 支持 dnf、`publish` 并发锁、POPEYE 4 月号第 145 页），以及单页模式下是否要复用 `spreads.trim` 裁掉上下灰边。
 
 **2026-11-21：被切断的段落（第 46 条）**
 - 已对正式库跑完（391 页）并上线（2026-11-21，和第 47 条的跨页显示一起）。跑之前的数据库备份在 `~/.maglens/backup/maglens-before-reflow-20261121.sqlite3`，确认线上没问题后可以删。想整体退回：`python -m maglens.reflow --restore`，再导出、同步；只退某一页用 `--only <期> --page <页码>`。
