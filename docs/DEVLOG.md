@@ -8,7 +8,7 @@
 | 杂志 PDF | `~/Magazines/2026`：13 本 POPEYE（2026.12 是 11-18 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：6 个系列 65 期全部翻完（2026-11-18），10,388 页里翻好 10,387 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 13 期 2,301 页；BRUTUS 17 期 2,041 页；2nd 5 期 985 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 11 期 2,700 页 |
 | 翻译花费 | Haiku，数据库里各页花费合计按标价约 $108，实际计入 Claude 订阅额度 |
-| 部署包 | `~/.maglens/dist`（65 期全部可读，4.9GB WebP + 精简数据库），已同步到线上（2026-11-20：文字框校正后的数据，以及登录过期时批量翻译暂停的修复） |
+| 部署包 | `~/.maglens/dist`（65 期全部可读，4.9GB WebP + 精简数据库），已同步到线上（2026-11-21：接好被切断段落的数据和跨页显示） |
 | 线上 | 服务器地址等私密信息在本机的 `docs/PRIVATE.md`（已加入 .gitignore，仓库是公开的）。**https://maglens.net**（2026-11-12 上线）：阿里云吉隆坡轻量通用型，Alibaba Cloud Linux 4，`ssh admin@<服务器IP>`，同步用 `deploy/sync.sh admin@<服务器IP>`。详见 [DEPLOY.md](DEPLOY.md) 开头 |
 | 本机服务 | `python run.py --manual`（只读，不调用模型）→ http://127.0.0.1:8765/ |
 
@@ -258,13 +258,13 @@ deploy/sync.sh ubuntu@服务器IP
 ## 下一步
 
 **2026-11-21：被切断的段落（第 46 条）**
-- 已对正式库跑完（391 页）。跑之前的数据库备份在 `~/.maglens/backup/maglens-before-reflow-20261121.sqlite3`，确认线上没问题后可以删。想整体退回：`python -m maglens.reflow --restore`，再导出、同步；只退某一页用 `--only <期> --page <页码>`。
+- 已对正式库跑完（391 页）并上线（2026-11-21，和第 47 条的跨页显示一起）。跑之前的数据库备份在 `~/.maglens/backup/maglens-before-reflow-20261121.sqlite3`，确认线上没问题后可以删。想整体退回：`python -m maglens.reflow --restore`，再导出、同步；只退某一页用 `--only <期> --page <页码>`。
 - 以后新翻的期在翻译时顺带接，不用再单独跑；`python -m maglens.reflow` 会提醒有没有漏问的页。
 - 日潮速报的来源（用户 2026-11-21 定的方向）：现在以媒体为主，要加品牌和店铺自己的一手来源——官网/线上店的新闻和新品，以及官方 Instagram（很多小品牌没有可抓的官网，发售预告只发在那里；用户会注册一个专用账号）；另外单开一栏「本周发售 / 活动」。只取来源和事实（发售日、价格、成分），文字自己写。工具在本机 `~/jp-fashion-digest`，不在这个仓库里。
 
 **2026-11-20：文字框和跨页（用户反馈的两条）**
 - 文字框校正（第 45 条）已对正式库跑完并上线（2026-11-20）：944 页整页校正，9,871 页上的 106,190 个框挪了位置，结果和验证用的副本逐页一致，译文没动。跑之前的数据库备份在 `~/.maglens/backup/maglens-before-boxfix-20261120.sqlite3`，确认线上没问题后可以删。想整体退回模型原来的框：`python -m maglens.boxfix --restore` 再导出、同步。之后新翻的期在导出时自动校正。
-- 跨页显示（第 47 条）已做进正式阅读页。demo 分支 `feat/spread-demo`（本机 `~/Projects/maglens-spread-demo`）用不着了，用户确认后可以删。
+- 跨页显示（第 47 条）已做进正式阅读页并上线（2026-11-21）。demo 分支 `feat/spread-demo`（本机 `~/Projects/maglens-spread-demo`）用不着了，用户确认后可以删。
 - 单页显示时页面图上下的灰边还没裁（跨页里裁了）；要裁的话用同一份 `spreads.trim`。
 
 **2026-11-12：用户定的目标（先 P0 再 P1，每项 code review 没问题再上线；清单在本机 `docs/ROADMAP.md`）**
