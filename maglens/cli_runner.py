@@ -11,7 +11,7 @@ concurrently. Progress is written to the shared SQLite DB (the web UI picks it u
 
     MAG_START <title> | todo=<n>
     MAG_DONE  <title> | done=<d>/<pages> errors=<e> cost=$<c> time=<mm:ss>
-    PAUSED    <reason>
+    PAUSED    <title> p<n>: <reason> | <what happens next>
     ALL_DONE  done=<d>/<pages> cost=$<c>
 """
 from __future__ import annotations
@@ -39,14 +39,37 @@ CLI_PASS = "cli"
 CALL_TIMEOUT = 600  # seconds of wall-clock time per `claude -p` call
 LIMIT_PAT = re.compile(r"usage limit|rate.?limit|hit your limit|limit reached|spend limit|429|overloaded",
                        re.I)
+# The login `claude -p` runs under has expired. Nothing is wrong with the page and retrying at once
+# cannot help: wait like for a limit, until the user has logged in to Claude Code again.
+AUTH_PAT = re.compile(r"failed to authenticate|oauth (session|token)\b.{0,40}(expired|revoked|invalid)"
+                      r"|authentication_error|not logged in|invalid api key|please run /login", re.I)
 
 
 class LimitError(RuntimeError):
     """Plan / spend / rate limit: pause everything and retry later."""
 
 
+class LoginError(LimitError):
+    """Expired login: paused the same way, but only the user logging in again ends it."""
+
+
 class PageError(RuntimeError):
-    pass
+    answered = False    # True: the model replied (just not with a usable page), so the login and plan are in order
+
+
+def failure(text: str, status=None, own: bool = True) -> RuntimeError:
+    """The exception for a failed call, from what `claude -p` said. `own` is False when the words are a
+    reply the model wrote (a result without structured output), which may quote anything on the page:
+    those are never read as a login error. The login notice is looked for at both ends of the CLI's own
+    output (it is the last thing printed, after any warnings); the message kept, and the limit wording,
+    are the first 300 characters."""
+    seen = " ".join(text.split())
+    msg = seen[:300]
+    if status == 401 or (own and (AUTH_PAT.search(msg) or AUTH_PAT.search(seen[-600:]))):
+        return LoginError(msg)
+    if status in (429, 529) or LIMIT_PAT.search(msg):
+        return LimitError(msg)
+    return PageError(msg)
 
 
 def page_prompt(mag: dict, n: int, glossary: list[dict], prev_summary: str | None,
@@ -63,9 +86,10 @@ class Runner:
         self.cfg, self.store, self.model = cfg, store, model
         self.concurrency, self.claude = concurrency, claude_bin
         self.status_file = cfg.data_dir / "runner.json"
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()   # write_status takes it too, also from inside a locked section
         self.pause_until = 0.0
         self.limit_pause = 15 * 60  # seconds to wait after hitting a plan limit
+        self.pause_reason = None    # "limit" / "login" from the first pause until a page succeeds after it
         self.stop = False
         self.started = time.time()
         self.run_done = 0
@@ -121,20 +145,37 @@ class Runner:
             fo.seek(0); fe.seek(0)
             proc_out, proc_err = fo.read(), fe.read()
         out = proc_out.strip()
-        try:
-            res = json.loads(out.splitlines()[-1]) if out else {}
-        except ValueError:
-            res = {}
+        # The result is the last line of stdout that is a JSON object; a notice printed after it must not
+        # hide it. Split at "\n" only: splitlines() would also break the JSON at a U+2028 inside a block.
+        res = {}
+        for ln in reversed(out.split("\n")):
+            if ln.lstrip().startswith("{"):
+                try:
+                    res = json.loads(ln)
+                except ValueError:
+                    continue        # cut off half-way
+                if isinstance(res, dict) and res.get("type") in ("result", "error"):
+                    break
+                res = {}            # some other event (session info, …): not what the call came to
         if not res:
-            msg = (proc_err or out or f"exit {proc.returncode}").strip()[:300]
-            if LIMIT_PAT.search(msg):
-                raise LimitError(msg)
-            raise PageError(msg)
+            # No result at all: go by what it printed. Lines of JSON on stdout (a result cut off half-way)
+            # hold the page's text, not a message from the CLI, so those are left out.
+            plain = "\n".join(ln for ln in out.split("\n") if not ln.lstrip().startswith("{"))
+            said = "\n".join(t for t in (proc_err.strip(), plain.strip()) if t)    # a warning on stderr
+            raise failure(said or f"exit {proc.returncode}")                       # must not hide stdout
         if res.get("is_error") or not res.get("structured_output"):
-            msg = str(res.get("result") or res.get("subtype") or "no structured output")[:300]
-            if res.get("api_error_status") in (429, 529) or LIMIT_PAT.search(msg):
-                raise LimitError(msg)
-            raise PageError(msg)
+            if res["type"] == "error":      # an API error object instead of a result: its kind and message
+                err = res.get("error") if isinstance(res.get("error"), dict) else {}
+                text = f"{err.get('type', 'error')}: {err.get('message', '')}"
+            else:
+                text = str(res.get("result") or res.get("subtype") or "no structured output")
+            # A reply the model wrote always costs something; a result at no cost is the CLI's own message
+            # (the login notice never reaches the model), whether or not it is flagged as an error.
+            own = bool(res.get("is_error")) or not res.get("total_cost_usd")
+            err = failure(text, res.get("api_error_status"), own=own)
+            if isinstance(err, PageError):
+                err.answered = not own      # an error result (connection, 5xx) never reached the model
+            raise err
         return res
 
     def do_page(self, mag: dict, n: int):
@@ -176,8 +217,8 @@ class Runner:
             self.run_cost += cost
 
     def page_worker(self, mag: dict, n: int, errors: list):
-        # A plan limit is not the page's fault: wait it out (retrying every 15 min, for as long as it takes)
-        # without using up the page's attempts, so a few hours' limit never leaves holes in an issue.
+        # A plan limit or an expired login is not the page's fault: wait it out (retrying every 15 min, for
+        # as long as it takes) without using up the page's attempts, so neither leaves holes in an issue.
         failures = 0
         while True:
             while time.time() < self.pause_until and not self.stop:
@@ -186,14 +227,27 @@ class Runner:
                 return
             try:
                 self.do_page(mag, n)
-                return
             except LimitError as e:
+                login = isinstance(e, LoginError)
                 with self.lock:
-                    if time.time() >= self.pause_until:
+                    fresh = time.time() >= self.pause_until
+                    if fresh:
                         self.pause_until = time.time() + self.limit_pause
-                        self.emit(f"PAUSED    {mag['title']} p{n + 1}: {e} | retry in 15 min")
-                self.write_status(state="paused", last_error=str(e), resume_at=self.pause_until)
+                    # one report per pause; a login error during a limit's pause takes over, because
+                    # that one needs the user
+                    if fresh or (login and self.pause_reason != "login"):
+                        self.pause_reason = "login" if login else "limit"
+                        mins = round(self.limit_pause / 60)
+                        self.emit(f"PAUSED    {mag['title']} p{n + 1}: {e} | " + (
+                            f"log in to Claude Code again; checking every {mins} min" if login
+                            else f"retry in {mins} min"))
+                        self.write_status(state="paused", last_error=str(e), resume_at=self.pause_until,
+                                          pause_reason=self.pause_reason)
             except Exception as e:  # noqa: BLE001 - keep the run going, record the page as failed
+                if self.stop:       # killed by the stop, not a failure of the page
+                    return
+                if getattr(e, "answered", False):   # the page's own failure: the call itself got through
+                    self.resumed()                  # (a timeout or a render error says nothing about that)
                 failures += 1
                 if failures == 3:
                     self.store.set_status(mag["id"], n, "error", f"{type(e).__name__}: {e}"[:500])
@@ -201,6 +255,20 @@ class Runner:
                     self.write_status(last_error=f"{mag['title']} p{n + 1}: {e}"[:300])
                     return
                 time.sleep(10)
+            else:                   # done; outside the try, so a failed status write is not the page's failure
+                self.resumed()
+                return
+
+    def resumed(self):
+        """A call got past the limit or the login check: a pause that has run out is over. (A page that was
+        already in flight when the pause began ends nothing.)"""
+        with self.lock:
+            if self.pause_reason is not None and time.time() >= self.pause_until:
+                self.pause_reason = None    # say so right away, in the same step as deciding it
+                try:
+                    self.write_status(state="running", resume_at=None, pause_reason=None)
+                except OSError:             # the status file is for the progress bar: never worth a page
+                    pass
 
     # ------------------------------------------------------------------ run
     def run(self, order: list[dict]):
@@ -215,22 +283,26 @@ class Runner:
                 continue
             t0, cost0, errors = time.time(), self.run_cost, []
             self.emit(f"MAG_START {mag['title']} | todo={len(todo)}")
-            self.write_status(state="running", current={"id": mag["id"], "title": mag["title"],
-                                                        "pages": mag["pages"]})
+            with self.lock:     # a pause the last issue ended in is reported again if it is still on
+                self.pause_reason = None
+                self.write_status(state="running", resume_at=None, pause_reason=None,
+                                  current={"id": mag["id"], "title": mag["title"], "pages": mag["pages"]})
             with ThreadPoolExecutor(self.concurrency) as pool:
                 futs = [pool.submit(self.page_worker, mag, n, errors) for n in todo]
                 for f in futs:
                     f.result()
-                    self.write_status(state="paused" if time.time() < self.pause_until else "running",
-                                      remaining_pages=self.remaining(order))
+                    remaining = self.remaining(order)
+                    with self.lock:     # still paused until a page gets through (page_worker says when)
+                        waiting = time.time() < self.pause_until or self.pause_reason is not None
+                        self.write_status(state="paused" if waiting else "running", remaining_pages=remaining)
             done = sum(1 for s in self.store.page_statuses(mag["id"]).values() if s == "done")
             mins, secs = divmod(int(time.time() - t0), 60)
             self.emit(f"MAG_DONE  {mag['title']} | done={done}/{mag['pages']} errors={len(errors)} "
                       f"cost=${self.run_cost - cost0:.2f} time={mins}:{secs:02d}")
         total = sum(1 for m in order for s in self.store.page_statuses(m["id"]).values() if s == "done")
         pages = sum(m["pages"] for m in order)
-        self.write_status(state="stopped" if self.stop else "done", current=None,
-                          remaining_pages=self.remaining(order))
+        self.write_status(state="stopped" if self.stop else "done", current=None, resume_at=None,
+                          pause_reason=None, remaining_pages=self.remaining(order))
         self.emit(f"ALL_DONE  done={total}/{pages} cost=${self.run_cost:.2f}")
 
 

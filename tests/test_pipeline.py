@@ -166,13 +166,147 @@ def test_runner_translates_all_pages(tmp_path, pdf, capsys):
     assert status["state"] == "done" and status["run_done"] == 2
 
 
-def test_runner_pauses_on_limit(tmp_path, pdf, monkeypatch):
+@pytest.mark.parametrize("mode", ["limit", "limit_unflagged", "limit_then_notice"])
+def test_runner_pauses_on_limit(tmp_path, pdf, monkeypatch, mode):
     from maglens import cli_runner
     r, store = _runner(tmp_path, pdf)
-    monkeypatch.setenv("FAKE_CLAUDE_MODE", "limit")
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
     with pytest.raises(cli_runner.LimitError):
         r.do_page(store.magazine("x"), 0)
 
+
+@pytest.mark.parametrize("mode", ["auth", "auth_plain", "auth_after_warning", "bare_string", "error_object"])
+def test_runner_pauses_on_expired_login(tmp_path, pdf, monkeypatch, mode):
+    """An expired login is waited out like a limit instead of failing every page of every issue."""
+    from maglens import cli_runner
+    r, store = _runner(tmp_path, pdf)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
+    with pytest.raises(cli_runner.LoginError):
+        r.do_page(store.magazine("x"), 0)
+
+
+@pytest.mark.parametrize("mode", ["prose", "cut_off"])
+def test_page_text_is_never_a_login_error(tmp_path, pdf, monkeypatch, mode):
+    """A reply in words that quotes the page, or half a result that does, fails that page; it must not
+    pause the whole run."""
+    from maglens import cli_runner
+    r, store = _runner(tmp_path, pdf)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", mode)
+    with pytest.raises(cli_runner.PageError) as e:
+        r.do_page(store.magazine("x"), 0)
+    assert not isinstance(e.value, cli_runner.LimitError)
+
+
+def test_result_with_a_line_separator_in_it(tmp_path, pdf, monkeypatch):
+    r, store = _runner(tmp_path, pdf)
+    monkeypatch.setenv("FAKE_CLAUDE_MODE", "u2028")
+    r.do_page(store.magazine("x"), 0)
+    assert store.page_statuses("x")[0] == "done"
+
+
+def test_which_failures_pause():
+    from maglens.cli_runner import LimitError, LoginError, PageError, failure
+    assert type(failure("anything", 401)) is LoginError and type(failure("anything", 429)) is LimitError
+    assert type(failure("Failed to authenticate: OAuth session expired and could not be refreshed")) is LoginError
+    assert type(failure("Claude AI usage limit reached")) is LimitError
+    for text, status in [("API Error: Output blocked by content filtering policy", 400),
+                         ("claude -p timed out after 10 min", None), ("no structured output", None),
+                         ("会员登录：https://example.jp/login", None)]:
+        assert type(failure(text, status)) is PageError
+    # the model's own words about a page are never a login error, whatever they quote
+    assert type(failure("这一页写着 Not logged in，请先登录", own=False)) is PageError
+    assert type(failure("anything", 401, own=False)) is LoginError      # a status code still is
+    assert "\n" not in str(failure("first line\nsecond line"))            # one line in the log
+    # the notice is found wherever a warning before it happens to end, and after a long one
+    for pad in (0, 280, 290, 300, 310, 2000):
+        assert type(failure("w" * pad + " Not logged in · Please run /login")) is LoginError, pad
+
+
+def test_login_pause_is_reported_and_cleared(tmp_path, pdf, capsys):
+    """While the login is expired the run is paused and says why; once it is back the page is done and
+    the pause is gone from runner.json."""
+    from maglens import cli_runner
+    r, store = _runner(tmp_path, pdf)
+    r.limit_pause = 0
+    status = lambda: json.loads((tmp_path / "runner.json").read_text())   # noqa: E731
+    written, write = [], r.write_status
+
+    def record(**kw):
+        write(**kw)
+        written.append(status())
+    r.write_status = record
+    calls = []
+
+    def expired_twice(mag, n):
+        calls.append(n)
+        if len(calls) <= 2:
+            raise cli_runner.LoginError("Failed to authenticate: OAuth session expired")
+        store.save_page(mag["id"], n, {"blocks": []}, 0.0, "haiku", "v1")
+    r.do_page = expired_twice
+    errors = []
+    r.page_worker(store.magazine("x"), 0, errors)
+    paused = [w for w in written if w["state"] == "paused"]
+    assert len(paused) == 2 and all(w["pause_reason"] == "login" and w["resume_at"] for w in paused)
+    after = status()
+    assert after["state"] == "running" and after["resume_at"] is None and after["pause_reason"] is None
+    assert store.page_statuses("x")[0] == "done" and errors == []
+    assert "log in to Claude Code again" in capsys.readouterr().out
+    # the admin's progress bar reads the same field and value
+    app_js = (Path(__file__).resolve().parent.parent / "web" / "app.js").read_text(encoding="utf-8")
+    assert 'r.pause_reason === "login"' in app_js
+
+
+def test_pause_reason_during_a_pause(tmp_path, pdf, capsys, monkeypatch):
+    """Calls already in flight when a pause begins: one that succeeds does not end the pause, a limit
+    does not hide that the login expired, and an expired login takes over from a limit."""
+    from maglens import cli_runner
+    r, store = _runner(tmp_path, pdf)
+    status = lambda: json.loads((tmp_path / "runner.json").read_text())   # noqa: E731
+    mag, errors = store.magazine("x"), []
+    monkeypatch.setattr(cli_runner.time, "sleep", lambda s: None)
+    def step(exc, during=None):
+        """One call. `during`: the pause another worker began while this one was in flight."""
+        def do_page(m, n):
+            r.stop = True               # one attempt, then the worker leaves at the stop check
+            if during:
+                r.pause_until, r.pause_reason = cli_runner.time.time() + 900, during
+                r.write_status(state="paused", pause_reason=during)
+            if exc:
+                raise exc
+        r.do_page, r.stop, r.pause_until, r.pause_reason = do_page, False, 0.0, None
+        r.page_worker(mag, 0, errors)
+        return status()
+    assert step(cli_runner.LoginError("Failed to authenticate"))["pause_reason"] == "login"
+    assert step(cli_runner.LimitError("overloaded"), during="login")["pause_reason"] == "login"
+    s = step(None, during="login")
+    assert s["state"] == "paused" and s["pause_reason"] == "login"
+    assert step(cli_runner.LimitError("You've hit your 5-hour limit"))["pause_reason"] == "limit"
+    s = step(cli_runner.LoginError("Failed to authenticate"), during="limit")
+    assert s["pause_reason"] == "login" and "Failed to authenticate" in s["last_error"]
+    assert capsys.readouterr().out.count("PAUSED") == 3
+
+    def killed(m, n):                   # what call_claude raises when the run is stopped mid-call
+        r.stop = True
+        raise cli_runner.PageError("stopped")
+    r.do_page, r.stop, r.pause_until = killed, False, 0.0
+    r.page_worker(mag, 1, errors)
+    assert errors == [] and store.page_statuses("x").get(1) != "error"
+
+    # The pause has run out. A call that never came back says nothing about the login; one that came back
+    # with a result (the page's own failure) ends the pause.
+    def broken(answered):
+        def do_page(m, n):
+            e = cli_runner.PageError("no structured output" if answered else "claude -p timed out")
+            e.answered = answered
+            raise e
+        return do_page
+    for answered, page in ((False, 1), (True, 2)):
+        r.do_page, r.stop, r.pause_until, r.pause_reason = broken(answered), False, 0.0, "login"
+        r.write_status(state="paused", pause_reason="login")
+        r.page_worker(mag, page, errors)
+        s = status()
+        assert (s["state"], s["pause_reason"]) == (("running", None) if answered else ("paused", "login"))
+    assert errors == [1, 2]
 
 
 def test_runner_waits_out_a_long_limit(tmp_path, pdf):

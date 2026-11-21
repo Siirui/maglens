@@ -1473,8 +1473,10 @@ async function pollProgress() {
       if (me && (!live || r.current?.id !== me.id)) parts.push(`本册 ${me.done}/${me.pages}`);
     }
     if (live && r.state === "paused") {
-      const t = r.resume_at ? new Date(r.resume_at * 1000).toLocaleTimeString().slice(0, 5) : "";
-      parts.push(`<span class="paused">已暂停（额度或限流）${t ? `，${t} 自动重试` : ""}</span>`);
+      const t = r.resume_at * 1000 > Date.now() ? new Date(r.resume_at * 1000).toLocaleTimeString().slice(0, 5) : "";
+      parts.push(r.pause_reason === "login"
+        ? `<span class="paused">已暂停：Claude Code 登录过期，重新登录后自动继续</span>`
+        : `<span class="paused">已暂停（额度或限流）${t ? `，${t} 自动重试` : ""}</span>`);
     } else if (live && r.eta_sec != null) parts.push(`预计还要 ${fmtDur(r.eta_sec)}`);
     else if (r && r.state === "done") parts.push("批处理已完成");
     if (p.cost) parts.push(`折算 $${p.cost.toFixed(2)}`);
