@@ -258,6 +258,36 @@ deploy/sync.sh ubuntu@服务器IP
 
 ## 下一步
 
+**2026-11-21 凌晨：接手说明（上一个会话停在这里，用户换会话继续）**
+
+已经做完、不用再管的：
+- 跨页放宽规则（第 47 条的 2026-11-21 那一段）：已合并、全库重找（630 个）、已同步到线上并核对过。
+- 日潮速报的两类新来源（工具在本机 `~/jp-fashion-digest`，不在这个仓库、没有用 git；2026-11-21 之前的原样留在各文件旁边的 `*.bak-20261121`）：店铺新上架（`shopify_products`）和品牌官方 Instagram（`instagram`，新文件 `src/chrome.py`、`src/instagram.py`；不登录，25 个账号实测读通；读过的帖子在 `data/instagram.json`，专用浏览器资料夹在 `data/chrome-profile`）。细节见下面「2026-11-21：被切断的段落」那一节里日潮速报的几条。
+
+**做到一半的：速报里单开一栏「本周发售 · 活动」**（用户 2026-11-21 说可以继续做）
+- 想法：品牌和店铺自己发的一手消息（Instagram 帖子、线上店新上架）不再和文章抢每个风格 10 条的名额，自己一个名额池，在速报里排在「本期核心风向」后面单独成栏。MagLens 这边不用改：栏目标题里有「发售」，`maglens/news.py` 的 `_section_kind` 会把它认成 `drops`，阅读页本来就有这种版式（头条大图 + 两栏卡片）。
+- 工具里已经改了的（都过了 pyflakes）：
+  - `src/fetcher.py`、`src/instagram.py`：一手条目带上 `drop: True` 和 `brand`。
+  - `src/filter.py`：一手条目单独选（`[general] max_drop_items = 20`、`max_drops_per_brand = 2`，同一品牌的 Instagram 和新上架各最多一条；`max_drop_items = 0` 就不单独成栏）；写了发售日 / 活动字样的加 2 分（`_EVENT`），免得造型照挤掉活动通知。返回值是「一手条目 + 原来的 54 条」。
+  - `src/summarizer.py`：提示词加了第 2 点（怎么写这一栏：只用标了「建议栏目:本周发售 · 活动」的条目、挑 5～10 条、和店铺上架合并、写清什么 · 哪天 · 多少钱 · 在哪、不在风格栏里重复），原来的第 2–4 点顺延成 3–5；不调模型的规则模式也会先出这一栏（`DROPS_LABEL`）。
+  - `config.toml`：上面两个新设置。
+- 验证过的：规则模式（`--no-llm`）在临时目录完整跑通——62 个来源都正常，这一栏排在最前，后面六个风格栏只剩文章；候选池 20 条里有 refomed 的 SMALL SHOP、A.PRESSE 1st Delivery、ssstein × Fritz Hansen 活动、YOKE × foot the coacher 这些该有的。
+- **还没验证的（接手先做这几件）**：
+  1. **用模型写一期**看它照不照新提示词写这一栏（上一个会话刚要跑就被用户叫停换会话，没有结果）。跑之前先和用户说一声：会调用他配置的 `agy`（Gemini），最多等 4 分钟。
+  2. 把生成的 Markdown 用 `python -m maglens.news --data-dir <临时目录> import <md> --date <日期>` 导进一个临时数据目录，确认第一栏的 `kind` 是 `drops`、条目和配图都在；再用 `run.py --manual --data-dir <临时目录> --port <空闲端口>` 在阅读页里看一眼这一栏（电脑和 375px）。
+  3. 在 `tests/test_access.py` 认栏目标题的那组断言旁边加一句：`news._section_kind("本周发售 · 活动")[0] == "drops"`（这个标题是工具和 MagLens 之间的约定）。
+  4. 都没问题再让正式的定时任务用；有问题先把 `max_drop_items` 设成 0（一手条目回到各风格栏里；这时提示词里那一段找不到带标记的条目，模型应当跳过这一栏——这个状态也没用模型试过）。
+- **要留意**：定时任务是每 2 天 09:30（上次是 11-19），**2026-11-21 09:30 那次会直接用上面这些没用模型试过的改动**，并自动导入本机的 `~/.maglens/news/2026-11-21/`（只在本机，下次 `deploy/sync.sh` 才会到线上）。那次也是 Instagram 第一次在定时任务里跑（桌面上会弹出工具自己的 Chrome 窗口四五分钟）。接手后先看 `~/jp-fashion-digest/logs/launchd.out.log` 和生成的那一期：不满意就改好后 `python3 digest.py run --force` 重出一期，再同步。
+- 试跑的办法（不动正式数据）：复制一份 `config.toml`，把 `output_dir`、`db_path` 指到临时目录，`[maglens] enabled = false`、`macos_notification = false`，然后 `python3 digest.py --config <那份配置> run --force --no-notify [--no-llm]`。不想再开浏览器读一遍 Instagram，就在调用前把 `src.instagram.fetch_instagram` 换成一个从 `data/instagram.json` 用 `items_of` 组条目的函数。
+
+等用户确认的清理（都没动）：
+- 跨页 demo：分支 `feat/spread-demo`、工作区 `~/Projects/maglens-spread-demo`、8766 端口上的 demo 服务、浏览器里那个 demo 标签页。
+- 数据库备份 `~/.maglens/backup/maglens-before-boxfix-20261120.sqlite3`、`maglens-before-reflow-20261121.sqlite3`（确认线上没问题后可以删）。
+- 8765 端口上有一个 11-18 起就开着的旧预览服务（旧代码，接口里没有跨页数据），要看新效果得另起一个。
+- `main` 比远端多 70 个提交，没推送（用户没说推就不推）。
+
+没找到确定官方 Instagram 账号、所以没加的品牌：crepuscule、Gorsch、CCU。
+
 **2026-11-21：被切断的段落（第 46 条）**
 - 已对正式库跑完（391 页）并上线（2026-11-21，和第 47 条的跨页显示一起）。跑之前的数据库备份在 `~/.maglens/backup/maglens-before-reflow-20261121.sqlite3`，确认线上没问题后可以删。想整体退回：`python -m maglens.reflow --restore`，再导出、同步；只退某一页用 `--only <期> --page <页码>`。
 - 以后新翻的期在翻译时顺带接，不用再单独跑；`python -m maglens.reflow` 会提醒有没有漏问的页。
