@@ -4,6 +4,20 @@ import json, os, sys
 from pathlib import Path
 
 mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
+if "paragraphs" in sys.argv[sys.argv.index("--json-schema") + 1]:      # the second look at cut paragraphs
+    assert sys.argv[sys.argv.index("--tools") + 1] == "" and "--allowedTools" not in sys.argv, "no tools needed"
+    assert not list(Path(".").iterdir()), "no images needed"
+    how = os.environ.get("FAKE_CLAUDE_REFLOW", "join")
+    if how == "fail":
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.001,
+                          "result": "我不确定这些段落怎么接。"}))
+        sys.exit(0)
+    n = int(sys.argv[-1].split("一共 ")[1].split(" 句")[0])
+    paras = ([{"from": 1, "to": n, "zh": "接好的一整段，从头到尾读得通。"}] if how == "join" else
+             [{"from": i, "to": i, "zh": f"这是第{i}句的译文。"} for i in range(1, n + 1)])
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.002,
+                      "structured_output": {"paragraphs": paras}}, ensure_ascii=False))
+    sys.exit(0)
 assert all(Path(f).exists() for f in ("page.png", "top.png", "bottom.png")), "images missing"
 if mode == "limit":
     print(json.dumps({"type": "result", "is_error": True, "api_error_status": 429,
@@ -44,6 +58,17 @@ if mode == "cut_off":       # killed while writing its result: half a JSON line 
 if mode == "bare_string":   # valid JSON on the last line, but not a result
     print('"Please run /login"')
     sys.exit(1)
+if mode == "cut":           # a paragraph cut where it runs on into the next tier
+    print(json.dumps({
+        "type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.0071,
+        "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0071}},
+        "structured_output": {"page_kind": "article", "page_summary": "测试页", "new_terms": [], "blocks": [
+            {"type": "body", "bbox": [0.1, 0.1, 0.9, 0.3], "note": "", "zh": "前些天老朋友从岐阜来了。我们去了澡堂，泡进池子",
+             "ja": "先日、高校時代の友人が岐阜からやってきた。駅の近くの「春の湯」へ行って、湯船"},
+            {"type": "body", "bbox": [0.1, 0.32, 0.9, 0.5], "note": "", "zh": "（接上段）在里面聊起了往事。",
+             "ja": "のなかで懐かしい話をした。"}]},
+    }, ensure_ascii=False))
+    sys.exit(0)
 sep = "\u2028" if mode == "u2028" else ""     # JSON may carry this raw; str.splitlines() breaks on it
 print("a warning before the result")
 print(json.dumps({

@@ -131,15 +131,24 @@ class Store:
                 (mag_id, page, "done", json.dumps(data, ensure_ascii=False), None, cost, model,
                  prompt_ver, time.time()), commit=True)
 
-    def set_page_data(self, mag_id: str, page: int, data: dict, updated: float, boxfix=None) -> bool:
-        """Replace a finished page's data as it is (same translation, boxes corrected offline), unless the
-        page changed since it was read: translated again (`updated` is the value that came with it), or
-        its boxes corrected or put back by another run (`boxfix`: its meta["boxfix"] as it was read).
+    @staticmethod
+    def marks(data) -> tuple:
+        """What the offline tools did to a page, as it was read: (meta["boxfix"], meta["reflow"])."""
+        meta = data.get("meta") if isinstance(data, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+        return tuple(v if isinstance(v, (int, str)) else None for v in (meta.get("boxfix"), meta.get("reflow")))
+
+    def set_page_data(self, mag_id: str, page: int, data: dict, updated: float, marks=(None, None)) -> bool:
+        """Replace a finished page's data as it is (boxes corrected, or cut paragraphs joined, offline), unless
+        the page changed since it was read: translated again (`updated` is the value that came with it), or
+        its boxes or paragraphs done or put back by another run (`marks`: Store.marks of the page as read).
+        `updated` stays as it is: the page was not translated again.
         -> whether it was written"""
         with self._lock:
             cur = self._db.execute("UPDATE pages SET data=? WHERE mag_id=? AND page=? AND status='done' "
-                                   "AND updated IS ? AND json_extract(data, '$.meta.boxfix') IS ?",
-                                   (json.dumps(data, ensure_ascii=False), mag_id, page, updated, boxfix))
+                                   "AND updated IS ? AND json_extract(data, '$.meta.boxfix') IS ? "
+                                   "AND json_extract(data, '$.meta.reflow') IS ?",
+                                   (json.dumps(data, ensure_ascii=False), mag_id, page, updated, *marks))
             self._db.commit()
             return cur.rowcount == 1
 

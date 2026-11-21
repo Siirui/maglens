@@ -254,6 +254,50 @@ def test_reader_vs_admin(libdir, tmp_path):
     assert c2.post("/api/logout").status_code == 200
 
 
+def test_the_copy_kept_to_undo_a_rejoin_is_not_served(libdir, tmp_path):
+    """maglens.reflow keeps the blocks as they were in the page's meta; nobody's browser needs them."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    done, _ = ids(store)
+    data = store.page(done, 1)["data"]
+    data["meta"].update(blocks_cut=[dict(data["blocks"][0], zh="切断的半句")], reflow=1)
+    store.save_page(done, 1, data, 0.0, "claude-haiku-5-5", "v2")
+    for name in ("amy", "boss"):
+        c = TestClient(app)
+        login(c, name)
+        got = c.get(f"/api/mag/{done}/page/1").json()
+        assert got["status"] == "done" and "blocks_cut" not in got["data"]["meta"] and "切断" not in json.dumps(got, ensure_ascii=False)
+    assert c.get(f"/api/mag/{done}/page/1?ensure=false").json()["data"]["blocks"] == data["blocks"]
+    assert "blocks_cut" in store.page(done, 1)["data"]["meta"]      # still there to undo it
+    assert TestClient(app).get(f"/api/mag/{done}/page/1").status_code == 401
+
+
+def test_a_block_drawn_on_a_page_whose_paragraphs_were_joined(libdir, tmp_path):
+    """Joining makes the list of blocks shorter: a new block's id is not the length of the list."""
+    class Drawing(extract.ManualEngine):
+        def process_region(self, mag, index, bbox, glossary, context):
+            return [{"type": "body", "bbox": bbox, "ja": "て", "zh": "手"}], [], extract.Usage()
+    cfg = load_config(library_dir=libdir, data_dir=tmp_path, manual=True)
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("boss", "pw-boss", "admin")
+    a.set_user("amy", "pw-amy", "reader")
+    app = create_app(cfg, Drawing(cfg))
+    store = app.state.store
+    mid = store.magazines()[0]["id"]
+    blk = lambda i, zh="译": {"id": i, "type": "body", "bbox": [0, 0, 1, 1], "ja": "テ", "zh": zh, "note": ""}   # noqa: E731
+    store.save_page(mid, 0, {"page_kind": "article", "page_summary": "s", "blocks": [blk("b0"), blk("r2")], "new_terms": [],
+                             "meta": {"reflow": 1, "blocks_cut": [blk("b0", "切断的半句"), blk("b1"), blk("r2")]}},
+                    0.0, "claude-haiku-5-5", "v2")
+    amy, boss = TestClient(app), TestClient(app)
+    login(amy, "amy"); login(boss, "boss")
+    box = {"json": {"bbox": [0.1, 0.1, 0.5, 0.5]}}
+    assert amy.post(f"/api/mag/{mid}/page/0/region", **box).status_code == 403
+    assert TestClient(app).post(f"/api/mag/{mid}/page/0/region", **box).status_code == 401
+    got = boss.post(f"/api/mag/{mid}/page/0/region", **box).json()
+    assert [b["id"] for b in got["data"]["blocks"]] == ["b0", "r2", "r3"]           # not a second "r2"
+    assert "blocks_cut" not in got["data"]["meta"] and "切断" not in json.dumps(got, ensure_ascii=False)
+    assert len(store.page(mid, 0)["data"]["meta"]["blocks_cut"]) == 3
+
+
 def test_reader_hide_incomplete(libdir, tmp_path):
     app, store = make_app(libdir, tmp_path, users=[("amy", "reader")])
     app.state.jobs.cfg.reader_show_incomplete = False

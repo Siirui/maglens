@@ -255,14 +255,24 @@ def apply(data: dict, lines: list[dict]) -> dict:
     -> what was found out about the page (see fix_boxes)"""
     restore(data)
     blocks = [b for b in data.get("blocks") or [] if isinstance(b, dict)]
-    fixed, stats = fix_boxes(blocks, lines)
     meta = data["meta"] = data.get("meta") or {}
+    # Where maglens.reflow put cut paragraphs together, several share the box of the column they start in
+    # and one runs on into the next column: no telling from those where a box belongs. The boxes are worked
+    # out for the blocks as the model gave them (kept in meta["blocks_cut"]), each with its own text, and a
+    # paragraph gets the box of the block it starts in ("b6.2" starts in "b6").
+    cut = meta.get("blocks_cut")
+    cut = [b for b in cut if isinstance(b, dict)] if isinstance(cut, list) else []
+    ids = sorted({str(b.get("id")) for b in cut}, key=len, reverse=True)
+    of = {str(b.get("id")): next((i for i in ids if str(b.get("id")) == i or str(b.get("id")).startswith(i + ".")), None)
+          for b in blocks} if cut else {}
+    fixed, stats = fix_boxes(cut + [b for b in blocks if of[str(b.get("id"))] is None] if cut else blocks, lines)
+    fixed = {str(k): v for k, v in fixed.items()}                                       # (as JSON keeps keys)
     meta["boxfix"] = VERSION
-    if fixed:
-        meta["bbox_model"] = {str(b["id"]): b["bbox"] for b in blocks if b.get("id") in fixed}     # (as JSON keeps keys)
-        for b in blocks:
-            if b.get("id") in fixed:
-                b["bbox"] = fixed[b["id"]]
+    moved = [b for b in blocks if (of.get(str(b.get("id"))) or str(b.get("id"))) in fixed]
+    if moved:
+        meta["bbox_model"] = {str(b["id"]): b["bbox"] for b in moved}
+        for b in moved:
+            b["bbox"] = fixed[of.get(str(b["id"])) or str(b["id"])]
     return stats
 
 
@@ -281,7 +291,7 @@ def restore_all(store: Store, mags: list[dict]) -> int:
     for m in mags:
         for r in store.all_pages(m["id"]):
             try:
-                was = _mark(r["data"])
+                was = Store.marks(r["data"])
                 changed = restore(r["data"])
                 r["data"]["meta"] = {**(r["data"].get("meta") or {}), "boxfix": OFF}
             except Exception:   # noqa: BLE001 - a row that is not what it should be: that row only
@@ -464,7 +474,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         for r in rows:
             if r["page"] not in lines:
                 continue        # no image, or it could not be read: try again next time
-            was = _mark(r["data"])
+            was = Store.marks(r["data"])
             try:
                 st = apply(r["data"], lines[r["page"]])
             except Exception:   # noqa: BLE001 - a page that is not what it should be: that page only

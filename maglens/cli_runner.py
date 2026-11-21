@@ -13,6 +13,11 @@ concurrently. Progress is written to the shared SQLite DB (the web UI picks it u
     MAG_DONE  <title> | done=<d>/<pages> errors=<e> cost=$<c> time=<mm:ss>
     PAUSED    <title> p<n>: <reason> | <what happens next>
     ALL_DONE  done=<d>/<pages> cost=$<c>
+
+`--reflow` goes over the pages already translated instead: where running text was cut at the end of a
+column (see reflow.py) it asks, in a small call without images, how the paragraphs really go. The answers
+are kept in <data_dir>/reflow/ (REFLOW_START / REFLOW_DONE lines, progress in <data_dir>/reflow.json);
+`python -m maglens.reflow` then puts them into the pages. New pages get this as part of their translation.
 """
 from __future__ import annotations
 
@@ -30,7 +35,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import library, prompts, render
+from . import library, prompts, reflow, render
 from .config import load_config
 from .extract import coverage, finish_page, text_layer_usable
 from .store import Store
@@ -97,6 +102,8 @@ class Runner:
         self.state = {"pid": os.getpid(), "state": "starting", "model": model,
                       "concurrency": concurrency, "started": self.started}
         self.schema = json.dumps(prompts.PAGE_SCHEMA, ensure_ascii=False)
+        self.reflow_schema = json.dumps(reflow.SCHEMA, ensure_ascii=False)
+        self.gone: set = set()      # `--reflow`: the pages dealt with in this run
 
     # ------------------------------------------------------------------ status
     def emit(self, line: str):
@@ -123,10 +130,11 @@ class Runner:
         return n
 
     # ------------------------------------------------------------------ one page
-    def call_claude(self, workdir: Path, prompt: str) -> dict:
+    def call_claude(self, workdir: Path, prompt: str, system: str = prompts.SYSTEM, schema: str | None = None,
+                    tools: str = "Read") -> dict:
         cmd = [self.claude, "-p", "--model", self.model,
-               "--tools", "Read", "--allowedTools", "Read",
-               "--system-prompt", prompts.SYSTEM, "--json-schema", self.schema,
+               "--tools", tools, *(["--allowedTools", tools] if tools else []),
+               "--system-prompt", system, "--json-schema", schema or self.schema,
                "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
                "--max-budget-usd", "0.25", prompt]
         # Wall-clock timeout: subprocess's own timeout uses a monotonic clock that stops while the
@@ -210,13 +218,56 @@ class Runner:
         page["meta"].update(engine="claude-code", seconds=round(time.time() - t0, 1), usage=[{
             "model": model, "in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
             + (u.get("cache_creation_input_tokens") or 0), "out": u.get("output_tokens"), "cost": round(cost, 5)}])
+        try:    # running text cut at the end of a column: a second, small call puts the paragraphs together
+            # (with the names this page itself brought in: they are not in the glossary yet)
+            answer, more = self.rejoin(mag, n, page, glossary + [t for t in terms if isinstance(t, dict)
+                                                                 and t.get("ja") and t.get("zh")])
+            cost += more
+            if answer:
+                reflow.apply(page, answer, self.cfg.cny_rate if self.cfg.show_cny else None)
+        except Exception as e:  # noqa: BLE001 - the page stands without it (a limit shows at the next page)
+            if not self.stop:   # ... and is not marked as looked at: `--reflow` asks again another time
+                self.emit(f"REFLOW_LATER {mag['title']} p{n + 1}: {type(e).__name__}: {e}"[:300])
         self.store.add_terms(mag["series"], terms)
         self.store.save_page(mag["id"], n, page, cost, model, prompts.PROMPT_VERSION)
         with self.lock:
             self.run_done += 1
             self.run_cost += cost
 
-    def page_worker(self, mag: dict, n: int, errors: list):
+    def rejoin(self, mag: dict, n: int, data: dict, glossary: list[dict], had: dict | None = None):
+        """Ask how the paragraphs of a page go whose running text may have been cut, and keep the answer.
+        -> (the answer, what it cost); (None, 0.0) when there is nothing to ask."""
+        q = reflow.todo(data, had)
+        if not q:
+            return None, 0.0
+        blocks, found, k = q
+        work_root = self.cfg.data_dir / "cli_work"
+        work_root.mkdir(parents=True, exist_ok=True)
+        workdir = Path(tempfile.mkdtemp(prefix=f"r{n:04d}_", dir=work_root))
+        try:
+            res = self.call_claude(workdir, reflow.ask_text(blocks, found, glossary, mag["title"], n + 1),
+                                   system=prompts.REFLOW_SYSTEM, schema=self.reflow_schema, tools="")
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        answer = res["structured_output"]
+        with self.lock:
+            reflow.keep(reflow.cache_of(self.cfg.data_dir, mag["id"]), n, k, answer)
+        return answer, float(res.get("total_cost_usd") or 0)
+
+    def ask_page(self, mag: dict, n: int, had: dict | None = None):
+        """`--reflow`: one page already translated. Only the answer is kept; the page is not touched."""
+        row = self.store.page(mag["id"], n)
+        answer, cost = None, 0.0
+        if row and row["status"] == "done":
+            answer, cost = self.rejoin(mag, n, row["data"], self.store.glossary(mag["series"]), had)
+        with self.lock:
+            self.run_done += answer is not None     # pages asked, not pages gone through
+            self.run_cost += cost
+            self.gone.add((mag["id"], n))
+
+    def page_worker(self, mag: dict, n: int, errors: list, work=None):
+        """`work`: what to do with the page instead of translating it (it is then not marked as failed when
+        that does not work out: it is a finished page)."""
         # A plan limit or an expired login is not the page's fault: wait it out (retrying every 15 min, for
         # as long as it takes) without using up the page's attempts, so neither leaves holes in an issue.
         failures = 0
@@ -226,7 +277,7 @@ class Runner:
             if self.stop:
                 return
             try:
-                self.do_page(mag, n)
+                (work or self.do_page)(mag, n)
             except LimitError as e:
                 login = isinstance(e, LoginError)
                 with self.lock:
@@ -250,7 +301,8 @@ class Runner:
                     self.resumed()                  # (a timeout or a render error says nothing about that)
                 failures += 1
                 if failures == 3:
-                    self.store.set_status(mag["id"], n, "error", f"{type(e).__name__}: {e}"[:500])
+                    if not work:
+                        self.store.set_status(mag["id"], n, "error", f"{type(e).__name__}: {e}"[:500])
                     errors.append(n)
                     self.write_status(last_error=f"{mag['title']} p{n + 1}: {e}"[:300])
                     return
@@ -306,6 +358,46 @@ class Runner:
         self.emit(f"ALL_DONE  done={total}/{pages} cost=${self.run_cost:.2f}")
 
 
+    def rejoin_all(self, order: list[dict]):
+        """`--reflow`: ask about every finished page whose running text may have been cut."""
+        self.status_file = self.cfg.data_dir / "reflow.json"    # not the translation's progress bar
+        jobs = []
+        for mag in order:
+            had = reflow.answers(reflow.cache_of(self.cfg.data_dir, mag["id"]))
+            pages = [r["page"] for r in self.store.all_pages(mag["id"]) if reflow.todo(r["data"], had.get(r["page"]))]
+            if pages:
+                jobs.append((mag, pages, had))
+        todo = sum(len(pages) for _, pages, _ in jobs)
+        self.gone = set()       # pages dealt with (a run that is stopped leaves the rest for the next one)
+        failed = 0
+        left = lambda: todo - len(self.gone)    # noqa: E731
+        self.write_status(state="running", remaining_pages=todo)
+        for mag, pages, had in jobs:
+            if self.stop:
+                break
+            t0, cost0, done0, errors = time.time(), self.run_cost, self.run_done, []
+            self.emit(f"REFLOW_START {mag['title']} | todo={len(pages)}")
+            with self.lock:
+                self.pause_reason = None
+                self.write_status(state="running", resume_at=None, pause_reason=None,
+                                  current={"id": mag["id"], "title": mag["title"], "pages": mag["pages"]})
+            with ThreadPoolExecutor(self.concurrency) as pool:
+                futs = [pool.submit(self.page_worker, mag, n, errors,
+                                    lambda m, n: self.ask_page(m, n, had.get(n))) for n in pages]
+                for f in futs:
+                    f.result()
+                    with self.lock:
+                        waiting = time.time() < self.pause_until or self.pause_reason is not None
+                        self.write_status(state="paused" if waiting else "running", remaining_pages=left())
+            mins, secs = divmod(int(time.time() - t0), 60)
+            failed += len(errors)
+            self.emit(f"REFLOW_DONE  {mag['title']} | asked={self.run_done - done0}/{len(pages)} "
+                      f"errors={len(errors)} cost=${self.run_cost - cost0:.2f} time={mins}:{secs:02d}")
+        self.write_status(state="stopped" if self.stop else "done", current=None, resume_at=None,
+                          pause_reason=None, remaining_pages=left())
+        self.emit(f"ALL_DONE  asked={self.run_done} errors={failed} cost=${self.run_cost:.2f}")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="用 Claude Code（claude -p）后台批量翻译整本杂志")
     ap.add_argument("--dir", help="杂志目录（默认读 config.toml）")
@@ -314,11 +406,13 @@ def main(argv=None):
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--series", help="把所选杂志都归入这个系列（共用术语表），如 popeye")
     ap.add_argument("--only", nargs="*", help="只跑标题包含这些字样的杂志")
+    ap.add_argument("--reflow", action="store_true",
+                    help="不翻新页：检查已翻好的页里换栏时被切断的段落，把模型的回答存下来（之后用 python -m maglens.reflow 写进页面）")
     ap.add_argument("--claude", default=shutil.which("claude") or "claude")
     a = ap.parse_args(argv)
 
     cfg = load_config(library_dir=a.dir, data_dir=a.data_dir, model=a.model)
-    store = Store(cfg.db_path)
+    store = Store(cfg.db_path, recover=not a.reflow)    # --reflow may run beside a translation batch
     mags = library.scan_all(cfg, store)
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
@@ -337,6 +431,8 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
+    if a.reflow:
+        return runner.rejoin_all(order)
     runner.emit("ORDER     " + " > ".join(m["title"].strip() for m in order))
     runner.run(order)
 

@@ -101,8 +101,8 @@ _YEN = re.compile(r"([0-9][0-9,]*)\s*日元")
 def add_cny(text: str, rate: float) -> str:
     def rep(m):
         rest = m.string[m.end():]
-        if rest.startswith(("（约", "(约", "，约")):
-            return m.group(0)
+        if rest.startswith(("（约", "(约", "，约")) or re.match(r"[（(](?:不)?含税，约", rest):
+            return m.group(0)                        # has it already
         cny = f"约{round(int(m.group(1).replace(',', '')) * rate):,}元人民币"
         if rest.startswith(("）", ")")):            # （950日元） -> （950日元，约45元人民币）
             return f"{m.group(0)}，{cny}"

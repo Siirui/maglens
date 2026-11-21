@@ -672,30 +672,39 @@ function drawPanel(n, r) {
   sec.querySelectorAll(".blk").forEach(el => {
     el.onmouseenter = () => activate(n, el.dataset.id, false);
     el.onmouseleave = () => activate(n, null);
-    el.onclick = () => activate(n, el.dataset.id, false, true);
+    el.onclick = () => activate(n, el.dataset.id, false);
   });
 }
+
+// Paragraphs that start in the same column (or tier) of the page share its box: one box is drawn for them,
+// under the id of the first, and stands for them all. (They are "b6", "b6.1", "b6.2": made of block b6.
+// Other blocks that happen to have the same box, e.g. the whole page for want of one, keep their own.)
+const boxKey = b => String(b.id).split(".")[0] + "|" + b.bbox.join();
+const boxMates = (blocks, id) => { const b = (blocks || []).find(x => x.id === id); return b ? blocks.filter(x => boxKey(x) === boxKey(b)) : []; };
 
 function drawBoxes(n) {
   const ov = $(`.pg[data-page="${n}"] .ov`), d = S.data[n];
   if (!ov || !d) return;
-  ov.innerHTML = d.blocks.filter(b => b.type !== "meta" || S.boxes).map(b => {
+  const drawn = new Set();
+  ov.innerHTML = d.blocks.filter(b => b.type !== "meta" || S.boxes).filter(b => !drawn.has(boxKey(b)) && drawn.add(boxKey(b))).map(b => {
     const [x0, y0, x1, y1] = b.bbox;
     return `<div class="bx" data-id="${b.id}" style="left:${x0 * 100}%;top:${y0 * 100}%;width:${(x1 - x0) * 100}%;height:${(y1 - y0) * 100}%"></div>`;
   }).join("");
   ov.querySelectorAll(".bx").forEach(el => {
-    el.onmouseenter = () => { if (!sheetOn()) activate(n, el.dataset.id, true); };
+    el.onmouseenter = () => { if (!sheetOn()) activate(n, el.dataset.id, true, true); };
     el.onmouseleave = () => { if (!sheetOn()) activate(n, null); };
     el.onclick = e => { e.stopPropagation(); tapBox(n, el.dataset.id, el); };
   });
 }
 
-function activate(n, id, scrollPanel) {
+// `box`: it is the passage on the page that was pointed at, which stands for every paragraph behind its box
+function activate(n, id, scrollPanel, box) {
   document.querySelectorAll(".active").forEach(e => e.classList.remove("active"));
   if (!id) return;
-  const blk = $(`.blk[data-page="${n}"][data-id="${id}"]`);
-  const bx = $(`.pg[data-page="${n}"] .bx[data-id="${id}"]`);
-  blk?.classList.add("active"); bx?.classList.add("active");
+  const mates = boxMates(S.data[n]?.blocks, id).map(b => b.id);
+  const blks = (box && mates.length ? mates : [id]).map(i => $(`.blk[data-page="${n}"][data-id="${i}"]`)).filter(Boolean), blk = blks[0];
+  const bx = [id, ...mates].map(i => $(`.pg[data-page="${n}"] .bx[data-id="${i}"]`)).find(Boolean);
+  blks.forEach(b => b.classList.add("active")); bx?.classList.add("active");
   if (!scrollPanel || !blk) return;
   if (!sheetOn()) return blk.scrollIntoView({ block: "nearest", behavior: "smooth" });
   const pn = $("#panel");  // scroll only the sheet; scrollIntoView could also shift the clipped #right
@@ -763,27 +772,27 @@ function peekTitle(d) {
 }
 function tapBox(n, id, el) {
   if (S.selecting) return;
-  if (!sheetOn()) return activate(n, id, true);
+  if (!sheetOn()) return activate(n, id, true, true);
   if (S.tap === "bubble") return showBubble(n, id, el);
   const raise = SHEET.lvl === 0;
   if (raise) setSheet(1);
-  activate(n, id, false);
-  setTimeout(() => activate(n, id, true), raise ? 300 : 0);  // after the sheet has grown
+  activate(n, id, false, true);
+  setTimeout(() => activate(n, id, true, true), raise ? 300 : 0);  // after the sheet has grown
 }
 function showBubble(n, id, el) {
   closeBubble();
-  const b = S.data[n]?.blocks.find(x => x.id === id);
-  if (!b || trivial(b)) return;
-  activate(n, id, false);
+  const bs = boxMates(S.data[n]?.blocks, id).filter(b => !trivial(b));    // every paragraph of the box tapped
+  if (!bs.length) return;
+  activate(n, id, false, true);
   const left = $("#left"), bub = document.createElement("div");
-  const hasJa = showJa(b);
+  const hasJa = bs.some(showJa), notes = bs.map(b => b.note).filter(showNote);
   bub.id = "bubble";
   bub.innerHTML = `<div class="bt"><span>P.${n + 1}</span><span class="grow"></span><button type="button" class="x" aria-label="关闭">✕</button></div>
     <div class="zh"></div>${hasJa ? `<div class="ja" lang="ja" hidden></div><div class="more">点一下看原文</div>` : ""}
-    ${showNote(b.note) ? `<div class="note"></div>` : ""}`;
-  bub.querySelector(".zh").innerHTML = txt(b.zh);
-  if (hasJa) bub.querySelector(".ja").innerHTML = txt(b.ja);
-  if (bub.querySelector(".note")) bub.querySelector(".note").innerHTML = txt(b.note);
+    ${notes.length ? `<div class="note"></div>` : ""}`;
+  bub.querySelector(".zh").innerHTML = bs.map(b => txt(b.zh)).join("<br><br>");
+  if (hasJa) bub.querySelector(".ja").innerHTML = bs.filter(showJa).map(b => txt(b.ja)).join("<br><br>");
+  if (notes.length) bub.querySelector(".note").innerHTML = notes.map(txt).join("<br>");
   left.appendChild(bub);
   const r = el.getBoundingClientRect(), L = left.getBoundingClientRect();
   const room = L.height - (parseFloat($("#reader").style.getPropertyValue("--peek")) || 64);

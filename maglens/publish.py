@@ -63,6 +63,8 @@ def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ())
             meta.pop("usage", None)
             meta.pop("bbox_model", None)    # the boxes before maglens.boxfix: only needed to redo it
             meta.pop("boxfix", None)
+            meta.pop("blocks_cut", None)    # the blocks before maglens.reflow: only needed to undo it
+            meta.pop("reflow", None)
             data["meta"] = meta
             data.pop("new_terms", None)
             db.execute("INSERT INTO pages (mag_id,page,status,data,error,cost,model,prompt_ver,updated) "

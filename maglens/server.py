@@ -143,6 +143,13 @@ def inserted_pages(store: Store, mag_id: str, rows: list[dict] | None = None) ->
     return out
 
 
+def shown(data):
+    """A page's data as the browser gets it: without the copy kept to undo maglens.reflow (nothing to show)."""
+    if isinstance(data, dict) and isinstance(data.get("meta"), dict) and "blocks_cut" in data["meta"]:
+        return {**data, "meta": {k: v for k, v in data["meta"].items() if k != "blocks_cut"}}
+    return data
+
+
 def published_image(cfg: Config, mag_id: str, n: int, w: int) -> Path:
     return cfg.data_dir / "pages" / mag_id / f"{n:04d}_{w}.webp"
 
@@ -699,7 +706,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             jobs.ensure(mag_id, n)
             jobs.prefetch(mag_id, n)
         row = store.page(mag_id, n) or {"status": "none"}
-        out = {"status": row.get("status"), "data": row.get("data")}
+        out = {"status": row.get("status"), "data": shown(row.get("data"))}
         if admin:
             out.update(error=row.get("error"), cost=row.get("cost"))
         elif out["status"] == "error":
@@ -720,14 +727,16 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         data = row["data"]
         blocks, terms, usage = engine.process_region(
             m, n, bbox, store.glossary(m["series"]), data.get("page_summary"))
-        start = len(data["blocks"])
+        # past every number a drawn block has (the list gets shorter when maglens.reflow joins paragraphs)
+        start = max([len(data["blocks"])] + [int(str(b.get("id"))[1:]) + 1 for b in data["blocks"]
+                                             if re.fullmatch(r"r\d+", str(b.get("id")))])
         for i, b in enumerate(blocks):
             data["blocks"].append({"id": f"r{start + i}", "type": b.get("type", "other"),
                                    "bbox": b["bbox"], "ja": b.get("ja", ""), "zh": b.get("zh", ""),
                                    "note": b.get("note", ""), "supplement": True})
         store.add_terms(m["series"], terms)
         store.save_page(mag_id, n, data, usage.cost, cfg.model, PROMPT_VERSION, add_cost=True)
-        return {"added": len(blocks), "data": data}
+        return {"added": len(blocks), "data": shown(data)}
 
     @app.get("/api/glossary/{series}")
     def get_glossary(series: str):

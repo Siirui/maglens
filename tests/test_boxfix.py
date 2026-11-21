@@ -124,6 +124,30 @@ def test_doing_it_again_and_undoing_it():
     assert not boxfix.restore(data)
 
 
+def test_paragraphs_put_together_get_the_box_of_the_block_they_start_in():
+    """maglens.reflow: "b1" and "b2" were one text cut in two; now "b1" and "b1.1" share the box of the
+    column they start in, and "b1.1" runs on into the next. Where the boxes belong is worked out for the
+    blocks as the model gave them."""
+    plain, data = page(1 / 0.9), page(1 / 0.9)
+    stats = boxfix.apply(plain, lines())
+    b = {x["id"]: x for x in data["blocks"]}
+    data["meta"]["blocks_cut"] = copy.deepcopy(data["blocks"])
+    data["blocks"] = [b["b0"], {**b["b1"], "ja": HEADS[1][:6]}, {**b["b1"], "id": "b1.1", "ja": HEADS[1][6:] + HEADS[2]},
+                      b["b3"], b["b4"], b["v1"],
+                      {"id": "r9", "type": "body", "ja": "手で囲んだ", "zh": "译文", "bbox": [0.55, 0.6, 0.95, 0.9]}]
+    model = copy.deepcopy(data)
+    assert boxfix.apply(data, lines()) == {**stats, "blocks": stats["blocks"] + 1}      # (+ the one drawn by hand)
+    was = {x["id"]: x["bbox"] for x in plain["blocks"]}
+    now = {x["id"]: x["bbox"] for x in data["blocks"]}
+    assert now["b1"] == now["b1.1"] == was["b1"] and now["b0"] == was["b0"] and now["b4"] == was["b4"]
+    assert now["r9"] == [0.55, 0.6, 0.95, 0.9]
+    assert set(data["meta"]["bbox_model"]) == set(plain["meta"]["bbox_model"]) - {"b2"} | {"b1.1"}
+    assert data["meta"]["blocks_cut"] == model["meta"]["blocks_cut"]                    # the undo copy is not touched
+    once = copy.deepcopy(data)
+    boxfix.apply(data, lines())
+    assert data == once and boxfix.restore(data) and data == model
+
+
 def test_a_block_added_by_hand_stays_where_it_was_drawn():
     data = page(1 / 0.9)
     data["blocks"].append({"id": "r9", "type": "body", "ja": "手で囲んだ段落のなかの一行", "zh": "译文",
@@ -254,7 +278,8 @@ def test_pages_in_the_store_and_what_is_published(tmp_path, monkeypatch):
     # nor a page put back while it was being corrected (an export in its box step, and --restore)
     row = store.all_pages("x")[0]
     assert boxfix._mark(row["data"]) == boxfix.VERSION and boxfix.restore_all(store, [mag]) == 1
-    assert not store.set_page_data("x", 0, row["data"], row["updated"], boxfix.VERSION)
+    assert Store.marks(row["data"]) == (boxfix.VERSION, None)
+    assert not store.set_page_data("x", 0, row["data"], row["updated"], Store.marks(row["data"]))
     assert boxfix._mark(store.page("x", 0)["data"]) == boxfix.OFF
 
     out = tmp_path / "out.sqlite3"

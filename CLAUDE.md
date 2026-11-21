@@ -24,6 +24,7 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   render.py         PDF → PNG
   publish.py        导出部署包 dist/（WebP 三档 360/1600/2400 + 精简库）
   boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
+  reflow.py         把换栏时被切断的段落接回去（cli_runner --reflow 问模型，这里校验并写进页面）
 web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html
 deploy/             Caddyfile、systemd 服务、setup.sh（仅 Ubuntu）、sync.sh
 tests/              test_access.py（权限）、test_pipeline.py（流程）；fake_claude / fake_client 回放响应
@@ -40,6 +41,7 @@ python run.py --manual                     # 本机只读预览 → http://127.0
 python run.py --mock --dir <测试目录>       # 只用 PDF 文字层调界面
 python tests/make_sample.py x.pdf          # 生成 3 页测试杂志
 python -m maglens.boxfix                   # 校正新翻页面的文字框（导出时也会自动做）
+python -m maglens.cli_runner --reflow && python -m maglens.reflow   # 旧数据里被切断的段落：先问模型，再写进页面（新翻的页自动做）
 python -m maglens.publish --out ~/.maglens/dist
 deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （真实地址见 docs/PRIVATE.md）
 ```
@@ -54,7 +56,7 @@ deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （�
 - 改提示词要升 `PROMPT_VERSION`；已经翻好的数据不会自动重翻。
 
 ## 部署和数据安全
-- `maglens.publish` **不能并发运行**（临时文件名固定），两个会话不要同时导出或同时 sync。
+- `maglens.publish` **不能并发运行**（临时文件名固定），两个会话不要同时导出或同时 sync。`maglens.boxfix`、`maglens.reflow` 这类离线改页面数据的工具也一次只跑一个（互相不会盖掉对方的结果，但被挡住的那一页要等下次再跑）。
 - 服务器上的 `auth.json`（账号）是唯一不能从本机重建的东西，改账号逻辑前提醒用户备份。
 - 推送到线上、改服务器配置、删除数据都属于对外/不可逆操作，**先问用户**。
 - 线上机器是 Alibaba Cloud Linux 4（dnf），不是 Ubuntu；登录用户 `admin`，服务用户 `maglens`，以 maglens 身份执行命令要用 `sudo -u maglens env -C /opt/maglens/app …`。

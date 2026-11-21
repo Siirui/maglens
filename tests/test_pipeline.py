@@ -83,6 +83,9 @@ def test_cny_and_bbox_postprocess():
     assert extract.add_cny("招牌意面（950日元）。", 0.047) == "招牌意面（950日元，约45元人民币）。"
     assert extract.add_cny("600日元（不含税）／950日元", 0.047) == "600日元（不含税，约28元人民币）／950日元（约45元人民币）"
     assert extract.add_cny("28,000日元", 0.047).endswith("（约1,316元人民币）")
+    for s in ("950日元（含税）", "招牌意面（950日元）。", "600日元（不含税）／950日元", "衬衫 28,000日元、腰带 950日元"):
+        once = extract.add_cny(s, 0.047)
+        assert extract.add_cny(once, 0.047) == once     # a text that has it already (paragraphs joined later)
     assert extract._clamp_bbox([10, 20, 5, 120]) == [0.05, 0.2, 0.1, 1.0]
 
 
