@@ -360,12 +360,15 @@ def run(data_dir: Path, store: Store, mags: list[dict], say=None, cny: float | N
     return total
 
 
-def restore_all(store: Store, mags: list[dict]) -> int:
+def restore_all(store: Store, mags: list[dict], pages: set[int] | None = None) -> int:
+    """Put pages back as they were cut, never to be joined again. `pages`: only these (counted from 0)."""
     n = 0
     for m in mags:
         for r in store.all_pages(m["id"]):
             d = r["data"]
             if not isinstance(d, dict) or "blocks_cut" not in (d.get("meta") or {}):
+                continue
+            if pages is not None and r["page"] not in pages:
                 continue
             was = Store.marks(d)
             if restore(d):
@@ -395,14 +398,20 @@ def main(argv=None):
     ap.add_argument("--data-dir", help="数据目录（默认读 config.toml）")
     ap.add_argument("--only", nargs="*", help="只处理标题包含这些字样的杂志")
     ap.add_argument("--restore", action="store_true", help="恢复成原来的分块和译文，以后不再处理这些页")
+    ap.add_argument("--page", nargs="+", type=int, metavar="N",
+                    help="和 --restore、--only 一起用：只恢复这一期的这几页（阅读页上的页码）")
     a = ap.parse_args(argv)
+    if a.page and not a.restore:
+        ap.error("--page 只能和 --restore 一起用")
     cfg = load_config(library_dir=a.dir, data_dir=a.data_dir)
     store = Store(cfg.db_path, recover=False)
     mags = library.scan_all(cfg, store)
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
     if a.restore:
-        print(f"恢复了 {restore_all(store, mags)} 页")
+        if a.page and len(mags) != 1:   # a page number means one page of one issue
+            ap.error(f"--page 要用 --only 指定到一期杂志（现在匹配到 {len(mags)} 期）")
+        print(f"恢复了 {restore_all(store, mags, {n - 1 for n in a.page} if a.page else None)} 页")
         return
     n = run(cfg.data_dir, store, mags, say=print, cny=cfg.cny_rate if cfg.show_cny else None)
     print(f"完成：{n} 页的段落接好了。文字框要重新校正（导出时会自动做），上线要再跑一次导出和同步。")

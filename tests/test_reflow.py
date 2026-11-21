@@ -226,7 +226,9 @@ def test_answers_are_put_into_the_pages(tmp_path):
     publish.build_db(store, [m], out / "maglens.sqlite3")
     meta = Store(out / "maglens.sqlite3").page("x", 0)["data"]["meta"]
     assert "blocks_cut" not in meta and "reflow" not in meta
-    assert reflow.restore_all(store, [m]) == 1
+    assert reflow.restore_all(store, [m], {1, 2}) == 0           # only the pages named (none of them joined)
+    assert store.page("x", 0)["data"]["meta"]["reflow"] == reflow.VERSION
+    assert reflow.restore_all(store, [m], {0}) == 1
     back = store.page("x", 0)["data"]
     assert back["blocks"] == cut["blocks"] and back["meta"]["reflow"] == reflow.OFF
     assert reflow.run(cfg.data_dir, store, [m]) == 0             # put back on purpose: left alone
@@ -240,6 +242,29 @@ def test_answers_are_put_into_the_pages(tmp_path):
     reflow.keep(cache, 2, k, bad)
     assert reflow.answers(cache)[2]["tries"] == 2 and reflow.unasked(cfg.data_dir, store, [m]) == (0, 1)
     assert reflow.todo(store.page("x", 2)["data"], reflow.answers(cache)[2]) is None
+
+
+def test_one_page_is_put_back_by_the_number_readers_see(tmp_path, monkeypatch, capsys):
+    cfg, store, m = _library(tmp_path)
+    cut = page(blk(0, A), blk(1, B))
+    _, _, k = reflow.todo(cut)
+    for n in range(2):
+        store.save_page("x", n, copy.deepcopy(cut), 0.0, "haiku", "v1")
+        reflow.keep(reflow.cache_of(cfg.data_dir, "x"), n, k, answer((1, 1), (2, 3), (4, 4)))
+    assert reflow.run(cfg.data_dir, store, [m]) == 2
+    monkeypatch.setattr(reflow.library, "scan_all", lambda cfg, store: [m, dict(m, id="y", title="OTHER")])
+    args = ["--data-dir", str(tmp_path), "--dir", str(tmp_path)]
+    for wrong in (["--restore", "--page", "2"],             # a page of which issue?
+                  ["--only", "SAMPLE", "--page", "2"]):     # a page is named only to put it back
+        with pytest.raises(SystemExit):
+            reflow.main(args + wrong)
+    assert all(store.page("x", n)["data"]["meta"]["reflow"] == reflow.VERSION for n in range(2))
+    capsys.readouterr()
+    reflow.main(args + ["--restore", "--only", "sample", "--page", "2"])
+    assert "恢复了 1 页" in capsys.readouterr().out
+    assert store.page("x", 0)["data"]["meta"]["reflow"] == reflow.VERSION
+    back = store.page("x", 1)["data"]
+    assert back["blocks"] == cut["blocks"] and back["meta"]["reflow"] == reflow.OFF
 
 
 def test_a_page_translated_meanwhile_is_not_overwritten(tmp_path):
