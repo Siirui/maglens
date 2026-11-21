@@ -39,15 +39,18 @@ def available(m: dict) -> bool:
 
 
 class Store:
-    def __init__(self, path: Path, pages_dir: Path | None = None):
+    def __init__(self, path: Path, pages_dir: Path | None = None, recover: bool = True):
+        """`recover=False`: for a tool that runs beside whatever is translating (pages in "running" are
+        somebody's work in progress, not the leftovers of a crash)."""
         self.pages_dir = pages_dir  # pre-rendered page images (published deployments have no PDFs)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(str(path), check_same_thread=False, timeout=30)
         self._db.row_factory = sqlite3.Row
         self._db.executescript(SCHEMA)
-        # A crashed run may leave pages stuck in "running".
-        self._db.execute("UPDATE pages SET status='error', error='interrupted' "
-                         "WHERE status IN ('running','queued')")
+        if recover:
+            # A crashed run may leave pages stuck in "running".
+            self._db.execute("UPDATE pages SET status='error', error='interrupted' "
+                             "WHERE status IN ('running','queued')")
         self._db.commit()
 
     def _q(self, sql: str, args=(), one=False, commit=False):
@@ -127,6 +130,18 @@ class Store:
                 "model=excluded.model, prompt_ver=excluded.prompt_ver, updated=excluded.updated",
                 (mag_id, page, "done", json.dumps(data, ensure_ascii=False), None, cost, model,
                  prompt_ver, time.time()), commit=True)
+
+    def set_page_data(self, mag_id: str, page: int, data: dict, updated: float, boxfix=None) -> bool:
+        """Replace a finished page's data as it is (same translation, boxes corrected offline), unless the
+        page changed since it was read: translated again (`updated` is the value that came with it), or
+        its boxes corrected or put back by another run (`boxfix`: its meta["boxfix"] as it was read).
+        -> whether it was written"""
+        with self._lock:
+            cur = self._db.execute("UPDATE pages SET data=? WHERE mag_id=? AND page=? AND status='done' "
+                                   "AND updated IS ? AND json_extract(data, '$.meta.boxfix') IS ?",
+                                   (json.dumps(data, ensure_ascii=False), mag_id, page, updated, boxfix))
+            self._db.commit()
+            return cur.rowcount == 1
 
     def all_pages(self, mag_id: str) -> list[dict]:
         rows = self._q("SELECT * FROM pages WHERE mag_id=? AND status='done' ORDER BY page",

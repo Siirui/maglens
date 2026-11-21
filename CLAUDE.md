@@ -23,6 +23,7 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   library.py        扫描杂志目录，按文件内容识别同一本杂志
   render.py         PDF → PNG
   publish.py        导出部署包 dist/（WebP 三档 360/1600/2400 + 精简库）
+  boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
 web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html
 deploy/             Caddyfile、systemd 服务、setup.sh（仅 Ubuntu）、sync.sh
 tests/              test_access.py（权限）、test_pipeline.py（流程）；fake_claude / fake_client 回放响应
@@ -38,6 +39,7 @@ python -m pyflakes maglens tests run.py    # 必须无警告
 python run.py --manual                     # 本机只读预览 → http://127.0.0.1:8765/
 python run.py --mock --dir <测试目录>       # 只用 PDF 文字层调界面
 python tests/make_sample.py x.pdf          # 生成 3 页测试杂志
+python -m maglens.boxfix                   # 校正新翻页面的文字框（导出时也会自动做）
 python -m maglens.publish --out ~/.maglens/dist
 deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （真实地址见 docs/PRIVATE.md）
 ```

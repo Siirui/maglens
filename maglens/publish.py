@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import library, news, render
+from . import boxfix, library, news, render
 from .config import load_config
 from .server import WIDTHS
 from .store import SCHEMA, Store, available
@@ -61,6 +61,8 @@ def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ())
             data = row["data"] or {}
             meta = data.get("meta") or {}
             meta.pop("usage", None)
+            meta.pop("bbox_model", None)    # the boxes before maglens.boxfix: only needed to redo it
+            meta.pop("boxfix", None)
             data["meta"] = meta
             data.pop("new_terms", None)
             db.execute("INSERT INTO pages (mag_id,page,status,data,error,cost,model,prompt_ver,updated) "
@@ -128,6 +130,12 @@ def main(argv=None):
             made = sum(pool.map(lambda j: render_webp(pdf, j[0], j[1], d / f"{j[0]:04d}_{j[1]}.webp"), jobs))
         size = sum(f.stat().st_size for f in d.iterdir()) / 1e6
         print(f"{m['title'].strip()}: {m['pages']} 页，新渲染 {made} 张，{size:.0f} MB，{time.time() - t0:.0f}s")
+    # Pages translated since the last time get their text boxes corrected (only where the helper has been
+    # built: see maglens.boxfix). It is a nicety: whatever goes wrong there, the export goes on.
+    try:
+        boxfix.run(cfg.data_dir, src, ship, out / "pages", build=False, say=lambda line: print("文字框 · " + line))
+    except Exception as e:  # noqa: BLE001
+        print(f"文字框这次没校正（不影响导出）：{type(e).__name__}: {e}")
     build_db(src, ship, out / "maglens.sqlite3", names)
     news_count, news_imgs = news.sync_news(cfg.data_dir / "news", out / "news")
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
