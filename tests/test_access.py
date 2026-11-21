@@ -1822,8 +1822,9 @@ def test_news_rate_limit(libdir, tmp_path):
     assert amy.get("/api/news/2026-11-18").status_code == 429
     assert boss.get("/api/news/2026-11-18").status_code == 200
     assert news.valid_date("2026-11-18") and not news.valid_date("../2026-11-18")
-    # All six Japanese fashion style headings map to their dedicated layout kinds
+    # All Japanese fashion style headings + the drops section map to their dedicated layout kinds
     for heading, expected in (
+        ("本周发售 · 活动", "drops"),
         ("都市极简 · 质感静奢", "quiet_craft"),
         ("质感工艺 · 静奢选物", "quiet_craft"),
         ("City Boy · 都市通勤", "city_boy"),

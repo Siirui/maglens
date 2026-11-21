@@ -1716,7 +1716,7 @@ function renderNewsIssue(issue, issues) {
   $("#news-head").innerHTML = `<header class="nh">
     <div class="nh-top">
       <span class="nh-stamp">TOKYO DISPATCH</span>
-      <span class="nh-sub">日潮速报 · ${secs.length} 大风格 · ${issue.item_count} 篇精选 · 点击图片全屏看高清原图</span>
+      <span class="nh-sub">日潮速报 · ${secs.length} 个栏目 · ${issue.item_count} 篇精选 · 点击图片全屏看高清原图</span>
       ${issues.length > 1 ? `<div class="nh-sel-wrap"><select id="news-sel" aria-label="切换期号">${
         issues.map(i => `<option value="${esc(i.date)}"${i.date === date ? " selected" : ""}>${esc(fmtNewsDate(i.date))}（${i.item_count} 篇）</option>`).join("")
       }</select></div>` : ""}
@@ -1781,7 +1781,7 @@ function renderNewsIssue(issue, issues) {
           : "";
         for (const extra of imgs.slice(2)) regImg(extra, lead);
         const featTag = sec.kind === "avant_designer" ? "RUNWAY & DESIGN" : sec.kind === "quiet_craft" ? "CRAFT PICK" : "LEAD PICK";
-        inner += `<article class="ndrop-lead">${media}<div class="ndrop-lead-body">
+        inner += `<article class="ndrop-lead${media ? "" : " no-media"}">${media}<div class="ndrop-lead-body">
           <span class="nfeat-k">${featTag}</span>
           <h3>${titleLink(lead)}</h3>
           ${lead.body ? `<p class="nbody">${txt(lead.body)}</p>` : ""}

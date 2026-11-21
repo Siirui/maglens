@@ -692,6 +692,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   display: grid; grid-template-columns: 1.35fr 1fr; background: var(--paper);
   border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 24px;
 }
+.ndrop-lead.no-media { grid-template-columns: 1fr; }
 .ndrop-lead-media { display: grid; gap: 2px; background: var(--line); min-height: 320px; }
 .ndrop-lead-media.two { grid-template-columns: 1.75fr 1fr; }
 .ndrop-lead-media .nphoto { height: 100%; min-height: 280px; }
