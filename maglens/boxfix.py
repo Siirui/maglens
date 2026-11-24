@@ -319,6 +319,11 @@ def helper(data_dir: Path, build: bool = True) -> Path | None:
     return exe
 
 
+def lines_file(data_dir: Path, mag_id: str) -> Path:
+    """Where the recognised lines of an issue's pages are kept."""
+    return data_dir / "ocr" / f"ocr_{mag_id}.jsonl"
+
+
 def cached_lines(cache: Path) -> dict[int, list[dict]]:
     out: dict[int, list[dict]] = {}
     if cache.exists():
@@ -463,7 +468,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         if not rows:
             continue
         stuck = False
-        cache = data_dir / "ocr" / f"ocr_{m['id']}.jsonl"
+        cache = lines_file(data_dir, m["id"])
         if redo:
             forget_unread(cache)
         try:

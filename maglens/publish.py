@@ -141,9 +141,10 @@ def main(argv=None):
         boxfix.run(cfg.data_dir, src, ship, out / "pages", build=False, say=lambda line: print("文字框 · " + line))
     except Exception as e:  # noqa: BLE001
         print(f"文字框这次没校正（不影响导出）：{type(e).__name__}: {e}")
-    # Which pages are one picture across both: looked for once per issue, in the images just made.
+    # Which pages are one picture across both: looked for once per issue, in the images just made (and
+    # in the page numbers among the text boxfix has just read).
     try:
-        if spreads.run(src, ship, out / "pages", say=lambda line: print("跨页 · " + line)) is None:
+        if spreads.run(src, ship, out / "pages", say=lambda line: print("跨页 · " + line), data_dir=cfg.data_dir) is None:
             print("跨页这次没找（本机没装 numpy，不影响导出）")
     except Exception as e:  # noqa: BLE001
         print(f"跨页这次没找（不影响导出）：{type(e).__name__}: {e}")

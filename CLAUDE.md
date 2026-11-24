@@ -25,7 +25,7 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   publish.py        导出部署包 dist/（WebP 三档 360/1600/2400 + 精简库）
   boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
   reflow.py         把换栏时被切断的段落接回去（cli_runner --reflow 问模型，这里校验并写进页面）
-  spreads.py        找出哪些相邻两页是同一张照片（跨页）和装订方向：只看导出的页面图，离线、不调用模型，需要 numpy（只在本机）
+  spreads.py        找出哪些相邻两页是跨页（对开、且有图跨过订口）和装订方向：看导出的页面图，哪两页对开靠 boxfix 存下的页码判断；离线、不调用模型，需要 numpy（只在本机）
 web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html
 deploy/             Caddyfile、systemd 服务、setup.sh（仅 Ubuntu）、sync.sh
 tests/              test_access.py（权限）、test_pipeline.py（流程）；fake_claude / fake_client 回放响应

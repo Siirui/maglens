@@ -1,4 +1,5 @@
 """maglens.spreads: which neighbouring pages are one picture printed across both."""
+import json
 import random
 import sys
 from pathlib import Path
@@ -86,6 +87,78 @@ def test_a_picture_across_half_the_height_is_a_spread(tmp_path):
     assert match < 0.6 and across > 0.3         # half the gutter does not match: the picture is what counts
 
 
+def band(d: Path, low: int, seed: int, binding="rb", tall=70):
+    """Two pages of text on a flat colour, with one strip of picture across the middle of both: pages
+    `low` and `low + 1`."""
+    one = picture(seed)
+    y = TOP + 380
+    for n, x in ((low, W if binding == "rb" else 0), (low + 1, 0 if binding == "rb" else W)):
+        im = text((40, 60, 120))
+        im.paste(one.crop((x, y, x + W, y + tall)), (0, y))
+        save(d, n, im)
+
+
+def numbered(numbers: dict[int, int]) -> dict[int, list[dict]]:
+    """The recognised text of pages that carry their number in the lower outer corner, as boxfix keeps it."""
+    return {n: [{"text": f"{v:03d}", "bbox": [0.04, 0.84, 0.08, 0.86]},
+                {"text": "この行は本文です、ページ番号ではありません 12", "bbox": [0.2, 0.4, 0.8, 0.42]}]
+            for n, v in numbers.items()}
+
+
+def test_between_facing_pages_a_narrow_picture_is_enough(tmp_path):
+    """A drawing across the middle of two pages of text: a spread where the two lie open side by side
+    ([5|6]: the issue's other spreads say which pages do), not one leaf further on."""
+    order = issue(tmp_path)
+    band(tmp_path, 5, 30)
+    got = spreads.find(tmp_path, order)
+    assert got["pairs"] == [[1, 2], [5, 6], [9, 10]]
+    match, across = spreads.scores(tmp_path, order)["rb"][5]
+    assert match > 0.9 and 0.03 < across < spreads.PICTURE         # (the flat colour matches; little of it is picture)
+    save(tmp_path, 5, text())
+    band(tmp_path, 6, 30)                                           # the same two pages, a leaf apart
+    assert spreads.find(tmp_path, order)["pairs"] == [[1, 2], [9, 10]]
+
+
+def test_the_printed_page_numbers_say_which_pages_face_each_other(tmp_path):
+    """Pages 3-8 are one picture from end to end, so every gutter among them matches. The scan left a
+    page out after page 2: by their numbers it is [4|5] and [6|7] that lie open side by side."""
+    order = issue(tmp_path, spreads_at=(1,))
+    wide = picture(40, 6)
+    for k in range(6):
+        save(tmp_path, 8 - k, wide.crop((k * W, 0, (k + 1) * W, H)))        # (bound on the right: 8 is leftmost)
+    got = spreads.find(tmp_path, order)
+    assert got["pairs"] == [[1, 2], [3, 4], [5, 6], [7, 8]] and not got["read"]     # nothing else to go by
+    lines = numbered({0: 1, 1: 2, 2: 3, **{n: n + 2 for n in range(3, 11)}})
+    got = spreads.find(tmp_path, order, lines=lines)
+    assert got["pairs"] == [[1, 2], [4, 5], [6, 7]] and got["read"]
+    # the numbers some of the pages show are enough, and a number that is not the page's own does no harm
+    some = {n: ln for n, ln in lines.items() if n in (1, 4, 5, 7, 8, 10)}
+    some[6] = [{"text": "#03", "bbox": [0.04, 0.84, 0.08, 0.86]}, {"text": "77", "bbox": [0.9, 0.1, 0.94, 0.12]}]
+    assert spreads.find(tmp_path, order, lines=some)["pairs"] == [[1, 2], [4, 5], [6, 7]]
+    # ... but one number alone does not part what the pictures show
+    assert spreads.find(tmp_path, order, lines=numbered({5: 7}))["pairs"] == [[1, 2], [3, 4], [5, 6], [7, 8]]
+
+
+def test_the_cover_is_no_part_of_a_spread(tmp_path):
+    issue(tmp_path)
+    low, high = halves(50, "rb")
+    save(tmp_path, 0, low)
+    save(tmp_path, 1, high)
+    assert spreads.find(tmp_path, [0, 1, 2, 3, 4])["pairs"] == []
+
+
+def test_numbers_at_the_edge_of_a_page():
+    def at(text, x=0.05, y=0.9):
+        return {"text": text, "bbox": [x - 0.02, y - 0.01, x + 0.02, y + 0.01]}
+    read = spreads.printed_numbers
+    assert read([at("046"), at("047")]) == {46, 47}                         # both numbers of an opening on one page
+    assert read([at("p.023"), at("FUDGE 030", 0.94, 0.98), at("page ［045］")]) == {23, 30, 45}
+    assert read([at("#03"), at("¥034"), at("8/9"), at("1.5"), at("2026年"), at("12:30"), at("1,200")]) == set()
+    assert read([at("12", 0.5, 0.5), at("これは本文の一行です、ページ番号ではない 34")]) == set()     # mid-page; a line of text
+    assert read([at("7", 0.5, 0.85)]) == set() and read([at("7", 0.5, 0.85)], trim=(0.0, 0.1)) == {7}
+    assert read(None) == set() and read([{"text": "5"}]) == set()
+
+
 def test_the_papers_own_margin_is_not_cut_off(tmp_path):
     """Scans without a band: the white above and below the text of most pages is the page itself."""
     order = issue(tmp_path, bands=False)
@@ -146,3 +219,12 @@ def test_issues_are_looked_at_once_and_published(tmp_path):
     publish.build_db(store, mags, out)
     pub = Store(out)
     assert pub.spreads("a") == store.spreads("a") and pub.spreads("b") is None
+    # an issue looked at before its pages' text was read is looked at once more when there is text
+    data = tmp_path / "data"
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0 and not store.spreads("a")["read"]
+    (data / "ocr").mkdir(parents=True)
+    kept = [json.dumps({"page": n, "lines": ln}) for n, ln in numbered({n: n + 1 for n in range(11)}).items()]
+    (data / "ocr" / "ocr_a.jsonl").write_text("\n".join(kept) + "\n", encoding="utf-8")
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1 and store.spreads("a")["read"]
+    assert store.spreads("a")["pairs"] == [[1, 2], [9, 10]]
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0

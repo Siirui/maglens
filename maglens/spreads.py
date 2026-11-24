@@ -4,11 +4,18 @@
 
 Looks at the page images already exported (<data dir>/dist/pages, 1600 px wide) and calls no model: the
 strip along the inner edge of two neighbouring pages is compared row by row, and where both carry picture
-(not paper) in matching colours that are not just one flat colour, over a good part of the page's height,
-the picture runs across the gutter. It need not fill the page: a picture across the upper half, with
-something else below it on each page, is a spread too. Two pages that only share a background colour, a
-header band or the rules of a table are not one. The same pass tells which side the issue is bound on (whether the lower
-page number sits on the right) and how much of each image is the grey band above and below the page.
+(not paper) in matching colours that are not just one flat colour, the picture runs across the gutter.
+It need not fill the page: a picture across the upper half, with something else below it on each page, is
+a spread too, and so is a band of drawing across the middle of two pages of text. Two pages that only
+share a background colour, a header band or the rules of a table are not one.
+
+How little is enough depends on whether the two pages lie open side by side at all, and that the pictures
+alone do not tell: pages of one template match their neighbour on either side. The printed page numbers
+do (see facing), read from the text boxfix keeps of every page (<data dir>/ocr); between two pages that
+face each other a narrow picture is enough, between two that do not nothing is.
+
+The same pass tells which side the issue is bound on (whether the lower page number sits on the right)
+and how much of each image is the grey band above and below the page.
 
 The result is kept in the library's database (table `spreads`) and goes into the published one. It is
 worked out once per issue, on export. Needs numpy, here only: the server never runs this.
@@ -16,19 +23,23 @@ worked out once per issue, on export. Needs numpy, here only: the server never r
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import importlib.util
 import math
+import re
 from pathlib import Path
 
-from . import library
+from . import boxfix, library
 from .config import load_config
 from .store import Store
 
-VERSION = 2                     # of the rules below; issues looked at with another version are looked at again
+VERSION = 3                     # of the rules below; issues looked at with another version are looked at again
 WIDTH = 1600                    # the exported size the rules were tuned on
 SKIP, K, TOL = 6, 12, 20.0      # px left out at the very edge, strip width, colour tolerance (0-255)
-PICTURE = 0.12                  # of the page's height: how much picture has to run across the gutter
-MATCH = 0.35                    # of the gutter that carries anything: how much has to match (see is_picture)
+PICTURE = 0.12                  # of the page's height: a picture that surely runs across the gutter ...
+MATCH = 0.35                    # ... and of the gutter that carries anything, how much has to match (see is_picture)
+LESS, LESS_MATCH = 0.03, 0.2    # the same two, for what is enough between pages that face each other (see is_spread)
+NUMBER, SWITCH, LOOSE = 1.5, 3.5, 1.0   # see facing
 
 
 def _strips(image: Path, trim=(0.0, 0.0)):
@@ -67,19 +78,19 @@ def gutter(a, b) -> tuple[float, float]:
     h = min(len(a), len(b))
     a, b = _blur(a[:h]), _blur(b[:h])
     best = (0.0, 0.0)
-    for s in range(-8, 9, 2):   # scans are not aligned to the pixel
+    for s in range(-8, 9, 2):   # scans are not aligned to the pixel: where the most picture runs across
         x, y = (a[s:], b[:h - s]) if s >= 0 else (a[:h + s], b[-s:])
         ix, iy = _ink(x), _ink(y)
         either = ix | iy
-        if either.mean() < 0.12:
+        if either.mean() < 0.02:        # paper on both sides
             continue
         match = ix & iy & (np.abs(x - y).mean(axis=1) < TOL)
         cont = float(match.sum() / either.sum())
-        if cont > best[0]:
-            pict = 0.0
-            if match.sum() > 20:
-                flat = np.median(x[match], axis=0)
-                pict = float((match & (np.abs(x - flat).mean(axis=1) > 14)).sum() / len(x))
+        pict = 0.0
+        if match.sum() > 12:
+            flat = np.median(x[match], axis=0)
+            pict = float((match & (np.abs(x - flat).mean(axis=1) > 14)).sum() / len(x))
+        if (pict, cont) > (best[1], best[0]):
             best = (cont, pict)
     return best
 
@@ -90,6 +101,97 @@ def is_picture(score) -> bool:
     the whole library (2026-11): from 0.35 up nearly all are one picture; under it, half are two
     photographs of one place that happen to share colours, and nothing tells those from the rest."""
     return score[0] >= MATCH and score[1] >= PICTURE
+
+
+def is_spread(score) -> bool:
+    """`score`: what `gutter` made of two pages known to face each other (see facing). Then far less is
+    enough: a drawing across the middle of two pages of text takes a twentieth of their height.
+    Looked at on the whole library (2026-11): of the facing pages this takes on top of the sure ones,
+    most are laid out as one, some are two photographs side by side or two pages of one template (which
+    lie open side by side in print as well), hardly any are unrelated. With less than this, as many
+    pages that do not face each other match as pages that do: chance."""
+    return score[0] >= LESS_MATCH and score[1] >= LESS
+
+
+# A page number stands alone or next to a word ("p.023", "FUDGE 030", "page [045]"). Not "#03", "8/9", "¥034", "1.5".
+_NUMBER = re.compile(r"(?<![\d#/:,¥$+~×*\-])(?<![^pP]\.)(?<!^\.)\d{1,3}(?![\d/:%~\-年月日円号時分]|[.,]\d)")
+
+
+def printed_numbers(lines, trim=(0.0, 0.0)) -> set[int]:
+    """What may be a page's printed number: the numbers in the short lines at its edge. `lines`: the
+    page's recognised text as boxfix keeps it ({"text", "bbox": [x0, y0, x1, y1] as shares of the image}).
+    Both numbers of an opening printed on one page come out both; so does a caption's number or a house
+    number. What is not the page's number does not run on with the pages: facing sorts that out."""
+    out: set[int] = set()
+    span = max(1e-6, 1 - trim[0] - trim[1])
+    for ln in lines or ():
+        t, b = str(ln.get("text") or "").strip(), ln.get("bbox") or ()
+        if len(b) != 4 or not 0 < len(t) <= 14:
+            continue
+        x, y = (b[0] + b[2]) / 2, ((b[1] + b[3]) / 2 - trim[0]) / span
+        if min(x, 1 - x) < 0.13 or min(y, 1 - y) < 0.1:
+            out.update(v for v in (int(m.group()) for m in _NUMBER.finditer(t)) if 0 < v < 600)
+    return out
+
+
+def _says(score) -> float:
+    """How much a gutter speaks for its two pages facing each other (in the units of NUMBER and SWITCH)."""
+    cont, pict = score
+    if cont >= 0.6 and pict >= 0.3:
+        return 4.0
+    if is_picture(score):
+        return 2.5
+    return 1.0 if cont >= 0.5 and pict >= 0.05 else 0.0
+
+
+def facing(numbers: list[set[int]] | None, scs: list) -> list[bool]:
+    """For every two pages that follow each other: do they lie open side by side?
+
+    A leaf carries an odd number on its front and the next even one on its back, so two pages face each
+    other when the first carries an even number and the second the one after it, whichever side the issue
+    is bound on. `numbers[i]`: the numbers found at the edge of the i-th page (see printed_numbers), or
+    None when no text was recognised. Few pages show their number, and scans leave pages out and put pages
+    in, so one pass along the issue settles for every page how far its number is from its place: the
+    distance most pages around it agree on (NUMBER for each page that shows it), changing where enough
+    pages say so (SWITCH: about three). A number that is not the page's own does not keep in step, and
+    one page's number weighs less than a sure spread: where both numbers of an opening are printed on one
+    page and only the higher one was read, it speaks for the wrong page.
+    The pictures have a say too (`scs`, see _says): a sure spread speaks against the numbering that would
+    part it. That decides where the numbers are silent: among the advertisements before the first numbered
+    page and after the last (LOOSE: one sure spread turns it), and in an issue without any numbers, where
+    every sure spread stands as it did before the numbers were read.
+    The cover faces nothing."""
+    n = len(scs) + 1
+    numbers = numbers if numbers and len(numbers) == n else [set()] * n
+    says = [_says(s) for s in scs]
+    if says:
+        says[0] = 0.0
+    total = Counter(v - i for i, vs in enumerate(numbers) for v in vs)
+    real = {d for d, c in total.items() if c >= 5}
+    states = sorted(real | {d + 1 for d in real} | {0, 1})          # (d + 1: the same numbering, a page on)
+    told = [i for i, vs in enumerate(numbers) if any(v - i in real for v in vs)]
+    first, last = (told[0], told[-1]) if told else (n, -1)
+    best = {d: (NUMBER if d in numbers[0] else 0.0) + (0.01 if d % 2 else 0.0) for d in states}     # (pages 2|3 face)
+    back: list[dict[int, int]] = [{}]
+    for i in range(1, n):
+        here = {v - i for v in numbers[i]}
+        top = max(best, key=best.get)
+        move = best[top] - (SWITCH if first < i <= last else LOOSE) - says[i - 1]
+        now, came = {}, {}
+        for d in states:
+            stay = best[d] - (0.0 if (i - 1 + d) % 2 == 0 else says[i - 1])
+            now[d], came[d] = (stay, d) if stay >= move or d == top else (move, top)
+            if d in here:
+                now[d] += NUMBER
+        best = now
+        back.append(came)
+    d = max(best, key=best.get)
+    path = [0] * n
+    for i in range(n - 1, 0, -1):
+        path[i] = d
+        d = back[i][d]
+    path[0] = d
+    return [i > 0 and path[i] == path[i + 1] and (i + path[i]) % 2 == 0 for i in range(n - 1)]
 
 
 def _trim(images: list[Path]) -> list[float]:
@@ -157,26 +259,25 @@ def binding_of(own: list[float], series: list[float]) -> str:
     return "lb" if series[1] > 1.5 * series[0] and series[1] >= 1 else "rb"
 
 
-def pairs_of(sc: dict, binding: str, order: list[int]) -> list[list[int]]:
-    """[[first page, second page], ...]. A page is in one spread only: the surest first. (Which pages face
-    each other cannot be told from their numbers: scans leave pages out.)"""
+def pairs_of(sc: dict, binding: str, order: list[int], numbers: list[set[int]] | None = None) -> list[list[int]]:
+    """[[first page, second page], ...]: the pages that face each other (see facing) and have a picture
+    across their gutter (see is_spread). A page faces one other page, so it is in one spread only.
+    `numbers`: what is printed at the edge of each page of `order`, when the pages' text is at hand."""
     scs = sc[binding]
-    out, used = [], set()
-    for i in sorted((i for i, s in enumerate(scs) if is_picture(s)), key=lambda i: (-scs[i][1], -scs[i][0])):
-        if i not in used and i + 1 not in used:
-            out.append([order[i], order[i + 1]])
-            used.update((i, i + 1))
-    return sorted(out)
+    return [[order[i], order[i + 1]] for i, face in enumerate(facing(numbers, scs)) if face and is_spread(scs[i])]
 
 
-def look(pages_dir: Path, order: list[int]) -> dict | None:
+def look(pages_dir: Path, order: list[int], lines: dict[int, list[dict]] | None = None) -> dict | None:
     """What an issue's page images say, whichever side it turns out to be bound on:
-    {"trim": [top, bottom], "w": [for right, for left], "sides": {"rb": pairs, "lb": pairs}}.
-    None when an image is missing."""
+    {"trim": [top, bottom], "w": [for right, for left], "sides": {"rb": pairs, "lb": pairs}, "read": ...}.
+    `lines`: {page: its recognised text} as boxfix keeps it; "read" says whether there was any (an issue
+    looked at without is looked at again once there is). None when an image is missing."""
     sc = scores(pages_dir, order)
     if sc is None:
         return None
-    return {"trim": sc["trim"], "w": weights(sc), "sides": {k: pairs_of(sc, k, order) for k in ("rb", "lb")}}
+    numbers = [printed_numbers(lines.get(n), sc["trim"]) for n in order] if lines else None
+    return {"trim": sc["trim"], "w": weights(sc), "read": bool(lines),
+            "sides": {k: pairs_of(sc, k, order, numbers) for k in ("rb", "lb")}}
 
 
 def settle(got: dict, series: list[float]) -> dict:
@@ -185,17 +286,22 @@ def settle(got: dict, series: list[float]) -> dict:
     return {**got, "binding": binding, "pairs": got["sides"][binding]}
 
 
-def find(pages_dir: Path, order: list[int], series: list[float] = (0.0, 0.0)) -> dict | None:
+def find(pages_dir: Path, order: list[int], series: list[float] = (0.0, 0.0),
+         lines: dict[int, list[dict]] | None = None) -> dict | None:
     """-> {"binding": "rb" | "lb", "pairs": [[first page, second page], ...], "trim": [top, bottom], ...},
-    or None when an image is missing. `series`: what the magazine's other issues say (see binding_of)."""
-    got = look(pages_dir, order)
+    or None when an image is missing. `series`: what the magazine's other issues say (see binding_of).
+    `lines`: see look."""
+    got = look(pages_dir, order, lines)
     return got and settle(got, [got["w"][0] + series[0], got["w"][1] + series[1]])
 
 
-def run(store: Store, mags: list[dict], pages_dir: Path, redo: bool = False, say=None) -> int | None:
+def run(store: Store, mags: list[dict], pages_dir: Path, redo: bool = False, say=None,
+        data_dir: Path | None = None) -> int | None:
     """Look for spreads in every issue of `mags` not looked at yet. -> issues looked at, or None when numpy
     is not installed. An issue looked at before is not looked at again, but what the magazine's issues say
-    together may by now put it on the other side: then it is turned over."""
+    together may by now put it on the other side: then it is turned over. `data_dir`: where boxfix keeps
+    the pages' recognised text (the printed page numbers are read from it, see facing); an issue looked at
+    before its pages were read is looked at once more."""
     if importlib.util.find_spec("numpy") is None:
         return None
     from .server import inserted_pages     # the same pages the reader leaves out
@@ -205,11 +311,16 @@ def run(store: Store, mags: list[dict], pages_dir: Path, redo: bool = False, say
     kept = {i: k for i, k in kept.items() if k.get("v") == VERSION and isinstance(k.get("sides"), dict)}
     looked = {}
     for m in mags:
-        if m["id"] in kept and not redo:
+        lines = None
+        if not redo and kept.get(m["id"], {}).get("read"):
+            continue
+        if data_dir is not None:
+            lines = boxfix.cached_lines(boxfix.lines_file(data_dir, m["id"]))
+        if m["id"] in kept and not redo and not lines:
             continue
         skip = set(inserted_pages(store, m["id"]))
         try:
-            got = look(pages_dir / m["id"], [p for p in range(m["pages"]) if p not in skip])
+            got = look(pages_dir / m["id"], [p for p in range(m["pages"]) if p not in skip], lines)
         except Exception as e:  # noqa: BLE001 - an image that cannot be read: that issue only, and say so
             say(f"{m['title'].strip()}：页面图读不了，这一期的跨页没找（{type(e).__name__}: {e}）"[:200])
             continue
@@ -244,7 +355,7 @@ def main(argv=None):
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
     pages_dir = Path(a.pages).expanduser() if a.pages else cfg.data_dir / "dist" / "pages"
-    n = run(store, mags, pages_dir, redo=a.redo, say=print)
+    n = run(store, mags, pages_dir, redo=a.redo, say=print, data_dir=cfg.data_dir)
     if n is None:
         raise SystemExit("需要 numpy：pip install numpy")
     print(f"完成：看了 {n} 期。")
