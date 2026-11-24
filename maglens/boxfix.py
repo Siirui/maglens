@@ -326,8 +326,8 @@ def lines_file(data_dir: Path, mag_id: str) -> Path:
 
 def cached_lines(cache: Path) -> dict[int, list[dict]]:
     out: dict[int, list[dict]] = {}
-    if cache.exists():
-        for line in cache.read_text(encoding="utf-8").split("\n"):
+    if cache.exists():      # (errors: a record cut off in the middle of a character is one bad line, not a bad file)
+        for line in cache.read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 r = json.loads(line)
                 out[int(r["page"]) if "page" in r else int(Path(r["path"]).name[:4])] = r["lines"]
@@ -341,7 +341,7 @@ def forget_unread(cache: Path):
     if not cache.exists():
         return
     kept, dropped = [], 0
-    for line in cache.read_text(encoding="utf-8").split("\n"):
+    for line in cache.read_text(encoding="utf-8", errors="replace").split("\n"):
         try:
             unread = bool(json.loads(line).get("skip"))
         except (ValueError, AttributeError):

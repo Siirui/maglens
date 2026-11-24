@@ -69,6 +69,13 @@ def _ink(x):                    # not paper: darker than white, or coloured
     return (x.min(axis=1) < 232) | (np.ptp(x, axis=1) > 14)
 
 
+def _rank(score) -> tuple:
+    """Which of two ways to lay the strips against each other counts: the one with more picture across,
+    but not at the price of the match that makes it a spread (in a photograph rows a few pixels apart
+    are much alike, so several shifts come out with the same picture and a little more or less match)."""
+    return is_picture(score), is_spread(score), score[1], score[0]
+
+
 def gutter(a, b) -> tuple[float, float]:
     """a: right edge of the page shown on the left, b: left edge of the page shown on the right.
     -> (share of the inked gutter that matches, share of the page's height where a picture runs across:
@@ -78,7 +85,7 @@ def gutter(a, b) -> tuple[float, float]:
     h = min(len(a), len(b))
     a, b = _blur(a[:h]), _blur(b[:h])
     best = (0.0, 0.0)
-    for s in range(-8, 9, 2):   # scans are not aligned to the pixel: where the most picture runs across
+    for s in range(-8, 9, 2):   # scans are not aligned to the pixel (see _rank)
         x, y = (a[s:], b[:h - s]) if s >= 0 else (a[:h + s], b[-s:])
         ix, iy = _ink(x), _ink(y)
         either = ix | iy
@@ -90,7 +97,7 @@ def gutter(a, b) -> tuple[float, float]:
         if match.sum() > 12:
             flat = np.median(x[match], axis=0)
             pict = float((match & (np.abs(x - flat).mean(axis=1) > 14)).sum() / len(x))
-        if (pict, cont) > (best[1], best[0]):
+        if _rank((cont, pict)) > _rank(best):
             best = (cont, pict)
     return best
 
@@ -125,10 +132,13 @@ def printed_numbers(lines, trim=(0.0, 0.0)) -> set[int]:
     out: set[int] = set()
     span = max(1e-6, 1 - trim[0] - trim[1])
     for ln in lines or ():
-        t, b = str(ln.get("text") or "").strip(), ln.get("bbox") or ()
-        if len(b) != 4 or not 0 < len(t) <= 14:
+        try:
+            t, b = str(ln.get("text") or "").strip(), ln.get("bbox") or ()
+            if len(b) != 4 or not 0 < len(t) <= 14:
+                continue
+            x, y = (b[0] + b[2]) / 2, ((b[1] + b[3]) / 2 - trim[0]) / span
+        except (AttributeError, TypeError):     # not a line as boxfix writes them: nothing to read from it
             continue
-        x, y = (b[0] + b[2]) / 2, ((b[1] + b[3]) / 2 - trim[0]) / span
         if min(x, 1 - x) < 0.13 or min(y, 1 - y) < 0.1:
             out.update(v for v in (int(m.group()) for m in _NUMBER.finditer(t)) if 0 < v < 600)
     return out
@@ -159,7 +169,8 @@ def facing(numbers: list[set[int]] | None, scs: list) -> list[bool]:
     The pictures have a say too (`scs`, see _says): a sure spread speaks against the numbering that would
     part it. That decides where the numbers are silent: among the advertisements before the first numbered
     page and after the last (LOOSE: one sure spread turns it), and in an issue without any numbers, where
-    every sure spread stands as it did before the numbers were read.
+    a sure spread stands unless the gutters on both sides of it are sure too (three in a row cannot all
+    be: the two outer ones outweigh the one between them).
     The cover faces nothing."""
     n = len(scs) + 1
     numbers = numbers if numbers and len(numbers) == n else [set()] * n
@@ -168,7 +179,7 @@ def facing(numbers: list[set[int]] | None, scs: list) -> list[bool]:
         says[0] = 0.0
     total = Counter(v - i for i, vs in enumerate(numbers) for v in vs)
     real = {d for d, c in total.items() if c >= 5}
-    states = sorted(real | {d + 1 for d in real} | {0, 1})          # (d + 1: the same numbering, a page on)
+    states = sorted(real | {d + k for d in real for k in (-1, 1)} | {0, 1})      # (a page left out, or put in)
     told = [i for i, vs in enumerate(numbers) if any(v - i in real for v in vs)]
     first, last = (told[0], told[-1]) if told else (n, -1)
     best = {d: (NUMBER if d in numbers[0] else 0.0) + (0.01 if d % 2 else 0.0) for d in states}     # (pages 2|3 face)
@@ -270,13 +281,13 @@ def pairs_of(sc: dict, binding: str, order: list[int], numbers: list[set[int]] |
 def look(pages_dir: Path, order: list[int], lines: dict[int, list[dict]] | None = None) -> dict | None:
     """What an issue's page images say, whichever side it turns out to be bound on:
     {"trim": [top, bottom], "w": [for right, for left], "sides": {"rb": pairs, "lb": pairs}, "read": ...}.
-    `lines`: {page: its recognised text} as boxfix keeps it; "read" says whether there was any (an issue
-    looked at without is looked at again once there is). None when an image is missing."""
+    `lines`: {page: its recognised text} as boxfix keeps it; "read" says of how many pages (an issue is
+    looked at again once more of its pages have been read). None when an image is missing."""
     sc = scores(pages_dir, order)
     if sc is None:
         return None
     numbers = [printed_numbers(lines.get(n), sc["trim"]) for n in order] if lines else None
-    return {"trim": sc["trim"], "w": weights(sc), "read": bool(lines),
+    return {"trim": sc["trim"], "w": weights(sc), "read": len(lines or ()),
             "sides": {k: pairs_of(sc, k, order, numbers) for k in ("rb", "lb")}}
 
 
@@ -301,7 +312,7 @@ def run(store: Store, mags: list[dict], pages_dir: Path, redo: bool = False, say
     is not installed. An issue looked at before is not looked at again, but what the magazine's issues say
     together may by now put it on the other side: then it is turned over. `data_dir`: where boxfix keeps
     the pages' recognised text (the printed page numbers are read from it, see facing); an issue looked at
-    before its pages were read is looked at once more."""
+    before its pages were read, or before all of them were, is looked at again."""
     if importlib.util.find_spec("numpy") is None:
         return None
     from .server import inserted_pages     # the same pages the reader leaves out
@@ -312,11 +323,12 @@ def run(store: Store, mags: list[dict], pages_dir: Path, redo: bool = False, say
     looked = {}
     for m in mags:
         lines = None
-        if not redo and kept.get(m["id"], {}).get("read"):
-            continue
         if data_dir is not None:
-            lines = boxfix.cached_lines(boxfix.lines_file(data_dir, m["id"]))
-        if m["id"] in kept and not redo and not lines:
+            try:
+                lines = boxfix.cached_lines(boxfix.lines_file(data_dir, m["id"]))
+            except OSError as e:    # that file only: the issue is looked at by its pictures
+                say(f"{m['title'].strip()}：页面文字读不了，这一期只按照片找跨页（{type(e).__name__}: {e}）"[:200])
+        if m["id"] in kept and not redo and len(lines or ()) <= int(kept[m["id"]].get("read") or 0):
             continue
         skip = set(inserted_pages(store, m["id"]))
         try:

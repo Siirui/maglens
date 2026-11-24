@@ -157,6 +157,20 @@ def test_numbers_at_the_edge_of_a_page():
     assert read([at("12", 0.5, 0.5), at("これは本文の一行です、ページ番号ではない 34")]) == set()     # mid-page; a line of text
     assert read([at("7", 0.5, 0.85)]) == set() and read([at("7", 0.5, 0.85)], trim=(0.0, 0.1)) == {7}
     assert read(None) == set() and read([{"text": "5"}]) == set()
+    assert read(["12", {"text": "12", "bbox": [None, 0, 1, 1]}, at("12")]) == {12}      # (not lines as boxfix writes them)
+
+
+def test_a_shift_that_makes_a_spread_is_not_given_up_for_a_little_more_picture():
+    """Two pages scanned a few pixels apart in height: the strips are compared at several shifts."""
+    import numpy as np
+    rnd = np.random.default_rng(7)
+    rows = rnd.integers(0, 256, size=(600, 3)).astype(np.float32).repeat(3, axis=0)     # a picture, 1800 rows
+    match, across = spreads.gutter(rows, np.roll(rows, 4, axis=0))                      # the other page sits 4 px lower
+    assert match > 0.9 and across > 0.9
+    rank = spreads._rank
+    assert rank((0.367, 0.303)) > rank((0.348, 0.3031))     # a hair more picture, but no longer a sure spread
+    assert rank((0.9, 0.05)) > rank((0.1, 0.06))            # ... or no longer one between facing pages
+    assert rank((0.5, 0.2)) > rank((0.6, 0.1)) and rank((0.6, 0.2)) > rank((0.5, 0.2))      # else: picture, then match
 
 
 def test_the_papers_own_margin_is_not_cut_off(tmp_path):
@@ -219,12 +233,26 @@ def test_issues_are_looked_at_once_and_published(tmp_path):
     publish.build_db(store, mags, out)
     pub = Store(out)
     assert pub.spreads("a") == store.spreads("a") and pub.spreads("b") is None
-    # an issue looked at before its pages' text was read is looked at once more when there is text
+    # an issue looked at before its pages' text was read is looked at again when there is text, and once
+    # more when the rest of its pages have been read
     data = tmp_path / "data"
     assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0 and not store.spreads("a")["read"]
     (data / "ocr").mkdir(parents=True)
-    kept = [json.dumps({"page": n, "lines": ln}) for n, ln in numbered({n: n + 1 for n in range(11)}).items()]
-    (data / "ocr" / "ocr_a.jsonl").write_text("\n".join(kept) + "\n", encoding="utf-8")
-    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1 and store.spreads("a")["read"]
+    kept = [json.dumps({"page": n, "lines": ln}, ensure_ascii=False) for n, ln in numbered({n: n + 1 for n in range(11)}).items()]
+    (data / "ocr" / "ocr_a.jsonl").write_text("\n".join(kept[:4]) + "\n", encoding="utf-8")
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1 and store.spreads("a")["read"] == 4
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0
+    raw = kept[4].encode("utf-8")                               # ... a record cut off in the middle of a character
+    cut = raw[:raw.index("本文".encode("utf-8")) + 1]
+    with pytest.raises(UnicodeDecodeError):
+        cut.decode("utf-8")
+    with (data / "ocr" / "ocr_a.jsonl").open("ab") as fh:
+        fh.write("\n".join(kept[5:]).encode("utf-8") + b"\n" + cut)
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1 and store.spreads("a")["read"] == 10
     assert store.spreads("a")["pairs"] == [[1, 2], [9, 10]]
     assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0
+    # a file that cannot be read at all: that issue goes by its pictures, the others are looked at as ever
+    (data / "ocr" / "ocr_c.jsonl").mkdir()
+    del said[:]
+    assert spreads.run(store, [mags[2], mags[0]], tmp_path / "pages", redo=True, say=said.append, data_dir=data) == 2
+    assert said[0].startswith("SAMPLE c：页面文字读不了") and store.spreads("c")["pairs"] == [[1, 2]]
