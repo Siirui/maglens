@@ -127,16 +127,35 @@ def test_the_printed_page_numbers_say_which_pages_face_each_other(tmp_path):
     for k in range(6):
         save(tmp_path, 8 - k, wide.crop((k * W, 0, (k + 1) * W, H)))        # (bound on the right: 8 is leftmost)
     got = spreads.find(tmp_path, order)
-    assert got["pairs"] == [[1, 2], [3, 4], [5, 6], [7, 8]] and not got["read"]     # nothing else to go by
+    assert got["pairs"] == [[1, 2], [3, 4], [5, 6], [7, 8]]         # nothing else to go by
     lines = numbered({0: 1, 1: 2, 2: 3, **{n: n + 2 for n in range(3, 11)}})
     got = spreads.find(tmp_path, order, lines=lines)
-    assert got["pairs"] == [[1, 2], [4, 5], [6, 7]] and got["read"]
+    assert got["pairs"] == [[1, 2], [4, 5], [6, 7]]
     # the numbers some of the pages show are enough, and a number that is not the page's own does no harm
     some = {n: ln for n, ln in lines.items() if n in (1, 4, 5, 7, 8, 10)}
     some[6] = [{"text": "#03", "bbox": [0.04, 0.84, 0.08, 0.86]}, {"text": "77", "bbox": [0.9, 0.1, 0.94, 0.12]}]
     assert spreads.find(tmp_path, order, lines=some)["pairs"] == [[1, 2], [4, 5], [6, 7]]
     # ... but one number alone does not part what the pictures show
     assert spreads.find(tmp_path, order, lines=numbered({5: 7}))["pairs"] == [[1, 2], [3, 4], [5, 6], [7, 8]]
+
+
+def test_where_nothing_says_which_pages_face_each_other_a_narrow_picture_is_not_enough(tmp_path):
+    order = list(range(11))
+    for n in order:
+        save(tmp_path, n, text())
+    band(tmp_path, 5, 30)
+    assert spreads.find(tmp_path, order)["pairs"] == []         # no numbers, no sure spread: [5|6] would be a guess
+    assert spreads.find(tmp_path, order, lines=numbered({n: n + 1 for n in order}))["pairs"] == [[5, 6]]
+    assert spreads.find(tmp_path, order, lines=numbered({n: n + 2 for n in order}))["pairs"] == []
+
+
+def test_a_few_numbered_pages_after_a_gap_are_enough():
+    """The scan left three pages out after the tenth, and only four pages follow: they go by their own numbers."""
+    numbers = [{n + 1} for n in range(10)] + [{14}, {15}, {16}, {17}]
+    face = spreads.facing(numbers, [(0.0, 0.0)] * 13)
+    assert [i for i, f in enumerate(face) if f] == [1, 3, 5, 7, 10, 12]     # 2|3 ... 8|9, then 14|15 and 16|17
+    assert not any(spreads.facing(None, [(0.0, 0.0)] * 13))                 # (nothing to go by: nothing said)
+    assert not any(spreads.facing([None] * 14, [(0.0, 0.0)] * 13))
 
 
 def test_the_cover_is_no_part_of_a_spread(tmp_path):
@@ -156,8 +175,13 @@ def test_numbers_at_the_edge_of_a_page():
     assert read([at("#03"), at("¥034"), at("8/9"), at("1.5"), at("2026年"), at("12:30"), at("1,200")]) == set()
     assert read([at("12", 0.5, 0.5), at("これは本文の一行です、ページ番号ではない 34")]) == set()     # mid-page; a line of text
     assert read([at("7", 0.5, 0.85)]) == set() and read([at("7", 0.5, 0.85)], trim=(0.0, 0.1)) == {7}
+    # the full-width forms recognised text is full of, and the other dashes
+    assert read([at("￥034"), at("＃03"), at("８／９"), at("12：30"), at("10〜20"), at("030–031"), at("３０％"), at("1，200")]) == set()
+    assert read([at("ｐ.045"), at("０４６")]) == {45, 46}
     assert read(None) == set() and read([{"text": "5"}]) == set()
-    assert read(["12", {"text": "12", "bbox": [None, 0, 1, 1]}, at("12")]) == {12}      # (not lines as boxfix writes them)
+    # not lines as boxfix writes them
+    assert read(["12", {"text": "12", "bbox": [None, 0, 1, 1]}, {"text": "12", "bbox": {"x": 0, "y": 0, "w": 1, "h": 1}}, at("12")]) == {12}
+    assert read(1) == set() and read({"text": "12"}) == set()
 
 
 def test_a_shift_that_makes_a_spread_is_not_given_up_for_a_little_more_picture():
@@ -236,19 +260,26 @@ def test_issues_are_looked_at_once_and_published(tmp_path):
     # an issue looked at before its pages' text was read is looked at again when there is text, and once
     # more when the rest of its pages have been read
     data = tmp_path / "data"
-    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0 and not store.spreads("a")["read"]
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0 and store.spreads("a")["text"] == 0
     (data / "ocr").mkdir(parents=True)
     kept = [json.dumps({"page": n, "lines": ln}, ensure_ascii=False) for n, ln in numbered({n: n + 1 for n in range(11)}).items()]
-    (data / "ocr" / "ocr_a.jsonl").write_text("\n".join(kept[:4]) + "\n", encoding="utf-8")
-    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1 and store.spreads("a")["read"] == 4
+    file = data / "ocr" / "ocr_a.jsonl"
+    file.write_text("\n".join(kept[:4]) + "\n", encoding="utf-8")
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1
+    assert store.spreads("a")["text"] == file.stat().st_size > 0
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0
+    # ... or read again: as many pages as before, other text
+    file.write_text("\n".join([*kept[:3], json.dumps({"page": 3, "lines": [], "skip": True})]) + "\n", encoding="utf-8")
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1
     assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0
     raw = kept[4].encode("utf-8")                               # ... a record cut off in the middle of a character
     cut = raw[:raw.index("本文".encode("utf-8")) + 1]
     with pytest.raises(UnicodeDecodeError):
         cut.decode("utf-8")
-    with (data / "ocr" / "ocr_a.jsonl").open("ab") as fh:
+    with file.open("ab") as fh:
         fh.write("\n".join(kept[5:]).encode("utf-8") + b"\n" + cut)
-    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1 and store.spreads("a")["read"] == 10
+    assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 1
+    assert store.spreads("a")["text"] == file.stat().st_size
     assert store.spreads("a")["pairs"] == [[1, 2], [9, 10]]
     assert spreads.run(store, mags[:1], tmp_path / "pages", data_dir=data) == 0
     # a file that cannot be read at all: that issue goes by its pictures, the others are looked at as ever
@@ -256,3 +287,4 @@ def test_issues_are_looked_at_once_and_published(tmp_path):
     del said[:]
     assert spreads.run(store, [mags[2], mags[0]], tmp_path / "pages", redo=True, say=said.append, data_dir=data) == 2
     assert said[0].startswith("SAMPLE c：页面文字读不了") and store.spreads("c")["pairs"] == [[1, 2]]
+    assert store.spreads("c")["text"] == 0 and store.spreads("a")["text"] == file.stat().st_size
