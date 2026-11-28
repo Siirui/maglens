@@ -5,7 +5,6 @@
 #
 # 要求：ssh 用户能免密 sudo（腾讯云/阿里云的 ubuntu 默认如此）。远端文件一律以 maglens 用户写入，
 # 所以服务读写数据库不会有权限问题。auth.json（账号）、feedback.jsonl（读者反馈）、access.jsonl(.1)（访问记录）、events.jsonl(.1)（读者行为）和 reading.json(.guests)（每个账号 / 游客读到哪一页）只在服务器上维护，不会被覆盖。
-# 上传数据不带删除，线上多出来的东西都留着；唯一的例外是日潮速报里重新导入后不再用的图（见最后一步）。
 set -euo pipefail
 HOST=${1:?用法: deploy/sync.sh user@server [标题关键字...]}
 shift
@@ -28,23 +27,40 @@ ssh "$HOST" "sudo -u maglens $APP/.venv/bin/pip install -q -r $APP/requirements.
 
 echo "== 上传页面图和数据库（增量）"
 rsync -az --stats --rsync-path "sudo -u maglens rsync" --exclude auth.json --exclude feedback.jsonl --exclude 'access.jsonl*' --exclude 'events.jsonl*' --exclude 'reading.json*' "$OUT"/ "$HOST:$DATA/" \
-  | grep -E "Number of files transferred|Total transferred file size" || true
+  | { grep -E "Number of files transferred|Total transferred file size" || true; }   # only grep may come up empty: a failed upload stops here
 
 echo "== 重启"
 ssh "$HOST" 'sudo systemctl restart maglens && sleep 1 && systemctl is-active maglens'
 
-# >>> prune-news（tests/test_sync_prune.py 单独拿这一段出来跑）
+# >>> prune-news  (tests/test_sync_prune.py runs this part on its own)
 echo "== 清理日潮速报里不再用的图"
-# 一期重新导入后图会换名字，旧文件线上没人引用了却还在（上面的上传不带删除）。只删「本机导出里有这一期
-# （有 issue.json）、却没有这个文件」的 .webp；本机没有的整期不动——下线一整期仍然要单独删。
-# 文件名只认导入时会起的那种（日期目录 / 字母数字下划线连字符 .webp）。这一步没做成不影响这次发布。
-if listed=$(ssh "$HOST" "sudo -u maglens sh -c 'cd $DATA/news 2>/dev/null && find . -mindepth 2 -maxdepth 2 -type f -name \"*.webp\" || true'"); then
-  stale=$(printf '%s\n' "$listed" | sed 's|^\./||' | { grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}/[A-Za-z0-9_-]+\.webp$' || true; } | while IFS= read -r f; do
-    if [ -f "$OUT/news/${f%%/*}/issue.json" ] && [ ! -e "$OUT/news/$f" ]; then printf '%s\n' "$f"; fi
-  done)
+# An issue imported again gives its changed pictures new names, and the upload above never deletes, so the old
+# files would stay on the server for good. A picture is removed only when all of these hold:
+#   - the local export has its issue (with an issue.json) but no longer has this file;
+#   - the issue.json now on the server does not mention it (a failed upload cannot cost a picture in use);
+#   - that issue.json is more than a day old (readers who have the issue open still get the old pictures,
+#     and a bad re-import can still be put back).
+# Issues the local export does not have are left alone: taking a whole issue down is still done by hand.
+# Only names an import can produce are looked at. If this step fails, the release itself is not affected.
+PRUNE_REMOTE='cd "$1" || exit 1
+gone() {
+  d=${1%%/*}; f=${1#*/}
+  [ -n "$(find "$d/issue.json" -mmin +1440 2>/dev/null)" ] || return 0
+  grep -qF "\"$f\"" "$d/issue.json" && return 0
+  rm -f -- "$1" && echo "$1"
+}'
+if listed=$(ssh "$HOST" "sudo -u maglens sh -c 'cd $DATA/news 2>/dev/null && find . -mindepth 2 -maxdepth 2 -type f || true'"); then
+  stale=$(printf '%s\n' "$listed" | sed 's|^\./||' \
+    | { grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}/[A-Za-z0-9_-]+\.(webp|jpg|jpeg|png)$' || true; } \
+    | while IFS= read -r f; do
+        if [ -f "$OUT/news/${f%%/*}/issue.json" ] && [ ! -e "$OUT/news/$f" ]; then printf '%s\n' "$f"; fi
+      done)
   if [ -z "$stale" ]; then echo "没有要清理的"
-  elif printf '%s\n' "$stale" | ssh "$HOST" "sudo -u maglens sh -c 'cd $DATA/news && xargs rm -f --'"; then
-    echo "删掉 $(printf '%s\n' "$stale" | wc -l | tr -d ' ') 个"
+  elif removed=$({ printf '%s\n' "$PRUNE_REMOTE"; printf '%s\n' "$stale" | sed 's/^/gone /'; echo true; } \
+      | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then
+    n=$(printf '%s' "$removed" | grep -c . || true)
+    kept=$(( $(printf '%s\n' "$stale" | wc -l) - n ))
+    echo "删掉 $n 个$([ "$kept" -gt 0 ] && echo "，另有 $kept 个先留着（这一期一天内改过，或线上还在用），以后同步时再删")"
   else echo "✗ 没删成，下次同步再试"; fi
 else
   echo "✗ 没读到线上的文件列表，这次不清理"
