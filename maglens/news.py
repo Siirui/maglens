@@ -48,8 +48,9 @@ def _size_at(path: str, stamp: int) -> tuple[int, int]:
     try:
         with Image.open(path) as im:
             w, h = im.size
-            # a photo stored on its side with a note to turn it: browsers show it turned
-            return (h, w) if im.getexif().get(0x0112) in (5, 6, 7, 8) else (w, h)
+            # a JPEG stored on its side with a note to turn it: browsers show it turned
+            turned = im.format in ("JPEG", "MPO") and im.getexif().get(0x0112) in (5, 6, 7, 8)
+            return (h, w) if turned else (w, h)
     except Exception:
         return 0, 0
 
@@ -272,7 +273,10 @@ def _section_kind(heading: str) -> tuple[str, str]:
 def _convert_to_webp(src: Path, dst: Path) -> bool:
     try:
         with Image.open(src) as im:
-            im = ImageOps.exif_transpose(im)   # a photo stored on its side with a note to turn it: turn it
+            try:
+                im = ImageOps.exif_transpose(im)   # a photo stored on its side with a note to turn it: turn it
+            except Exception:
+                pass                               # the note cannot be read: keep the picture as stored
             if im.mode not in ("RGB", "RGBA"):
                 im = im.convert("RGB")
             elif im.mode == "RGBA":
