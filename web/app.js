@@ -1778,13 +1778,23 @@ function renderNewsIssue(issue, issues) {
   }
 
   // Sections with varied magazine rhythms across the 6 style pillars
-  const renderPhotoCard = (item, cls, twoUp = false) => {
+  const renderPhotoCard = (item, cls, twoUp, order) => {
     const media = mediaHtml(item, cls === "ncard" ? "card" : cls === "nmedia" ? "media" : "brief", twoUp).html;
-    return `<article class="${cls}">${media}<div class="${cls}-body">
+    return `<article class="${cls}" style="order:${order}">${media}<div class="${cls}-body">
       <h3>${titleLink(item)}</h3>
       ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
       ${metaHtml(item)}
     </div></article>`;
+  };
+  // Cards are dealt out to `n` columns in turn (the 1st to the first column, the 2nd to the second, ...): each
+  // column stacks cards of their own heights (pictures differ in shape), and reading across the top still
+  // follows the issue's order. Every card carries its place (`order`) for the narrower layouts, where the
+  // columns dissolve (style.css). The cards are made in the issue's order first, so the full-screen view
+  // steps through the pictures in that order too.
+  const dealHtml = (gridCls, n, items, cls, twoUp) => {
+    const cards = items.map((it, i) => renderPhotoCard(it, cls, twoUp, i));
+    return `<div class="${gridCls} ncols">${Array.from({ length: n }, (_, c) =>
+      `<div class="ncol">${cards.filter((_, i) => i % n === c).join("")}</div>`).join("")}</div>`;
   };
 
   for (const sec of secs) {
@@ -1805,7 +1815,7 @@ function renderNewsIssue(issue, issues) {
           ${metaHtml(lead)}
         </div></article>`;
       }
-      if (rest.length) inner += `<div class="ndrop-grid">${rest.map(it => renderPhotoCard(it, "ncard", true)).join("")}</div>`;
+      if (rest.length) inner += dealHtml("ndrop-grid", 2, rest, "ncard", true);
     } else if (sec.kind === "shops" || sec.kind === "amekaji_ivy") {
       inner += `<div class="nshop-list">${sec.items.map(item => {
         const m = mediaHtml(item, "shop", false).html;
@@ -1817,12 +1827,12 @@ function renderNewsIssue(issue, issues) {
         </div></article>`;
       }).join("")}</div>`;
     } else if (sec.kind === "tech_outdoor") {
-      inner += `<div class="ndrop-grid">${sec.items.map(it => renderPhotoCard(it, "ncard", true)).join("")}</div>`;
+      inner += dealHtml("ndrop-grid", 2, sec.items, "ncard", true);
     } else if (sec.kind === "media") {
-      inner += `<div class="nmedia-grid">${sec.items.map(it => renderPhotoCard(it, "nmedia", false)).join("")}</div>`;
+      inner += dealHtml("nmedia-grid", 2, sec.items, "nmedia", false);
     } else {
       // city_boy, street_sneaker, briefs: crisp 3-column visual lookbook wall
-      inner += `<div class="nbrief-grid">${sec.items.map(it => renderPhotoCard(it, "nbrief", false)).join("")}</div>`;
+      inner += dealHtml("nbrief-grid", 3, sec.items, "nbrief", false);
     }
     html += `<section class="nsec" id="nsec-${esc(sec.id)}" data-sec-id="${esc(sec.id)}">
       <div class="nsec-head"><h2>${esc(sec.title)}</h2><span class="nsec-en">${en}</span></div>

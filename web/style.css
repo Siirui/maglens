@@ -723,12 +723,12 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   color: var(--accent);
 }
 .nbody { margin: 0; font-size: 14.5px; line-height: 1.8; color: var(--ink2); }
-/* Cards run down columns, each as tall as its own picture and text (pictures differ in shape, so a grid of
-   equal rows would leave holes under the short ones). */
-.ndrop-grid, .nmedia-grid { column-count: 2; column-gap: 22px; margin-bottom: -22px; }
-.nbrief-grid { column-count: 3; column-gap: 18px; margin-bottom: -18px; }
-.ndrop-grid > *, .nmedia-grid > * { break-inside: avoid; margin-bottom: 22px; }
-.nbrief-grid > * { break-inside: avoid; margin-bottom: 18px; }
+/* Card grids (.ndrop-grid, .nmedia-grid: two columns; .nbrief-grid: three). app.js deals the cards out to
+   the columns in turn, and each column stacks cards as tall as their own picture and text: pictures differ in
+   shape, so rows of equal height would leave holes under the short ones. */
+.ncols { display: flex; align-items: flex-start; gap: 22px; }
+.ncol { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; gap: 22px; }
+.nbrief-grid, .nbrief-grid .ncol { gap: 18px; }
 .ncard {
   background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
   display: flex; flex-direction: column; transition: border-color .15s;
@@ -826,7 +826,9 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   .ndrop-lead, .ndrop-lead.upright { grid-template-columns: minmax(0, 1fr); }
   /* an upright picture above the text: no wider than a phone, or it would run taller than the window */
   .ndrop-lead.upright .ndrop-lead-media { width: min(100%, 460px); justify-self: center; }
-  .nbrief-grid { column-count: 2; }
+  /* the three-column wall goes to two: its columns dissolve and the cards fall into rows, in their own order */
+  .nbrief-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nbrief-grid .ncol { display: contents; }
 }
 @media (max-width: 720px) {
   #topnav a { font-size: 12.5px; padding: 3px 9px; }
@@ -838,8 +840,9 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   .nh h1 { font-size: 32px; }
   .ndrop-lead-body { padding: 18px 16px 20px; }
   .ndrop-lead h3 { font-size: 19px; }
-  .ndrop-grid, .nbrief-grid, .nmedia-grid { column-count: 1; margin-bottom: -16px; }
-  .ndrop-grid > *, .nbrief-grid > *, .nmedia-grid > * { margin-bottom: 16px; }
+  /* one column: the columns dissolve and the cards stack in their own order */
+  .ncols, .nbrief-grid { display: flex; flex-direction: column; align-items: stretch; gap: 16px; }
+  .ncol { display: contents; }
   .nshop { grid-template-columns: 1fr; }
   .nshop-media .nphoto { height: auto; }
   .nshop-body { padding: 16px; }
