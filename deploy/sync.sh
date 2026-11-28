@@ -25,12 +25,41 @@ rsync -az --delete --rsync-path "sudo -u maglens rsync" \
   ./ "$HOST:$APP/"
 ssh "$HOST" "sudo -u maglens $APP/.venv/bin/pip install -q -r $APP/requirements.txt"
 
+# >>> forget-news  (tests/test_sync_prune.py runs this part on its own)
+# The prune step at the end counts a day from its own note of each issue's issue.json (see there). Before the
+# data goes up, the note of every issue whose issue.json is about to be replaced is thrown away, so that a
+# sync cut short after the upload cannot leave a note standing for content the server no longer has.
+prune_ok=1
+PRUNE_FORGET='cd "$1" 2>/dev/null || exit 0
+bad=
+coming() {
+  [ "$(cat "$1/.issue-seen" 2>/dev/null)" = "$2 $3" ] && return 0
+  rm -f "$1/.issue-seen" 2>/dev/null
+  [ ! -e "$1/.issue-seen" ] || bad=1
+}'
+forget=$(for j in "$OUT"/news/20*/issue.json; do
+    d=${j%/issue.json}; d=${d##*/}
+    [[ "$d" =~ ^20[0-9]{2}-[0-9]{2}-[0-9]{2}$ && -f "$j" ]] || continue
+    printf 'coming %s %s\n' "$d" "$(cksum < "$j" | awk '{print $1 " " $2}')"
+  done)
+if [ -n "$forget" ]; then
+  { printf '%s\n' "$PRUNE_FORGET"; printf '%s\n' "$forget"; echo '[ -z "$bad" ]'; } \
+    | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news" || prune_ok=
+fi
+# <<< forget-news
+
 echo "== 上传页面图和数据库（增量）"
+upload_ok=1
 rsync -az --stats --rsync-path "sudo -u maglens rsync" --exclude auth.json --exclude feedback.jsonl --exclude 'access.jsonl*' --exclude 'events.jsonl*' --exclude 'reading.json*' "$OUT"/ "$HOST:$DATA/" \
-  | { grep -E "Number of files transferred|Total transferred file size" || true; }   # only grep may come up empty: a failed upload stops here
+  | { grep -E "Number of files transferred|Total transferred file size" || true; } || upload_ok=   # rsync failed (grep alone may come up empty)
 
 echo "== 重启"
 ssh "$HOST" 'sudo systemctl restart maglens && sleep 1 && systemctl is-active maglens'
+if [ -z "$upload_ok" ]; then
+  # the new code is up already, so the service was restarted all the same; half-uploaded data is not pruned
+  echo "✗ 页面图和数据没传完（rsync 的报错在上面）。新代码已经重启生效，再跑一次同步把数据补上。"
+  exit 1
+fi
 
 # >>> prune-news  (tests/test_sync_prune.py runs this part on its own)
 echo "== 清理日潮速报里不再用的图"
@@ -42,25 +71,30 @@ echo "== 清理日潮速报里不再用的图"
 #     still get the old pictures, and a bad re-import can still be put back. This step keeps the count
 #     itself: on every sync it notes, in <issue>/.issue-seen on the server, the checksum of each issue.json
 #     that is not the one noted there already; the note's file time is then when that content was first
-#     seen. File times of issue.json itself say nothing: every export writes it anew and rsync touches it.
+#     seen (and the part before the upload throws a note away as soon as other content is on its way).
+#     File times of issue.json itself say nothing: every export writes it anew and rsync touches it.
 # So the sync that brings a changed issue never removes anything of it; a later one, a day on or more, does.
 # Issues the local export does not have are left alone: taking a whole issue down is still done by hand.
 # Only names an import can produce are looked at. If this step fails, the release itself is not affected.
-# first call: note what each issue.json is now, then list the files of every issue
+# first call: note what each issue.json is now ("!<issue>" when that cannot be done), then list every issue's files
 PRUNE_LIST='cd "$1" 2>/dev/null || exit 0
 for j in 20*/issue.json; do
   [ -f "$j" ] || continue
-  sum=$( { cksum < "$j"; } 2>/dev/null ) && [ -n "$sum" ] || continue
-  [ "$(cat "${j%/*}/.issue-seen" 2>/dev/null)" = "$sum" ] || printf "%s\n" "$sum" > "${j%/*}/.issue-seen"
-done 2>/dev/null
+  d=${j%/*}
+  sum=$( { cksum < "$j"; } 2>/dev/null | awk "{print \$1 \" \" \$2}" )
+  [ -n "$sum" ] || { echo "!$d"; continue; }
+  [ "$(cat "$d/.issue-seen" 2>/dev/null)" = "$sum" ] && continue
+  { printf "%s\n" "$sum" > "$d/.issue-seen"; } 2>/dev/null
+  [ "$(cat "$d/.issue-seen" 2>/dev/null)" = "$sum" ] || echo "!$d"
+done
 find . -mindepth 2 -maxdepth 2 -type f'
 # second call, "gone <date>/<file>" per candidate, sorted: prints the path when removed, "!" + path when it
 # should go but could not be removed
 PRUNE_REMOTE='cd "$1" || exit 1
 last=; ok=
 settled() {
-  sum=$( { cksum < "$1/issue.json"; } 2>/dev/null ) && [ -n "$sum" ] || return 1
-  [ "$(cat "$1/.issue-seen" 2>/dev/null)" = "$sum" ] || return 1
+  sum=$( { cksum < "$1/issue.json"; } 2>/dev/null | awk "{print \$1 \" \" \$2}" )
+  [ -n "$sum" ] && [ "$(cat "$1/.issue-seen" 2>/dev/null)" = "$sum" ] || return 1
   [ -n "$(find "$1/.issue-seen" -mmin +1440 2>/dev/null)" ]
 }
 gone() {
@@ -73,22 +107,30 @@ gone() {
   if [ -e "$1" ]; then echo "!$1"; else echo "$1"; fi
 }'
 if listed=$(printf '%s\n' "$PRUNE_LIST" | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then
+  nonote=$(printf '%s\n' "$listed" | grep -c '^!' || true)
+  if [ "$nonote" -gt 0 ]; then echo "✗ 有 $nonote 期线上的数据读不了或记不下时间（看看线上速报目录的权限和磁盘），这几期的旧图不会清理"; fi
   stale=$(printf '%s\n' "$listed" | sed 's|^\./||' \
     | { grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}/[A-Za-z0-9_-]+\.(webp|jpg|jpeg|png)$' || true; } \
     | while IFS= read -r f; do
         if [ -f "$OUT/news/${f%%/*}/issue.json" ] && [ ! -e "$OUT/news/$f" ]; then printf '%s\n' "$f"; fi
       done | sort)
   if [ -z "$stale" ]; then echo "没有要清理的"
-  elif removed=$({ printf '%s\n' "$PRUNE_REMOTE"; printf '%s\n' "$stale" | sed 's/^/gone /'; echo true; } \
-      | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then
+  elif [ -z "${prune_ok:-}" ]; then echo "✗ 上传前没能核对线上的记录，这次不清理，下次同步再试"
+  else
+    # a connection lost half-way still leaves what was printed so far: some may be gone already
+    if removed=$({ printf '%s\n' "$PRUNE_REMOTE"; printf '%s\n' "$stale" | sed 's/^/gone /'; echo true; } \
+        | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then cut=; else cut=1; fi
     n=$(printf '%s\n' "$removed" | grep -c '^[^!]' || true)
     bad=$(printf '%s\n' "$removed" | grep -c '^!' || true)
-    kept=$(( $(printf '%s\n' "$stale" | wc -l) - n - bad ))
-    msg="删掉 $n 个"
-    if [ "$kept" -gt 0 ]; then msg="${msg}，另有 $kept 个先留着（这一期线上的数据一天内变过，或线上还在用），以后同步时再删"; fi
-    if [ "$bad" -gt 0 ]; then msg="${msg}；✗ 有 $bad 个没删成（看看线上这些文件的权限）"; fi
-    echo "$msg"
-  else echo "✗ 没删成，下次同步再试"; fi
+    if [ -n "$cut" ]; then echo "✗ 清理中途断了：已删 $n 个，剩下的下次同步再删"
+    else
+      kept=$(( $(printf '%s\n' "$stale" | wc -l) - n - bad ))
+      msg="删掉 $n 个"
+      if [ "$kept" -gt 0 ]; then msg="${msg}，另有 $kept 个先留着（这一期线上的数据一天内变过，或线上还在用），以后同步时再删"; fi
+      if [ "$bad" -gt 0 ]; then msg="${msg}；✗ 有 $bad 个没删成（看看线上这些文件的权限）"; fi
+      echo "$msg"
+    fi
+  fi
 else
   echo "✗ 没读到线上的文件列表，这次不清理"
 fi
