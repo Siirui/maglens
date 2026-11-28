@@ -136,12 +136,13 @@ const secs = t => Math.round((NEWS.imgWait - t) / 1000);
   answers = { a: [404], b: [200], c: [429, "30"], d: [404], e: "offline", f: [503], g: [503], h: [503] };
   await fail(0); out.push([dropped.slice(), retried.slice()]);            // not there any more: off the page
   await fail(1); out.push([dropped.slice(), retried.slice()]);            // still there: one more try ...
-  await fail(1); out.push([dropped.slice(), retried.slice()]);            // ... and off when that fails too
+  await fail(1); out.push([dropped.slice(), retried.slice()]);            // ... and then left as it is, never dropped
   let t = Date.now();
   await fail(2); out.push([dropped.slice(), secs(t)]);                    // turned away: it stays, for as long as told
   let n = asked.length;
   await fail(3); out.push([dropped.slice(), asked.length - n]);           // meanwhile nothing more is asked
   NEWS.imgWait = 0; await fail(3); out.push(dropped.slice());             // the wait over: asked, and gone
+  answers.c = [404]; await fail(2); out.push(dropped.slice());            // so is the one turned away before, by now gone
   t = Date.now(); await fail(4); out.push([dropped.slice(), secs(t)]);    // no connection: it stays
   NEWS.imgWait = 0; n = asked.length;
   await fail(5, 6, 7); out.push([dropped.slice(), asked.length - n]);     // many at once: one question, then the wait
@@ -156,12 +157,12 @@ const secs = t => Math.round((NEWS.imgWait - t) / 1000);
 @pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
 def test_dispatch_picture_that_did_not_load_leaves_only_when_it_is_gone():
     """The picture endpoint is rate-limited and the service restarts on every sync: a picture that did not
-    load is taken off the page only when the server says it is not there (or the browser cannot show a
-    picture that is), never because requests are being turned away."""
+    load is taken off the page only when the server says it is not there, never because requests are being
+    turned away or because one more try did not help."""
     out = subprocess.run(["node", "-e", FAILED, str(APP)], capture_output=True, text=True, check=True, timeout=20).stdout
-    assert json.loads(out) == [[[0], []], [[0], [1]], [[0, 1], [1]],
-                               [[0, 1], 30], [[0, 1], 0], [0, 1, 3], [[0, 1, 3], 60],
-                               [[0, 1, 3], 1], [[0, 1, 3], 0]]
+    assert json.loads(out) == [[[0], []], [[0], [1]], [[0], [1]],
+                               [[0], 30], [[0], 0], [0, 3], [0, 3, 2], [[0, 3, 2], 60],
+                               [[0, 3, 2], 1], [[0, 3, 2], 0]]
 
 
 def test_dispatch_items_without_a_picture_are_set_as_text_in_every_place():

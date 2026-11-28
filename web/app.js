@@ -1901,30 +1901,32 @@ $("#news-body").addEventListener("keydown", e => {
   const ph = e.target.closest(".nphoto[data-lb-idx]");
   if (ph && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openNewsLightbox(+ph.dataset.lbIdx); }
 });
-// A picture that did not load: ask the server what became of it, one question at a time. It leaves the page
-// (dropNewsPhoto) only when it is not there any more (404: the issue has been given other pictures since the
-// page was opened), or when the server still has it and this browser cannot show it even on a second try.
-// While the server is turning requests away (the picture limit, an expired login, a restart) or cannot be
-// reached, the frame stays as it is and nothing more is asked for a while.
+// A picture that did not load: ask the server what became of it, one question at a time. Only "it is not
+// there any more" (404: the issue has been given other pictures since the page was opened) takes it off the
+// page (dropNewsPhoto). While the server is turning requests away (the picture limit, an expired login, a
+// restart) or cannot be reached, the frame stays as it is and nothing more is asked for a while; a picture
+// the server does have is tried once more and then left as it is.
 let newsAsking = Promise.resolve();
 function newsPhotoFailed(idx) {
   const g = NEWS.gallery[idx];
   if (!g || g.gone || g.asked) return;
   g.asked = true;
   newsAsking = newsAsking.then(async () => {
-    if (NEWS.gallery[idx] !== g) return;                               // another issue is on the page by now
-    if (Date.now() < NEWS.imgWait) { g.asked = false; return; }        // told to wait
+    if (NEWS.gallery[idx] !== g) return;                             // another issue is on the page by now
+    if (Date.now() < NEWS.imgWait) { g.asked = false; return; }      // told to wait
     let status = 0, wait = 60;
     try {
       const r = await fetch(g.src);
       status = r.status;
       wait = +r.headers.get("Retry-After") || 60;
+      if (r.body) r.body.cancel().catch(() => {});                   // the answer is all that is wanted
     } catch (e) { status = 0; }
     if (NEWS.gallery[idx] !== g) return;
-    if (status === 404 || (status === 200 && g.retried)) dropNewsPhoto(idx);
-    else if (status !== 200) NEWS.imgWait = Date.now() + wait * 1000;
-    else { g.retried = true; g.asked = false; retryNewsPhoto(idx); }
-  });
+    if (status === 404) return dropNewsPhoto(idx);
+    g.asked = false;
+    if (status !== 200) NEWS.imgWait = Date.now() + wait * 1000;
+    else if (!g.retried) { g.retried = true; retryNewsPhoto(idx); }
+  }).catch(() => {});                                                // one that goes wrong must not hold up the rest
 }
 const newsFrame = idx => document.querySelector(`#news-body .nphoto[data-lb-idx="${idx}"]`);
 const newsLbShows = idx => !$("#news-lb").hidden && NEWS.lbIdx === idx;
@@ -1933,6 +1935,19 @@ function retryNewsPhoto(idx) {
   if (ph) ph.querySelector("img").src = src;
   if (newsLbShows(idx)) $("#nlb-img").src = src;
 }
+// A frame that stands alone takes the shape its picture asks for, within what its place allows (as mediaHtml
+// gives a single picture); the lead's picture column follows it.
+function frameNewsPhoto(ph, pic, art) {
+  const place = { ncard: "card", nmedia: "media", nbrief: "brief", nshop: "shop" }[art.classList[0]] || "lead";
+  const frame = clamp(pic.shape, ...NEWS_FRAME[place]), wrap = ph.closest(".ndrop-lead-media");
+  ph.style.aspectRatio = frame.toFixed(3);
+  if (ph.closest(".npair")) ph.style.flex = "1 1 0";                 // the one left of a pair: the whole row
+  ph.classList.toggle("cut-tall", pic.shape < frame * 0.97);
+  if (wrap) {
+    wrap.style.aspectRatio = frame.toFixed(3);
+    art.classList.toggle("upright", newsUpright(frame));
+  }
+}
 // The picture is gone. Its frame goes to another picture of the same item that has none yet (the ones only
 // seen full-screen); with none to take over, the frame goes too, and an item left without any frame reads as
 // a text item (.no-media in style.css), the same as one that never had a picture.
@@ -1940,35 +1955,42 @@ function dropNewsPhoto(idx) {
   const all = NEWS.gallery, g = all[idx];
   if (!g || g.gone) return;
   g.gone = true;
-  const ph = newsFrame(idx), art = ph && ph.closest("article");
+  const mine = x => x.item === g.item && !x.gone;
+  const ph = g.shown ? newsFrame(idx) : null;
+  let art = ph && ph.closest("article");
   if (art) {
-    const next = all.findIndex(x => x.item === g.item && !x.gone && !x.shown);
+    const next = all.findIndex(x => mine(x) && !x.shown), pair = ph.closest(".npair");
     if (next >= 0) {
       all[next].shown = true;
       ph.dataset.lbIdx = next;
-      ph.classList.toggle("cut-tall", all[next].shape < parseFloat(ph.style.aspectRatio) * 0.97);
       ph.querySelector("img").src = all[next].src;
+      if (pair) ph.classList.toggle("cut-tall", all[next].shape < parseFloat(ph.style.aspectRatio) * 0.97);
+      else frameNewsPhoto(ph, all[next], art);
     } else {
-      const pair = ph.closest(".npair"), wrap = ph.closest(".ndrop-lead-media, .nshop-media"), play = ph.querySelector(".nplay");
-      if (ph.contains(document.activeElement)) { const a = art.querySelector("h3 a"); if (a) a.focus(); }
+      const wrap = ph.closest(".ndrop-lead-media, .nshop-media"), play = ph.querySelector(".nplay");
+      if (ph.contains(document.activeElement)) {                     // keep the keyboard's place: the title, or the item
+        const to = art.querySelector("h3 a") || art;
+        if (to === art) art.tabIndex = -1;
+        to.focus();
+      }
       ph.remove();
       const left = pair && pair.querySelector(".nphoto");
-      if (pair && !left) pair.remove();
-      if (left) {   // the one left of a pair takes the whole row; the lead's picture column takes its shape
-        left.style.flex = "1 1 0";
+      if (left) {
         if (play) left.appendChild(play);
-        if (wrap && wrap.style.aspectRatio) {
-          wrap.style.aspectRatio = left.style.aspectRatio;
-          art.classList.toggle("upright", newsUpright(parseFloat(left.style.aspectRatio)));
-        }
+        frameNewsPhoto(left, all[+left.dataset.lbIdx], art);
       } else {
+        if (pair) pair.remove();
         if (wrap) wrap.remove();
         art.classList.add("no-media");
         art.classList.remove("upright");
       }
     }
-    // how many more there are to see, on the last frame: "3 图" on a single one, "+1" after a pair
-    const frames = art.querySelectorAll(".nphoto"), alive = all.filter(x => x.item === g.item && !x.gone).length;
+  } else {   // it had no frame of its own: its item's card still counts it
+    const other = all.findIndex(x => mine(x) && x.shown), frame = other >= 0 ? newsFrame(other) : null;
+    art = frame && frame.closest("article");
+  }
+  if (art) {   // how many more there are to see, on the last frame: "3 图" on a single one, "+1" after a pair
+    const frames = art.querySelectorAll(".nphoto"), alive = all.filter(mine).length;
     for (const old of art.querySelectorAll(".nphoto-badge")) old.remove();
     if (frames.length && alive > frames.length) {
       const badge = document.createElement("span");
