@@ -2022,6 +2022,10 @@ function dropNewsPhoto(idx) {
     }
   }
   if (newsLbShows(idx)) openNewsLightbox(idx + NEWS.lbStep, NEWS.lbStep);   // on, the way the reader was going
+  else if (!$("#news-lb").hidden && all[NEWS.lbIdx]) {                      // one fewer to count while another is on show
+    const shown = all.filter(x => !x.gone);
+    $("#nlb-count").textContent = `${shown.indexOf(all[NEWS.lbIdx]) + 1} / ${shown.length}`;
+  }
 }
 $("#news-body").addEventListener("error", e => {   // error does not bubble: caught on the way down
   const ph = e.target.tagName === "IMG" && e.target.closest(".nphoto[data-lb-idx]");
