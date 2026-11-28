@@ -10,6 +10,7 @@ Issues are generated offline on the local machine (never on the server) and sync
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import re
 import shutil
@@ -350,11 +351,16 @@ def import_markdown_digest(md_path: Path, news_dir: Path, issue_id: str | None =
         if not src.is_file():
             return None
         img_counter += 1
-        out_name = f"img_{img_counter:03d}.webp"
-        if _convert_to_webp(src, issue_dir / out_name):
-            img_cache[rel_or_abs] = out_name
-            return out_name
-        return None
+        fresh = issue_dir / f"new_{img_counter:03d}.webp"
+        if not _convert_to_webp(src, fresh):
+            return None
+        # The name carries a mark of the picture itself: browsers keep these files for a day, so an issue
+        # imported again with other pictures must not hand them out under the old names
+        mark = hashlib.sha1(fresh.read_bytes()).hexdigest()[:8]
+        out_name = f"img_{img_counter:03d}_{mark}.webp"
+        fresh.replace(issue_dir / out_name)
+        img_cache[rel_or_abs] = out_name
+        return out_name
 
     trends: list[dict[str, str]] = []
     sections: list[dict[str, Any]] = []
@@ -438,9 +444,6 @@ def import_markdown_digest(md_path: Path, news_dir: Path, issue_id: str | None =
     sections = [s for s in sections if s["items"]]
     referenced = {img for s in sections for it in s["items"] for img in it["images"]}
     cover = next((it["images"][0] for s in sections for it in s["items"] if it["images"]), None)
-    for f in list(issue_dir.iterdir()):
-        if f.is_file() and f.name.endswith(".webp") and f.name not in referenced:
-            f.unlink(missing_ok=True)
 
     payload = {
         "date": issue_id,
@@ -453,6 +456,10 @@ def import_markdown_digest(md_path: Path, news_dir: Path, issue_id: str | None =
     tmp = issue_dir / "issue.json.tmp"
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(issue_dir / "issue.json")
+    # pictures of an earlier import that this one no longer uses (after the new issue.json is in place)
+    for f in list(issue_dir.iterdir()):
+        if f.is_file() and f.name.endswith(".webp") and f.name not in referenced:
+            f.unlink(missing_ok=True)
     return load_issue(news_dir, issue_id) or payload
 
 

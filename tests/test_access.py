@@ -1759,6 +1759,16 @@ def test_news_access_sanitization_and_publish(libdir, tmp_path):
     # each picture comes with its width and height (the page shapes the photo frame after the picture)
     assert first_item["sizes"] == [[800, 600]]
 
+    # Importing the issue again with another picture gives that picture another name (browsers keep news
+    # pictures for a day: under the old name they would go on showing the old one); the same picture keeps its name
+    assert news.import_markdown_digest(md, data_dir / "news")["sections"][0]["items"][0]["images"] == [img_name]
+    Image.new("RGB", (600, 900), (200, 30, 30)).save(src_dir / "assets" / "2026-11-18" / "hero.jpg", "JPEG")
+    again = news.import_markdown_digest(md, data_dir / "news")["sections"][0]["items"][0]
+    assert again["images"] != [img_name] and again["sizes"] == [[600, 900]]
+    assert sorted(f.name for f in (data_dir / "news" / "2026-11-18").iterdir()) == sorted(["issue.json", again["images"][0]])
+    Image.new("RGB", (800, 600), (40, 60, 50)).save(src_dir / "assets" / "2026-11-18" / "hero.jpg", "JPEG")
+    assert news.import_markdown_digest(md, data_dir / "news")["sections"][0]["items"][0]["images"] == [img_name]
+
     # Inject extra internal/admin fields into issue.json to verify the reader API strips them
     raw_meta = json.loads((data_dir / "news" / "2026-11-18" / "issue.json").read_text(encoding="utf-8"))
     raw_meta["model"] = "secret-model"
