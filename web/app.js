@@ -1601,7 +1601,8 @@ async function pollProgress() {
 })();
 
 // ---------------------------------------------------------------- tokyo dispatch ("日潮速报")
-const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1, lbStep: 1, imgWait: 0, filter: "all" };
+const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1, lbStep: 1, filter: "all",
+               imgWait: 0, imgLater: new Set(), imgTimer: 0, imgRounds: 0 };   // pictures that did not load: newsPhotoFailed
 const NEWS_EN = {
   quiet_craft: "URBAN MINIMAL & QUIET CRAFT",
   city_boy: "CITY BOY & URBAN",
@@ -1691,6 +1692,7 @@ async function openNews(reqDate) {
 
 function renderNewsIssue(issue, issues) {
   NEWS.gallery = [];
+  NEWS.imgLater.clear(); NEWS.imgRounds = 0;   // what was waiting to be asked about belonged to the issue before
   const date = issue.date;
   // `shown`: it has a frame on the page (the others are only reached in the full-screen view)
   const regImg = (name, item, shown = false) => {
@@ -1903,9 +1905,9 @@ $("#news-body").addEventListener("keydown", e => {
 });
 // A picture that did not load: ask the server what became of it, one question at a time. Only "it is not
 // there any more" (404: the issue has been given other pictures since the page was opened) takes it off the
-// page (dropNewsPhoto). While the server is turning requests away (the picture limit, an expired login, a
-// restart) or cannot be reached, the frame stays as it is and nothing more is asked for a while; a picture
-// the server does have is tried once more and then left as it is.
+// page (dropNewsPhoto). A picture the server does have is tried once more and then left as it is. While the
+// server is turning requests away (the picture limit, a restart) or cannot be reached, the frame stays as it
+// is, nothing more is asked for as long as the server says, and then it is asked about again (newsAskLater).
 let newsAsking = Promise.resolve();
 function newsPhotoFailed(idx) {
   const g = NEWS.gallery[idx];
@@ -1913,27 +1915,46 @@ function newsPhotoFailed(idx) {
   g.asked = true;
   newsAsking = newsAsking.then(async () => {
     if (NEWS.gallery[idx] !== g) return;                             // another issue is on the page by now
-    if (Date.now() < NEWS.imgWait) { g.asked = false; return; }      // told to wait
+    if (Date.now() < NEWS.imgWait) { g.asked = false; return newsAskLater(idx); }   // told to wait
     let status = 0, wait = 60;
+    const stop = new AbortController(), giveUp = setTimeout(() => stop.abort(), 8000);   // no answer is an answer too
     try {
-      const r = await fetch(g.src);
+      const r = await fetch(g.src, { signal: stop.signal });
       status = r.status;
-      wait = +r.headers.get("Retry-After") || 60;
-      if (r.body) r.body.cancel().catch(() => {});                   // the answer is all that is wanted
+      wait = retryAfter(r);
+      // a picture that is there is read to the end: the one more try then comes out of the browser's cache
+      // instead of being another request against the reader's picture limit
+      if (status === 200) await r.blob(); else if (r.body) r.body.cancel().catch(() => {});
     } catch (e) { status = 0; }
+    clearTimeout(giveUp);
     if (NEWS.gallery[idx] !== g) return;
     if (status === 404) return dropNewsPhoto(idx);
+    if (status === 401) { location.href = "/"; return; }             // the login has run out: as api() does
     g.asked = false;
-    if (status !== 200) NEWS.imgWait = Date.now() + wait * 1000;
-    else if (!g.retried) { g.retried = true; retryNewsPhoto(idx); }
+    if (status === 200) { if (!g.retried) { g.retried = true; retryNewsPhoto(idx); } return; }
+    NEWS.imgWait = Date.now() + wait * 1000;
+    newsAskLater(idx);
   }).catch(() => {});                                                // one that goes wrong must not hold up the rest
+}
+// Pictures left as they are while the server would not say: asked about again once the wait is over -- a few
+// times at most, so that a page left open without a connection does not keep knocking.
+function newsAskLater(idx) {
+  NEWS.imgLater.add(idx);
+  if (NEWS.imgTimer || NEWS.imgRounds >= 5) return;
+  NEWS.imgRounds++;
+  NEWS.imgTimer = setTimeout(() => {
+    NEWS.imgTimer = 0;
+    const again = [...NEWS.imgLater];
+    NEWS.imgLater.clear();
+    for (const i of again) newsPhotoFailed(i);
+  }, Math.max(0, NEWS.imgWait - Date.now()) + 500);
 }
 const newsFrame = idx => document.querySelector(`#news-body .nphoto[data-lb-idx="${idx}"]`);
 const newsLbShows = idx => !$("#news-lb").hidden && NEWS.lbIdx === idx;
-function retryNewsPhoto(idx) {
-  const ph = newsFrame(idx), src = NEWS.gallery[idx].src;
-  if (ph) ph.querySelector("img").src = src;
-  if (newsLbShows(idx)) $("#nlb-img").src = src;
+function retryNewsPhoto(idx) {   // only where it is in fact not showing: the page's frame, the full-screen view
+  const src = NEWS.gallery[idx].src, ph = newsFrame(idx);
+  for (const img of [ph && ph.querySelector("img"), newsLbShows(idx) && $("#nlb-img")])
+    if (img && img.complete && !img.naturalWidth) img.src = src;
 }
 // A frame that stands alone takes the shape its picture asks for, within what its place allows (as mediaHtml
 // gives a single picture); the lead's picture column follows it.
@@ -1959,7 +1980,8 @@ function dropNewsPhoto(idx) {
   const ph = g.shown ? newsFrame(idx) : null;
   let art = ph && ph.closest("article");
   if (art) {
-    const next = all.findIndex(x => mine(x) && !x.shown), pair = ph.closest(".npair");
+    const spare = x => mine(x) && !x.shown, pair = ph.closest(".npair");
+    const fresh = all.findIndex(x => spare(x) && !x.retried), next = fresh >= 0 ? fresh : all.findIndex(spare);   // rather one not known to fail
     if (next >= 0) {
       all[next].shown = true;
       ph.dataset.lbIdx = next;
