@@ -30,11 +30,12 @@ def _stand_ins(tmp_path: Path, **more: str) -> dict:
     shutil.rmtree(bin_dir, ignore_errors=True)
     bin_dir.mkdir()
     scripts = {
-        # ssh <host> <command>: run the command here; SSH_FAIL=n makes the n-th call of a run fail like a
-        # dropped connection (a whole sync makes three: before the upload, listing, deleting)
+        # ssh <host> <command>: run the command here. SSH_FAIL="2" or "1 2" makes those calls of a run fail,
+        # with SSH_RC (255: a dropped connection). A whole sync makes three calls: before the upload (once
+        # more when that fails), listing, deleting
         "ssh": '#!/bin/sh\nshift\n'
                'n=$(( $(cat "$0.calls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$0.calls"\n'
-               '[ "$SSH_FAIL" != "$n" ] || exit 255\n'
+               'case " $SSH_FAIL " in *" $n "*) exit "$SSH_RC";; esac\n'
                'exec sh -c "$*"\n',
         "sudo": '#!/bin/sh\nshift 2\nexec "$@"\n',   # sudo -u maglens <command>
         **more,
@@ -42,7 +43,7 @@ def _stand_ins(tmp_path: Path, **more: str) -> dict:
     for name, text in scripts.items():
         (bin_dir / name).write_text(text)
         (bin_dir / name).chmod(0o755)
-    return dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", HOST="nobody@nowhere", SSH_FAIL="",
+    return dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", HOST="nobody@nowhere", SSH_FAIL="", SSH_RC="255",
                 OUT=str(tmp_path / "dist"), DATA=str(tmp_path / "server"))
 
 
@@ -51,11 +52,11 @@ def _bash(text: str, env: dict) -> subprocess.CompletedProcess:
                           encoding="utf-8", errors="replace")
 
 
-def _sync(tmp_path: Path, fail: str = "", upload: str = "", **more: str) -> subprocess.CompletedProcess:
+def _sync(tmp_path: Path, fail: str = "", upload: str = "", rc: int = 255, **more: str) -> subprocess.CompletedProcess:
     """The two parts of a sync that have to do with pruning, in the script's order: the part before the upload,
     `upload` (a shell line; where there is none, the test has put the server's files in place by hand), the prune."""
     env = _stand_ins(tmp_path, **more)
-    env["SSH_FAIL"] = fail
+    env.update(SSH_FAIL=fail, SSH_RC=str(rc))
     return _bash(_part(*FORGET) + "\n" + upload + "\n" + _part(*PRUNE), env)
 
 
@@ -123,17 +124,17 @@ def test_sync_prunes_only_pictures_the_server_no_longer_uses(tmp_path):
 
     # the new issue.json is up, but only just: readers may still have the old one open
     both([NEW, "img_002.webp"])
-    for _ in range(2):   # the sync that brought it, and another soon after
-        r = _sync(tmp_path)
-        assert r.returncode == 0 and "删掉 0 个，另有 3 个先留着" in r.stdout, r.stdout + r.stderr
+    for fail in ("", "", "1"):   # the sync that brought it, another soon after, one whose first call needs a second try
+        r = _sync(tmp_path, fail)
+        assert r.returncode == 0 and "删掉 0 个，另有 3 个先留着" in r.stdout and "✗" not in r.stdout, r.stdout + r.stderr
         assert _files(server) == before
 
-    # a day on, but the connection drops before the upload, while listing, or while deleting: nothing is lost
-    # and the release goes on
+    # a day on, but the connection drops before the upload (both tries), while listing, or while deleting, or
+    # the deleting fails on the server: nothing is lost, the release goes on, and what went wrong is said
     _a_day_passes(tmp_path)
-    for fail in ("1", "2", "3"):
-        r = _sync(tmp_path, fail)
-        assert r.returncode == 0 and "✗" in r.stdout and "删掉" not in r.stdout, r.stdout + r.stderr
+    for fail, rc, said in (("1 2", 255, "上传前没能核对"), ("2", 255, "没读到"), ("3", 255, "中途断了"), ("3", 1, "线上返回 1")):
+        r = _sync(tmp_path, fail, rc=rc)
+        assert r.returncode == 0 and "✗" in r.stdout and said in r.stdout and "删掉" not in r.stdout, r.stdout + r.stderr
         assert _files(server) == before
 
     # the check "does the server's issue.json mention it?" breaks down: no answer is not a no, so nothing goes
@@ -145,14 +146,18 @@ def test_sync_prunes_only_pictures_the_server_no_longer_uses(tmp_path):
     if os.geteuid() != 0:
         # the server's issue.json cannot be read: the same, and said
         on_server.chmod(0)
-        r = _sync(tmp_path)
-        on_server.chmod(0o644)
+        try:
+            r = _sync(tmp_path)
+        finally:
+            on_server.chmod(0o644)
         assert r.returncode == 0 and "删掉 0 个" in r.stdout and "✗ 有 1 期" in r.stdout, r.stdout + r.stderr
         assert _files(server) == before
         # the pictures cannot be removed: said as such, not passed off as "kept for now"
         on_server.parent.chmod(0o555)
-        r = _sync(tmp_path)
-        on_server.parent.chmod(0o755)
+        try:
+            r = _sync(tmp_path)
+        finally:
+            on_server.parent.chmod(0o755)
         assert r.returncode == 0 and "删掉 0 个，另有 1 个先留着" in r.stdout and "有 2 个没删成" in r.stdout, r.stdout + r.stderr
         assert _files(server) == before
 
@@ -238,6 +243,14 @@ def test_sync_prune_says_so_when_it_cannot_keep_its_note(tmp_path):
     assert _files(server) == before and not (server / DAY / ".issue-seen").exists()
 
 
+def test_sync_script_braces_variables_that_run_into_chinese_text():
+    """bash 3.2 (the one macOS ships) takes the first byte of a full-width character as part of a variable's
+    name: "$n，" is read as an unset variable and stops the script. Such a variable must be written "${n}，"."""
+    import re
+    script = (ROOT / "deploy" / "sync.sh").read_bytes()
+    assert re.findall(rb"\$[A-Za-z_][A-Za-z0-9_]*[\x80-\xff]", script) == []
+
+
 def test_sync_prune_does_nothing_without_a_news_folder(tmp_path):
     (tmp_path / "server").mkdir()
     r = _sync(tmp_path)
@@ -251,12 +264,15 @@ def test_sync_restarts_and_then_fails_when_the_data_upload_fails(tmp_path):
     rsync must not swallow rsync's own failure."""
     upload = _part('echo "== 上传页面图和数据库（增量）"', PRUNE[0]) + "\necho REACHED\n"
     assert "rsync" in upload and "systemctl restart" in upload
-    said = "#!/bin/sh\necho \"SSH $*\"\n"
     stats = 'echo "Number of files transferred: 3"; echo "Total transferred file size: 9 B"'
-    for rsync, ok in ((f"{stats}; exit 0", True), ("exit 0", True), (f"{stats}; exit 23", False), ("exit 12", False)):
-        r = _bash(upload, _stand_ins(tmp_path, rsync=f"#!/bin/sh\n{rsync}\n", ssh=said))
-        assert "SSH" in r.stdout and "systemctl restart maglens" in r.stdout, (rsync, r.stdout + r.stderr)
-        assert (r.returncode == 0) is ok and ("REACHED" in r.stdout) is ok and ("✗" in r.stdout) is not ok, (rsync, r.stdout + r.stderr)
+    for rsync, up in ((f"{stats}; exit 0", True), ("exit 0", True), (f"{stats}; exit 23", False), ("exit 12", False)):
+        for restart in (0, 3):   # and the service comes up, or does not
+            said = f"#!/bin/sh\necho \"SSH $*\"\nexit {restart}\n"
+            r = _bash(upload, _stand_ins(tmp_path, rsync=f"#!/bin/sh\n{rsync}\n", ssh=said))
+            ok, case = up and not restart, (rsync, restart, r.stdout + r.stderr)
+            assert "SSH" in r.stdout and "systemctl restart maglens" in r.stdout, case
+            assert (r.returncode == 0) is ok and ("REACHED" in r.stdout) is ok, case
+            assert ("数据没传完" in r.stdout) is not up and ("服务没起来" in r.stdout) is bool(restart), case
 
 
 @pytest.mark.skipif(not shutil.which("rsync"), reason="needs rsync")

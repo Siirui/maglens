@@ -43,8 +43,12 @@ forget=$(for j in "$OUT"/news/20*/issue.json; do
     printf 'coming %s %s\n' "$d" "$(cksum < "$j" | awk '{print $1 " " $2}')"
   done)
 if [ -n "$forget" ]; then
-  { printf '%s\n' "$PRUNE_FORGET"; printf '%s\n' "$forget"; echo '[ -z "$bad" ]'; } \
-    | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news" || prune_ok=
+  forget_news() {
+    { printf '%s\n' "$PRUNE_FORGET"; printf '%s\n' "$forget"; echo '[ -z "$bad" ]'; } \
+      | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"
+  }
+  # tried twice: a note left standing over content that is about to change is what must not happen
+  forget_news || { sleep 1; forget_news; } || prune_ok=
 fi
 # <<< forget-news
 
@@ -54,12 +58,13 @@ rsync -az --stats --rsync-path "sudo -u maglens rsync" --exclude auth.json --exc
   | { grep -E "Number of files transferred|Total transferred file size" || true; } || upload_ok=   # rsync failed (grep alone may come up empty)
 
 echo "== 重启"
-ssh "$HOST" 'sudo systemctl restart maglens && sleep 1 && systemctl is-active maglens'
-if [ -z "$upload_ok" ]; then
-  # the new code is up already, so the service was restarted all the same; half-uploaded data is not pruned
-  echo "✗ 页面图和数据没传完（rsync 的报错在上面）。新代码已经重启生效，再跑一次同步把数据补上。"
-  exit 1
-fi
+# the new code is up already, so the service is restarted even after a failed data upload; then both
+# failures are said, and nothing is pruned
+restart_ok=1
+ssh "$HOST" 'sudo systemctl restart maglens && sleep 1 && systemctl is-active maglens' || restart_ok=
+if [ -z "$upload_ok" ]; then echo "✗ 页面图和数据没传完（rsync 的报错在上面），再跑一次同步把数据补上。"; fi
+if [ -z "$restart_ok" ]; then echo "✗ 服务没起来，到服务器上看日志：sudo journalctl -u maglens -n 50"; fi
+if [ -z "$upload_ok" ] || [ -z "$restart_ok" ]; then exit 1; fi
 
 # >>> prune-news  (tests/test_sync_prune.py runs this part on its own)
 echo "== 清理日潮速报里不再用的图"
@@ -117,12 +122,13 @@ if listed=$(printf '%s\n' "$PRUNE_LIST" | ssh "$HOST" "sudo -u maglens sh -s -- 
   if [ -z "$stale" ]; then echo "没有要清理的"
   elif [ -z "${prune_ok:-}" ]; then echo "✗ 上传前没能核对线上的记录，这次不清理，下次同步再试"
   else
-    # a connection lost half-way still leaves what was printed so far: some may be gone already
+    # a call that fails half-way still leaves what was printed so far: some may be gone already
     if removed=$({ printf '%s\n' "$PRUNE_REMOTE"; printf '%s\n' "$stale" | sed 's/^/gone /'; echo true; } \
-        | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then cut=; else cut=1; fi
+        | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then rc=0; else rc=$?; fi
     n=$(printf '%s\n' "$removed" | grep -c '^[^!]' || true)
     bad=$(printf '%s\n' "$removed" | grep -c '^!' || true)
-    if [ -n "$cut" ]; then echo "✗ 清理中途断了：已删 $n 个，剩下的下次同步再删"
+    if [ "$rc" -eq 255 ]; then echo "✗ 清理中途断了：已删 $n 个，剩下的下次同步再删"
+    elif [ "$rc" -ne 0 ]; then echo "✗ 清理没做完（线上返回 ${rc}，看看线上速报目录的权限）：已删 $n 个，剩下的下次同步再试"
     else
       kept=$(( $(printf '%s\n' "$stale" | wc -l) - n - bad ))
       msg="删掉 $n 个"
