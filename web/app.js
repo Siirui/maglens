@@ -1780,7 +1780,7 @@ function renderNewsIssue(issue, issues) {
   // Sections with varied magazine rhythms across the 6 style pillars
   const renderPhotoCard = (item, cls, twoUp, order) => {
     const media = mediaHtml(item, cls === "ncard" ? "card" : cls === "nmedia" ? "media" : "brief", twoUp).html;
-    return `<article class="${cls}" style="order:${order}">${media}<div class="${cls}-body">
+    return `<article class="${cls}${media ? "" : " no-media"}" style="order:${order}">${media}<div class="${cls}-body">
       <h3>${titleLink(item)}</h3>
       ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
       ${metaHtml(item)}
@@ -1869,13 +1869,17 @@ function renderNewsIssue(issue, issues) {
 }
 
 // CSP-safe HD lightbox
-function openNewsLightbox(idx) {
-  if (!NEWS.gallery.length) return;
-  NEWS.lbIdx = (idx + NEWS.gallery.length) % NEWS.gallery.length;
-  const g = NEWS.gallery[NEWS.lbIdx];
+// `step`: which way to go on from a picture that would not load (see dropNewsPhoto)
+function openNewsLightbox(idx, step = 1) {
+  const all = NEWS.gallery, n = all.length, shown = all.filter(g => !g.gone);
+  if (!shown.length) return closeNewsLightbox();
+  idx = (idx % n + n) % n;
+  while (all[idx].gone) idx = (idx + step + n) % n;
+  NEWS.lbIdx = idx;
+  const g = all[idx];
   $("#nlb-img").src = g.src;
   $("#nlb-img").alt = g.title;
-  $("#nlb-count").textContent = `${NEWS.lbIdx + 1} / ${NEWS.gallery.length}`;
+  $("#nlb-count").textContent = `${shown.indexOf(g) + 1} / ${shown.length}`;
   $("#nlb-title").textContent = g.title;
   const lk = $("#nlb-link");
   if (g.url) { lk.href = g.url; lk.hidden = false; } else lk.hidden = true;
@@ -1894,14 +1898,46 @@ $("#news-body").addEventListener("keydown", e => {
   const ph = e.target.closest(".nphoto[data-lb-idx]");
   if (ph && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openNewsLightbox(+ph.dataset.lbIdx); }
 });
+// A picture that does not load (a bad connection, or a page left open since before the issue was given other
+// pictures) gives up its frame, and an item left without any reads as a text item (.no-media in style.css),
+// the same as one that never had a picture.
+function dropNewsPhoto(idx) {
+  if (NEWS.gallery[idx]) NEWS.gallery[idx].gone = true;
+  const ph = document.querySelector(`#news-body .nphoto[data-lb-idx="${idx}"]`);
+  if (!ph) return;
+  const art = ph.closest("article"), pair = ph.closest(".npair"), wrap = ph.closest(".ndrop-lead-media, .nshop-media");
+  ph.remove();
+  const left = pair && pair.querySelector(".nphoto");
+  if (pair && !left) pair.remove();
+  if (left) {   // the one left of a pair takes the whole row; the lead's picture column takes its shape
+    left.style.flex = "1 1 0";
+    if (wrap && wrap.style.aspectRatio) {
+      wrap.style.aspectRatio = left.style.aspectRatio;
+      art.classList.toggle("upright", newsUpright(parseFloat(left.style.aspectRatio)));
+    }
+  }
+  if (!art || art.querySelector(".nphoto")) return;
+  if (wrap) wrap.remove();
+  art.classList.add("no-media");
+  art.classList.remove("upright");
+}
+$("#news-body").addEventListener("error", e => {   // error does not bubble: caught on the way down
+  const ph = e.target.tagName === "IMG" && e.target.closest(".nphoto[data-lb-idx]");
+  if (ph) dropNewsPhoto(+ph.dataset.lbIdx);
+}, true);
+$("#nlb-img").addEventListener("error", () => {
+  if ($("#news-lb").hidden || NEWS.lbIdx < 0) return;
+  dropNewsPhoto(NEWS.lbIdx);
+  openNewsLightbox(NEWS.lbIdx + 1);
+});
 $("#nlb-close").addEventListener("click", closeNewsLightbox);
-$("#nlb-prev").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx - 1));
+$("#nlb-prev").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx - 1, -1));
 $("#nlb-next").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx + 1));
 $("#news-lb").addEventListener("click", e => { if (e.target === $("#news-lb")) closeNewsLightbox(); });
 document.addEventListener("keydown", e => {
   if ($("#news-lb").hidden) return;
   if (e.key === "Escape") closeNewsLightbox();
-  else if (e.key === "ArrowLeft") openNewsLightbox(NEWS.lbIdx - 1);
+  else if (e.key === "ArrowLeft") openNewsLightbox(NEWS.lbIdx - 1, -1);
   else if (e.key === "ArrowRight") openNewsLightbox(NEWS.lbIdx + 1);
 });
 // Touch swipe inside lightbox on phones
@@ -1912,7 +1948,7 @@ document.addEventListener("keydown", e => {
   lb.addEventListener("touchend", e => {
     if (x0 === null || !e.changedTouches.length) return;
     const dx = e.changedTouches[0].clientX - x0; x0 = null;
-    if (Math.abs(dx) > 48) openNewsLightbox(NEWS.lbIdx + (dx < 0 ? 1 : -1));
+    if (Math.abs(dx) > 48) openNewsLightbox(NEWS.lbIdx + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
   }, { passive: true });
 })();
 

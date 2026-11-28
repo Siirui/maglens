@@ -700,6 +700,22 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 24px;
 }
 .ndrop-lead.no-media { grid-template-columns: 1fr; }
+/* a lead without a picture, on a wide window: the headline on the left and the text on the right, so the lines
+   stay a readable length across the full width */
+.ndrop-lead.no-media .ndrop-lead-body { padding: 26px 28px 26px 33px; }
+.ndrop-lead.no-media h3 { font-size: 24px; line-height: 1.35; }
+.ndrop-lead.no-media .nbody { font-size: 15.5px; line-height: 1.9; }
+@media (min-width: 921px) {
+  .ndrop-lead.no-media .ndrop-lead-body {
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); column-gap: 44px; align-items: start;
+    padding: 30px 32px 28px 36px;
+  }
+  .ndrop-lead.no-media .nfeat-k, .ndrop-lead.no-media h3 { grid-column: 1; }
+  .ndrop-lead.no-media .nfeat-k { justify-self: start; }
+  .ndrop-lead.no-media h3 { font-size: 27px; margin: 0; }
+  .ndrop-lead.no-media .nbody { grid-column: 2; grid-row: 1 / span 2; }
+  .ndrop-lead.no-media .nmeta { grid-column: 2; grid-row: 3; }
+}
 /* an upright picture: a narrower column, more room for the text */
 .ndrop-lead.upright { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
 /* The picture column carries the pictures' shape (set by app.js), so the row is as tall as they ask; when the
@@ -725,6 +741,15 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   color: var(--accent);
 }
 .nbody { margin: 0; font-size: 14.5px; line-height: 1.8; color: var(--ink2); }
+/* An item without a picture (none could be had, or it would not load: app.js) is set as a text item, not as a
+   card with a hole in it: a marker down its side, larger type, more air. */
+.no-media { box-shadow: inset 5px 0 0 var(--yellow); }
+.ncard.no-media .ncard-body, .nmedia.no-media .nmedia-body { padding: 24px 24px 20px 29px; }
+.ncard.no-media h3, .nmedia.no-media h3 { font-size: 20.5px; line-height: 1.4; margin-bottom: 10px; }
+.ncard.no-media .nbody, .nmedia.no-media .nbody { font-size: 15.5px; line-height: 1.9; }
+.nbrief.no-media .nbrief-body { padding: 18px 18px 16px 23px; }
+.nbrief.no-media h3 { font-family: var(--serif); font-size: 17.5px; margin-bottom: 8px; }
+.nbrief.no-media .nbody { font-size: 14.5px; line-height: 1.8; }
 /* Card grids (.ndrop-grid, .nmedia-grid: two columns; .nbrief-grid: three). app.js deals the cards out to
    the columns in turn, and each column stacks cards as tall as their own picture and text: pictures differ in
    shape, so rows of equal height would leave holes under the short ones. */
@@ -749,6 +774,9 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 }
 .nshop:hover { border-color: var(--ink3); }
 .nshop.no-media { grid-template-columns: 1fr; }
+.nshop.no-media .nshop-body { padding: 22px 28px 20px 31px; }
+.nshop.no-media h3 { font-size: 20px; }
+.nshop.no-media .nbody { font-size: 15px; line-height: 1.85; max-width: 46em; }
 .nshop-media { position: relative; background: var(--line); }
 .nshop-media .nphoto { width: 100%; height: 100%; }
 .nshop-body { padding: 20px 24px; display: flex; flex-direction: column; justify-content: center; }
@@ -842,6 +870,12 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   .nh h1 { font-size: 32px; }
   .ndrop-lead-body { padding: 18px 16px 20px; }
   .ndrop-lead h3 { font-size: 19px; }
+  .ndrop-lead.no-media .ndrop-lead-body, .ncard.no-media .ncard-body, .nmedia.no-media .nmedia-body,
+  .nbrief.no-media .nbrief-body, .nshop.no-media .nshop-body { padding: 20px 16px 18px 21px; }
+  .ndrop-lead.no-media h3 { font-size: 21px; }
+  .ncard.no-media h3, .nmedia.no-media h3, .nshop.no-media h3, .nbrief.no-media h3 { font-size: 19px; }
+  .ndrop-lead.no-media .nbody, .ncard.no-media .nbody, .nmedia.no-media .nbody, .nbrief.no-media .nbody,
+  .nshop.no-media .nbody { font-size: 15px; line-height: 1.85; }
   /* one column: the columns dissolve and the cards stack in their own order */
   .ncols, .nbrief-grid { display: flex; flex-direction: column; align-items: stretch; gap: 16px; }
   .ncol { display: contents; }

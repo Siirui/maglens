@@ -82,3 +82,45 @@ def test_pages_that_are_one_picture_are_shown_together():
     assert json.loads(out[1]) == [[[1], False], [[1, 2], False]]    # an issue nobody looked at: as before
     src = APP.read_text(encoding="utf-8")
     assert 'store.get("spread", false) === true ? "all" : "auto"' in src    # the old on/off setting carries over
+
+
+# The dispatch page's full-screen view steps over pictures that would not load.
+LIGHTBOX = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const els = {};
+var $ = sel => els[sel] || (els[sel] = { hidden: true });
+var NEWS = { gallery: [], lbIdx: -1 };
+var closed = 0;
+function closeNewsLightbox() { closed++; NEWS.lbIdx = -1; }
+eval(src.match(/function openNewsLightbox\([\s\S]*?\n}\n/)[0]);
+const pics = gone => "abcde".split("").map((c, i) => ({ src: c, title: c, url: "", gone: gone.includes(i) }));
+const at = () => [NEWS.lbIdx, $("#nlb-count").textContent, $("#nlb-img").src];
+const out = [];
+NEWS.gallery = pics([]);        openNewsLightbox(4 + 1); out.push(at()); openNewsLightbox(0 - 1, -1); out.push(at());
+NEWS.gallery = pics([0, 1, 3]); openNewsLightbox(0); out.push(at());          // opened on one that is gone: the next
+openNewsLightbox(NEWS.lbIdx + 1); out.push(at());                             // forward over a gone one
+openNewsLightbox(NEWS.lbIdx + 1); out.push(at());                             // forward past the end, over two gone
+openNewsLightbox(NEWS.lbIdx - 1, -1); out.push(at());                         // back over the same two
+NEWS.gallery = pics([0, 1, 2, 3, 4]); openNewsLightbox(2); out.push([NEWS.lbIdx, closed]);   // none left: closed, no endless loop
+NEWS.gallery = []; openNewsLightbox(0); out.push([NEWS.lbIdx, closed]);
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_dispatch_lightbox_steps_over_pictures_that_did_not_load():
+    out = subprocess.run(["node", "-e", LIGHTBOX, str(APP)], capture_output=True, text=True, check=True, timeout=20).stdout
+    assert json.loads(out) == [[0, "1 / 5", "a"], [4, "5 / 5", "e"],
+                               [2, "1 / 2", "c"], [4, "2 / 2", "e"], [2, "1 / 2", "c"], [4, "2 / 2", "e"],
+                               [-1, 1], [-1, 2]]
+
+
+def test_dispatch_items_without_a_picture_are_set_as_text_in_every_place():
+    """An item with no picture (none could be had, or it did not load) is marked .no-media wherever it is
+    placed, and the stylesheet sets each of those places as a text item."""
+    src = APP.read_text(encoding="utf-8")
+    css = (APP.parent / "style.css").read_text(encoding="utf-8")
+    assert src.count('${media ? "" : " no-media"}') == 3            # the lead, the shop strips, every dealt card
+    assert 'art.classList.add("no-media")' in src                   # ... and an item whose pictures all failed
+    for place in ("ndrop-lead", "ncard", "nmedia", "nbrief", "nshop"):
+        assert f".{place}.no-media " in css, place
