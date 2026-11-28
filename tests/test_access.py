@@ -1766,6 +1766,11 @@ def test_news_access_sanitization_and_publish(libdir, tmp_path):
     again = news.import_markdown_digest(md, data_dir / "news")["sections"][0]["items"][0]
     assert again["images"] != [img_name] and again["sizes"] == [[600, 900]]
     assert sorted(f.name for f in (data_dir / "news" / "2026-11-18").iterdir()) == sorted(["issue.json", again["images"][0]])
+    # A photo stored on its side with a note to turn it (phone photos) is imported turned upright
+    turned = Image.Exif()
+    turned[0x0112] = 6
+    Image.new("RGB", (800, 600), (10, 90, 160)).save(src_dir / "assets" / "2026-11-18" / "hero.jpg", "JPEG", exif=turned)
+    assert news.import_markdown_digest(md, data_dir / "news")["sections"][0]["items"][0]["sizes"] == [[600, 800]]
     Image.new("RGB", (800, 600), (40, 60, 50)).save(src_dir / "assets" / "2026-11-18" / "hero.jpg", "JPEG")
     assert news.import_markdown_digest(md, data_dir / "news")["sections"][0]["items"][0]["images"] == [img_name]
 

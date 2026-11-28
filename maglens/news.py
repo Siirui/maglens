@@ -17,7 +17,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 IMG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}\.(?:webp|jpg|jpeg|png)$")
@@ -45,7 +45,9 @@ def _size_at(path: str, stamp: int) -> tuple[int, int]:
     `stamp` is the file's modification time, so a replaced picture is measured again."""
     try:
         with Image.open(path) as im:
-            return im.size
+            w, h = im.size
+            # a photo stored on its side with a note to turn it: browsers show it turned
+            return (h, w) if im.getexif().get(0x0112) in (5, 6, 7, 8) else (w, h)
     except Exception:
         return 0, 0
 
@@ -268,6 +270,7 @@ def _section_kind(heading: str) -> tuple[str, str]:
 def _convert_to_webp(src: Path, dst: Path) -> bool:
     try:
         with Image.open(src) as im:
+            im = ImageOps.exif_transpose(im)   # a photo stored on its side with a note to turn it: turn it
             if im.mode not in ("RGB", "RGBA"):
                 im = im.convert("RGB")
             elif im.mode == "RGBA":
