@@ -1756,11 +1756,17 @@ def test_news_access_sanitization_and_publish(libdir, tmp_path):
     assert first_item["body"] == "12D 防水透气尼龙羽绒。"
     img_name = first_item["images"][0]
     assert img_name.endswith(".webp") and (data_dir / "news" / "2026-11-18" / img_name).is_file()
+    # each picture comes with its width and height (the page shapes the photo frame after the picture)
+    assert first_item["sizes"] == [[800, 600]]
 
     # Inject extra internal/admin fields into issue.json to verify the reader API strips them
     raw_meta = json.loads((data_dir / "news" / "2026-11-18" / "issue.json").read_text(encoding="utf-8"))
     raw_meta["model"] = "secret-model"
     raw_meta["cost"] = 9.99
+    # sizes are measured from the files, never taken from what the file says; a picture that is gone has none
+    raw_item = raw_meta["sections"][0]["items"][0]
+    raw_item["sizes"] = [[1, 1], [2, 2]]
+    raw_item["images"] = [img_name, "gone.webp"]
     (data_dir / "news" / "2026-11-18" / "issue.json").write_text(json.dumps(raw_meta), encoding="utf-8")
 
     app, _ = make_app(libdir, data_dir, users=[("boss", "admin"), ("amy", "reader")])
@@ -1784,6 +1790,8 @@ def test_news_access_sanitization_and_publish(libdir, tmp_path):
         body = r_issue.json()
         assert "model" not in body and "cost" not in body
         assert body["sections"][0]["kind"] == "drops" and body["trends"][0]["lead"] == "机能冬装迭代"
+        item = body["sections"][0]["items"][0]
+        assert item["images"] == [img_name] and item["sizes"] == [[800, 600]]
 
         r_img = client.get(f"/api/news/2026-11-18/img/{img_name}")
         assert r_img.status_code == 200 and r_img.headers["content-type"].startswith("image/")
@@ -1801,6 +1809,7 @@ def test_news_access_sanitization_and_publish(libdir, tmp_path):
     assert (dist / "news" / "2026-11-18" / img_name).is_file()
     dist_meta = json.loads((dist / "news" / "2026-11-18" / "issue.json").read_text(encoding="utf-8"))
     assert "model" not in dist_meta and "cost" not in dist_meta
+    assert dist_meta["sections"][0]["items"][0]["sizes"] == [[800, 600]]
 
 
 def test_news_rate_limit(libdir, tmp_path):

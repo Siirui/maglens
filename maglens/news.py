@@ -9,6 +9,7 @@ Issues are generated offline on the local machine (never on the server) and sync
 """
 from __future__ import annotations
 
+import functools
 import json
 import re
 import shutil
@@ -37,6 +38,17 @@ def valid_image_name(name: str) -> bool:
     return bool(isinstance(name, str) and IMG_RE.fullmatch(name))
 
 
+@functools.lru_cache(maxsize=4096)
+def _size_at(path: str, stamp: int) -> tuple[int, int]:
+    """Width and height of a picture, read from its header; (0, 0) when it cannot be read.
+    `stamp` is the file's modification time, so a replaced picture is measured again."""
+    try:
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return 0, 0
+
+
 def _clean_item(raw: Any, issue_dir: Path) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
@@ -55,10 +67,20 @@ def _clean_item(raw: Any, issue_dir: Path) -> dict[str, Any] | None:
                 sources.append({"name": sname, "url": surl if HTTP_RE.match(surl) else ""})
         elif isinstance(s, str) and s.strip():
             sources.append({"name": s.strip(), "url": ""})
-    images = []
+    # `sizes` goes with `images`, one [width, height] each: the page shapes each photo frame after its picture
+    # instead of cutting every picture to one fixed shape
+    images, sizes = [], []
     for name in raw.get("images") or []:
-        if valid_image_name(name) and (issue_dir / name).is_file():
+        if not valid_image_name(name):
+            continue
+        path = issue_dir / name
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if path.is_file():
             images.append(name)
+            sizes.append(list(_size_at(str(path), st.st_mtime_ns)))
     tags = [str(t).strip() for t in (raw.get("tags") or []) if str(t).strip()][:6]
     return {
         "title": title,
@@ -67,6 +89,7 @@ def _clean_item(raw: Any, issue_dir: Path) -> dict[str, Any] | None:
         "body": str(raw.get("body") or "").strip(),
         "tags": tags,
         "images": images,
+        "sizes": sizes,
         "is_video": bool(raw.get("is_video", False)),
     }
 

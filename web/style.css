@@ -656,10 +656,17 @@ html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #s
 .nphoto {
   position: relative; overflow: hidden; background: var(--line); cursor: zoom-in; display: block;
 }
+/* A frame takes its picture's own shape (set per picture by app.js), so the picture fills it without being cut.
+   Only a picture too tall or too wide for its place is cut: from the middle, or keeping the upper part of a
+   tall one (.cut-tall), where faces and collars are. */
 .nphoto img {
-  width: 100%; height: 100%; object-fit: cover; object-position: 50% 20%; display: block;
+  width: 100%; height: 100%; object-fit: cover; object-position: 50% 50%; display: block;
   transition: transform .4s cubic-bezier(.2, .8, .2, 1);
 }
+.nphoto.cut-tall img { object-position: 50% 22%; }
+/* two pictures side by side at the same height, each as wide as its shape asks */
+.npair { display: flex; gap: 2px; background: var(--line); }
+.npair .nphoto { min-width: 0; }
 .nphoto:hover img { transform: scale(1.03); }
 .nphoto-badge {
   position: absolute; right: 10px; bottom: 10px; font-size: 11px; font-weight: 700;
@@ -689,13 +696,18 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 
 /* kind = drops: Lead hero + 2-column asymmetric editorial cards */
 .ndrop-lead {
-  display: grid; grid-template-columns: 1.35fr 1fr; background: var(--paper);
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); background: var(--paper);
   border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin-bottom: 24px;
 }
 .ndrop-lead.no-media { grid-template-columns: 1fr; }
-.ndrop-lead-media { display: grid; gap: 2px; background: var(--line); min-height: 320px; }
-.ndrop-lead-media.two { grid-template-columns: 1.75fr 1fr; }
-.ndrop-lead-media .nphoto { height: 100%; min-height: 280px; }
+/* an upright picture: a narrower column, more room for the text */
+.ndrop-lead.upright { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+/* The picture column carries the pictures' shape (set by app.js), so the row is as tall as they ask; when the
+   text is taller still, the column stretches and the pictures fill it. They are laid over the column so that
+   their own shapes cannot push its width around. */
+.ndrop-lead-media { position: relative; place-self: stretch; min-width: 0; background: var(--line); }
+.ndrop-lead-media > .nphoto, .ndrop-lead-media > .npair { position: absolute; inset: 0; }
+.ndrop-lead-media .nphoto { aspect-ratio: auto !important; }
 .ndrop-lead-body { padding: 26px 28px; display: flex; flex-direction: column; justify-content: center; }
 .nfeat-k {
   display: inline-block; align-self: flex-start; font-size: 10.5px; font-weight: 800; letter-spacing: .14em;
@@ -711,17 +723,17 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   color: var(--accent);
 }
 .nbody { margin: 0; font-size: 14.5px; line-height: 1.8; color: var(--ink2); }
-.ndrop-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+/* Cards run down columns, each as tall as its own picture and text (pictures differ in shape, so a grid of
+   equal rows would leave holes under the short ones). */
+.ndrop-grid, .nmedia-grid { column-count: 2; column-gap: 22px; margin-bottom: -22px; }
+.nbrief-grid { column-count: 3; column-gap: 18px; margin-bottom: -18px; }
+.ndrop-grid > *, .nmedia-grid > * { break-inside: avoid; margin-bottom: 22px; }
+.nbrief-grid > * { break-inside: avoid; margin-bottom: 18px; }
 .ncard {
   background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
-  display: flex; flex-direction: column; transition: transform .18s, box-shadow .18s;
+  display: flex; flex-direction: column; transition: border-color .15s;
 }
-.ncard:hover { transform: translateY(-2px); box-shadow: 0 10px 26px rgba(0, 0, 0, .06); }
-.ncard-media { display: grid; gap: 2px; background: var(--line); }
-.ncard-media.one .nphoto { aspect-ratio: 16 / 10; }
-.ncard-media.two { grid-template-columns: 1.65fr 1fr; }
-.ncard-media.two .nphoto { aspect-ratio: 4 / 3; height: 100%; }
-.ncard-media.two .nphoto:nth-child(2) { aspect-ratio: auto; }
+.ncard:hover { border-color: var(--ink3); }
 .ncard-body { padding: 18px 20px 20px; display: flex; flex-direction: column; flex: 1; }
 .ncard-body h3 { margin: 0 0 8px; font-family: var(--serif); font-size: 17.5px; font-weight: 700; line-height: 1.45; }
 .ncard-body .nmeta { margin-top: auto; padding-top: 12px; }
@@ -734,32 +746,29 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   transition: border-color .15s;
 }
 .nshop:hover { border-color: var(--ink3); }
-.nshop-media { position: relative; min-height: 196px; }
-.nshop-media .nphoto { width: 100%; height: 100%; aspect-ratio: 4 / 3; }
+.nshop.no-media { grid-template-columns: 1fr; }
+.nshop-media { position: relative; background: var(--line); }
+.nshop-media .nphoto { width: 100%; height: 100%; }
 .nshop-body { padding: 20px 24px; display: flex; flex-direction: column; justify-content: center; }
 .nshop-body h3 { margin: 0 0 8px; font-family: var(--serif); font-size: 18px; font-weight: 700; line-height: 1.45; }
 .nshop .nsrc { border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); color: var(--blue); }
 @media (prefers-color-scheme: dark) { .nshop .nsrc { color: #7ca4ff; border-color: rgba(124, 164, 255, .4); } }
 
 /* kind = briefs: 3-column lookbook wall */
-.nbrief-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
 .nbrief {
   background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
   display: flex; flex-direction: column;
 }
-.nbrief .nphoto { aspect-ratio: 4 / 3; }
 .nbrief-body { padding: 14px 16px 16px; display: flex; flex-direction: column; flex: 1; }
 .nbrief-body h3 { margin: 0 0 6px; font-size: 15px; font-weight: 700; line-height: 1.45; }
 .nbrief-body .nbody { font-size: 13.5px; line-height: 1.65; }
 .nbrief-body .nmeta { margin-top: auto; padding-top: 10px; }
 
 /* kind = media: 2-column 16:9 widescreen cards */
-.nmedia-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
 .nmedia {
   background: var(--paper); border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
   display: flex; flex-direction: column;
 }
-.nmedia .nphoto { aspect-ratio: 16 / 9; }
 .nmedia-body { padding: 16px 20px 18px; display: flex; flex-direction: column; flex: 1; }
 .nmedia-body h3 { margin: 0 0 8px; font-family: var(--serif); font-size: 17px; font-weight: 700; line-height: 1.45; }
 .nmedia-body .nmeta { margin-top: auto; padding-top: 10px; }
@@ -814,10 +823,10 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   .ntrends { grid-template-columns: 1fr; }
   .ntrend { border-right: 0; border-bottom: 1px solid var(--line); padding: 16px 18px; }
   .ntrend:last-child { border-bottom: 0; }
-  .ndrop-lead { grid-template-columns: 1fr; }
-  .ndrop-lead-media { min-height: 220px; }
-  .ndrop-lead-media .nphoto { aspect-ratio: 16 / 10; min-height: 0; }
-  .nbrief-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ndrop-lead, .ndrop-lead.upright { grid-template-columns: minmax(0, 1fr); }
+  /* an upright picture above the text: no wider than a phone, or it would run taller than the window */
+  .ndrop-lead.upright .ndrop-lead-media { width: min(100%, 460px); justify-self: center; }
+  .nbrief-grid { column-count: 2; }
 }
 @media (max-width: 720px) {
   #topnav a { font-size: 12.5px; padding: 3px 9px; }
@@ -829,9 +838,10 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   .nh h1 { font-size: 32px; }
   .ndrop-lead-body { padding: 18px 16px 20px; }
   .ndrop-lead h3 { font-size: 19px; }
-  .ndrop-grid, .nbrief-grid, .nmedia-grid { grid-template-columns: 1fr; gap: 16px; }
+  .ndrop-grid, .nbrief-grid, .nmedia-grid { column-count: 1; margin-bottom: -16px; }
+  .ndrop-grid > *, .nbrief-grid > *, .nmedia-grid > * { margin-bottom: 16px; }
   .nshop { grid-template-columns: 1fr; }
-  .nshop-media { min-height: 0; }
+  .nshop-media .nphoto { height: auto; }
   .nshop-body { padding: 16px; }
   .nlb { padding: max(16px, env(safe-area-inset-top, 0px)) 12px max(16px, env(safe-area-inset-bottom, 0px)); }
   .nlb-nav { width: 34px; height: 34px; font-size: 22px; }

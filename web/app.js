@@ -1623,6 +1623,13 @@ const NEWS_SHORT = {
   avant_designer: "先锋时装",
 };
 const fmtNewsDate = d => (d || "").replace(/-/g, ".");
+// Photo frames follow the picture. Each frame takes the shape of its own picture (the server sends every
+// picture's width and height), held within a range that suits the place it sits in, so a picture is only cut
+// when it is extremely tall or wide. [tallest, widest] as width / height:
+const NEWS_FRAME = { card: [0.8, 1.91], brief: [0.75, 1.91], media: [1, 1.91], lead: [0.75, 1.91], shop: [0.8, 1.6] };
+const newsShape = size => (size && size[0] > 0 && size[1] > 0 ? size[0] / size[1] : 1.5);   // size unknown: an ordinary photo
+const newsUpright = shape => shape < 1.15;
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const newsImgUrl = (date, name) => `/api/news/${encodeURIComponent(date)}/img/${encodeURIComponent(name)}`;
 
 function renderShelfNewsBanner(issues) {
@@ -1690,13 +1697,41 @@ function renderNewsIssue(issue, issues) {
     NEWS.gallery.push({ src: newsImgUrl(date, name), title: item.title, url: item.url });
     return idx;
   };
-  const photoHtml = (name, item, extraBadge = "", play = false) => {
+  // frame: the frame's shape; shape: the picture's own. A picture taller than its frame keeps its upper part.
+  const photoHtml = (name, item, { frame, shape, row = false, badge = "", play = false }) => {
     const idx = regImg(name, item);
-    return `<div class="nphoto" role="button" tabindex="0" data-lb-idx="${idx}" aria-label="放大查看：${esc(item.title)}">
+    const f = frame.toFixed(3);
+    return `<div class="nphoto${shape < frame * 0.97 ? " cut-tall" : ""}" role="button" tabindex="0" data-lb-idx="${idx}"
+      style="aspect-ratio:${f}${row ? `;flex:${f} 1 0` : ""}" aria-label="放大查看：${esc(item.title)}">
       <img loading="lazy" alt="${esc(item.title)}" src="${newsImgUrl(date, name)}">
       ${play ? `<span class="nplay" aria-hidden="true">▶</span>` : ""}
-      ${extraBadge ? `<span class="nphoto-badge">${esc(extraBadge)}</span>` : ""}
+      ${badge ? `<span class="nphoto-badge">${esc(badge)}</span>` : ""}
     </div>`;
+  };
+  // An item's pictures for one place on the page -> { html, shape (of the whole, width / height), upright }.
+  // Two pictures share a row, at the same height, when at least one of them is upright and the row does not
+  // come out flatter than `flattest`; two wide ones side by side would both be small, so then only the first
+  // is shown and the rest open in the full-screen view.
+  const mediaHtml = (item, place, pairs, flattest = 9) => {
+    const imgs = item.images || [];
+    if (!imgs.length) return { html: "", shape: 0, upright: false };
+    const shapes = imgs.map((_, i) => newsShape((item.sizes || [])[i]));
+    const two = [0, 1].map(i => newsUpright(shapes[i]) ? clamp(shapes[i], 0.72, 1.15) : clamp(shapes[i], 1.15, 1.5));
+    if (pairs && imgs.length >= 2 && (newsUpright(shapes[0]) || newsUpright(shapes[1])) && two[0] + two[1] <= flattest) {
+      const html = `<div class="npair">${[0, 1].map(i => photoHtml(imgs[i], item, {
+        shape: shapes[i], frame: two[i],
+        row: true, badge: i === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "", play: i === 0 && !!item.is_video,
+      })).join("")}</div>`;
+      for (const extra of imgs.slice(2)) regImg(extra, item);
+      return { html, shape: two[0] + two[1], upright: false };
+    }
+    const [tallest, widest] = NEWS_FRAME[place];
+    const frame = clamp(shapes[0], tallest, widest);
+    const html = photoHtml(imgs[0], item, {
+      shape: shapes[0], frame, badge: imgs.length > 1 ? `${imgs.length} 图` : "", play: !!item.is_video,
+    });
+    for (const extra of imgs.slice(1)) regImg(extra, item);
+    return { html, shape: frame, upright: newsUpright(frame) };
   };
   const metaHtml = item => {
     const srcs = (item.sources || []).map(s =>
@@ -1744,22 +1779,7 @@ function renderNewsIssue(issue, issues) {
 
   // Sections with varied magazine rhythms across the 6 style pillars
   const renderPhotoCard = (item, cls, twoUp = false) => {
-    const imgs = item.images || [];
-    let media = "";
-    if (imgs.length) {
-      if (twoUp && imgs.length >= 2) {
-        media = `<div class="ncard-media two">${
-          imgs.slice(0, 2).map((im, idx) => photoHtml(im, item, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "", idx === 0 && !!item.is_video)).join("")
-        }</div>`;
-        for (const extra of imgs.slice(2)) regImg(extra, item);
-      } else {
-        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
-        media = cls === "ncard"
-          ? `<div class="ncard-media one">${photoHtml(imgs[0], item, badge, !!item.is_video)}</div>`
-          : photoHtml(imgs[0], item, badge, !!item.is_video);
-        for (const extra of imgs.slice(1)) regImg(extra, item);
-      }
-    }
+    const media = mediaHtml(item, cls === "ncard" ? "card" : cls === "nmedia" ? "media" : "brief", twoUp).html;
     return `<article class="${cls}">${media}<div class="${cls}-body">
       <h3>${titleLink(item)}</h3>
       ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
@@ -1773,15 +1793,12 @@ function renderNewsIssue(issue, issues) {
     if (sec.kind === "drops" || sec.kind === "quiet_craft" || sec.kind === "avant_designer") {
       const [lead, ...rest] = sec.items;
       if (lead) {
-        const imgs = lead.images || [];
-        const media = imgs.length
-          ? `<div class="ndrop-lead-media${imgs.length >= 2 ? " two" : ""}">${
-              imgs.slice(0, 2).map((im, idx) => photoHtml(im, lead, idx === 1 && imgs.length > 2 ? `+${imgs.length - 2}` : "", idx === 0 && !!lead.is_video)).join("")
-            }</div>`
-          : "";
-        for (const extra of imgs.slice(2)) regImg(extra, lead);
+        // The picture column is as tall as its pictures ask (the column carries their shape); when the text
+        // beside it runs taller, the pictures fill the column
+        const m = mediaHtml(lead, "lead", true, 2.2);
+        const media = m.html ? `<div class="ndrop-lead-media" style="aspect-ratio:${m.shape.toFixed(3)}">${m.html}</div>` : "";
         const featTag = sec.kind === "avant_designer" ? "RUNWAY & DESIGN" : sec.kind === "quiet_craft" ? "CRAFT PICK" : "LEAD PICK";
-        inner += `<article class="ndrop-lead${media ? "" : " no-media"}">${media}<div class="ndrop-lead-body">
+        inner += `<article class="ndrop-lead${media ? "" : " no-media"}${m.upright ? " upright" : ""}">${media}<div class="ndrop-lead-body">
           <span class="nfeat-k">${featTag}</span>
           <h3>${titleLink(lead)}</h3>
           ${lead.body ? `<p class="nbody">${txt(lead.body)}</p>` : ""}
@@ -1791,11 +1808,9 @@ function renderNewsIssue(issue, issues) {
       if (rest.length) inner += `<div class="ndrop-grid">${rest.map(it => renderPhotoCard(it, "ncard", true)).join("")}</div>`;
     } else if (sec.kind === "shops" || sec.kind === "amekaji_ivy") {
       inner += `<div class="nshop-list">${sec.items.map(item => {
-        const imgs = item.images || [];
-        const badge = imgs.length > 1 ? `${imgs.length} 图` : "";
-        const media = imgs.length ? `<div class="nshop-media">${photoHtml(imgs[0], item, badge, !!item.is_video)}</div>` : "";
-        for (const extra of imgs.slice(1)) regImg(extra, item);
-        return `<article class="nshop">${media}<div class="nshop-body">
+        const m = mediaHtml(item, "shop", false).html;
+        const media = m ? `<div class="nshop-media">${m}</div>` : "";
+        return `<article class="nshop${media ? "" : " no-media"}">${media}<div class="nshop-body">
           <h3>${titleLink(item)}</h3>
           ${item.body ? `<p class="nbody">${txt(item.body)}</p>` : ""}
           ${metaHtml(item)}
