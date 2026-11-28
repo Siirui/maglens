@@ -354,10 +354,10 @@ def import_markdown_digest(md_path: Path, news_dir: Path, issue_id: str | None =
         fresh = issue_dir / f"new_{img_counter:03d}.webp"
         if not _convert_to_webp(src, fresh):
             return None
-        # The name carries a mark of the picture itself: browsers keep these files for a day, so an issue
-        # imported again with other pictures must not hand them out under the old names
-        mark = hashlib.sha1(fresh.read_bytes()).hexdigest()[:8]
-        out_name = f"img_{img_counter:03d}_{mark}.webp"
+        # The name is a mark of the picture itself. Browsers keep these files for a day, so an issue imported
+        # again with other pictures must not hand them out under the old names; and a picture that has not
+        # changed keeps its name wherever it now sits in the issue, so it is not uploaded and fetched again.
+        out_name = f"img_{hashlib.sha1(fresh.read_bytes()).hexdigest()[:12]}.webp"
         fresh.replace(issue_dir / out_name)
         img_cache[rel_or_abs] = out_name
         return out_name
