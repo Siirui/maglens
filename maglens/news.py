@@ -293,6 +293,7 @@ def _convert_to_webp(src: Path, dst: Path) -> bool:
             tmp.replace(dst)
         return True
     except Exception:
+        dst.with_suffix(".webp.tmp").unlink(missing_ok=True)   # a half-written file must not stay behind
         return False
 
 
