@@ -708,6 +708,8 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .ndrop-lead-media { position: relative; place-self: stretch; min-width: 0; background: var(--line); }
 .ndrop-lead-media > .nphoto, .ndrop-lead-media > .npair { position: absolute; inset: 0; }
 .ndrop-lead-media .nphoto { aspect-ratio: auto !important; }
+/* browsers without aspect-ratio (iOS before 15): nothing else gives this column a height */
+@supports not (aspect-ratio: 1) { .ndrop-lead-media { min-height: 300px; } }
 .ndrop-lead-body { padding: 26px 28px; display: flex; flex-direction: column; justify-content: center; }
 .nfeat-k {
   display: inline-block; align-self: flex-start; font-size: 10.5px; font-weight: 800; letter-spacing: .14em;
