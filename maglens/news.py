@@ -39,10 +39,12 @@ def valid_image_name(name: str) -> bool:
     return bool(isinstance(name, str) and IMG_RE.fullmatch(name))
 
 
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=None)
 def _size_at(path: str, stamp: int) -> tuple[int, int]:
     """Width and height of a picture, read from its header; (0, 0) when it cannot be read.
-    `stamp` is the file's modification time, so a replaced picture is measured again."""
+    `stamp` is the file's modification time, so a replaced picture is measured again. Every picture of every
+    issue is asked for each time the issue list is built, so nothing is dropped from the cache (an entry is
+    a path and two numbers)."""
     try:
         with Image.open(path) as im:
             w, h = im.size
