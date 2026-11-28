@@ -62,6 +62,7 @@ deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （�
 - `maglens.publish` **不能并发运行**（临时文件名固定），两个会话不要同时导出或同时 sync。`maglens.boxfix`、`maglens.reflow` 这类离线改页面数据的工具也一次只跑一个（互相不会盖掉对方的结果，但被挡住的那一页要等下次再跑）。
 - 服务器上的 `auth.json`（账号）是唯一不能从本机重建的东西，改账号逻辑前提醒用户备份。
 - 推送到线上、改服务器配置、删除数据都属于对外/不可逆操作，**先问用户**。
+  唯一的例外（用户 2026-11-27 同意）：`deploy/sync.sh` 最后会自动删掉线上日潮速报里重新导入后不再用的图（本机导出里已经没有、线上的 `issue.json` 不再提到、且那一期超过一天没改过）。别的删除照旧先问。
 - 线上机器是 Alibaba Cloud Linux 4（dnf），不是 Ubuntu；登录用户 `admin`，服务用户 `maglens`，以 maglens 身份执行命令要用 `sudo -u maglens env -C /opt/maglens/app …`。
 
 ## 多个会话并行时
