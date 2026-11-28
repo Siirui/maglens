@@ -38,29 +38,56 @@ echo "== 清理日潮速报里不再用的图"
 # files would stay on the server for good. A picture is removed only when all of these hold:
 #   - the local export has its issue (with an issue.json) but no longer has this file;
 #   - the issue.json now on the server does not mention it (a failed upload cannot cost a picture in use);
-#   - that issue.json is more than a day old (readers who have the issue open still get the old pictures,
-#     and a bad re-import can still be put back).
+#   - that issue.json has been the same on the server for more than a day. Readers who have the issue open
+#     still get the old pictures, and a bad re-import can still be put back. This step keeps the count
+#     itself: on every sync it notes, in <issue>/.issue-seen on the server, the checksum of each issue.json
+#     that is not the one noted there already; the note's file time is then when that content was first
+#     seen. File times of issue.json itself say nothing: every export writes it anew and rsync touches it.
+# So the sync that brings a changed issue never removes anything of it; a later one, a day on or more, does.
 # Issues the local export does not have are left alone: taking a whole issue down is still done by hand.
 # Only names an import can produce are looked at. If this step fails, the release itself is not affected.
+# first call: note what each issue.json is now, then list the files of every issue
+PRUNE_LIST='cd "$1" 2>/dev/null || exit 0
+for j in 20*/issue.json; do
+  [ -f "$j" ] || continue
+  sum=$( { cksum < "$j"; } 2>/dev/null ) && [ -n "$sum" ] || continue
+  [ "$(cat "${j%/*}/.issue-seen" 2>/dev/null)" = "$sum" ] || printf "%s\n" "$sum" > "${j%/*}/.issue-seen"
+done 2>/dev/null
+find . -mindepth 2 -maxdepth 2 -type f'
+# second call, "gone <date>/<file>" per candidate, sorted: prints the path when removed, "!" + path when it
+# should go but could not be removed
 PRUNE_REMOTE='cd "$1" || exit 1
+last=; ok=
+settled() {
+  sum=$( { cksum < "$1/issue.json"; } 2>/dev/null ) && [ -n "$sum" ] || return 1
+  [ "$(cat "$1/.issue-seen" 2>/dev/null)" = "$sum" ] || return 1
+  [ -n "$(find "$1/.issue-seen" -mmin +1440 2>/dev/null)" ]
+}
 gone() {
   d=${1%%/*}; f=${1#*/}
-  [ -n "$(find "$d/issue.json" -mmin +1440 2>/dev/null)" ] || return 0
-  grep -qF "\"$f\"" "$d/issue.json" && return 0
-  rm -f -- "$1" && echo "$1"
+  if [ "$d" != "$last" ]; then last=$d; if settled "$d"; then ok=1; else ok=; fi; fi
+  [ -n "$ok" ] || return 0
+  grep -qF "\"$f\"" "$d/issue.json"
+  [ $? -eq 1 ] || return 0
+  rm -f -- "$1" 2>/dev/null
+  if [ -e "$1" ]; then echo "!$1"; else echo "$1"; fi
 }'
-if listed=$(ssh "$HOST" "sudo -u maglens sh -c 'cd $DATA/news 2>/dev/null && find . -mindepth 2 -maxdepth 2 -type f || true'"); then
+if listed=$(printf '%s\n' "$PRUNE_LIST" | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then
   stale=$(printf '%s\n' "$listed" | sed 's|^\./||' \
     | { grep -E '^20[0-9]{2}-[0-9]{2}-[0-9]{2}/[A-Za-z0-9_-]+\.(webp|jpg|jpeg|png)$' || true; } \
     | while IFS= read -r f; do
         if [ -f "$OUT/news/${f%%/*}/issue.json" ] && [ ! -e "$OUT/news/$f" ]; then printf '%s\n' "$f"; fi
-      done)
+      done | sort)
   if [ -z "$stale" ]; then echo "没有要清理的"
   elif removed=$({ printf '%s\n' "$PRUNE_REMOTE"; printf '%s\n' "$stale" | sed 's/^/gone /'; echo true; } \
       | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/news"); then
-    n=$(printf '%s' "$removed" | grep -c . || true)
-    kept=$(( $(printf '%s\n' "$stale" | wc -l) - n ))
-    echo "删掉 $n 个$([ "$kept" -gt 0 ] && echo "，另有 $kept 个先留着（这一期一天内改过，或线上还在用），以后同步时再删")"
+    n=$(printf '%s\n' "$removed" | grep -c '^[^!]' || true)
+    bad=$(printf '%s\n' "$removed" | grep -c '^!' || true)
+    kept=$(( $(printf '%s\n' "$stale" | wc -l) - n - bad ))
+    msg="删掉 $n 个"
+    if [ "$kept" -gt 0 ]; then msg="${msg}，另有 $kept 个先留着（这一期线上的数据一天内变过，或线上还在用），以后同步时再删"; fi
+    if [ "$bad" -gt 0 ]; then msg="${msg}；✗ 有 $bad 个没删成（看看线上这些文件的权限）"; fi
+    echo "$msg"
   else echo "✗ 没删成，下次同步再试"; fi
 else
   echo "✗ 没读到线上的文件列表，这次不清理"
