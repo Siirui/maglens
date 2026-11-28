@@ -706,15 +706,20 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .ndrop-lead.no-media h3 { font-size: 24px; line-height: 1.35; }
 .ndrop-lead.no-media .nbody { font-size: 15.5px; line-height: 1.9; }
 @media (min-width: 921px) {
+  /* rows: the label, the headline, the sources. The text runs beside the first two, and when it is the taller
+     the headline's row takes the difference, so the headline stays right under its label */
   .ndrop-lead.no-media .ndrop-lead-body {
-    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); column-gap: 44px; align-items: start;
-    padding: 30px 32px 28px 36px;
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr); grid-template-rows: auto 1fr auto;
+    column-gap: 44px; align-items: start; padding: 30px 32px 28px 36px;
   }
   .ndrop-lead.no-media .nfeat-k, .ndrop-lead.no-media h3 { grid-column: 1; }
   .ndrop-lead.no-media .nfeat-k { justify-self: start; }
   .ndrop-lead.no-media h3 { font-size: 27px; margin: 0; }
   .ndrop-lead.no-media .nbody { grid-column: 2; grid-row: 1 / span 2; }
   .ndrop-lead.no-media .nmeta { grid-column: 2; grid-row: 3; }
+  /* nothing but a headline: one column, like the narrow layout */
+  .ndrop-lead.no-media.no-body .ndrop-lead-body { display: flex; align-items: stretch; }
+  .ndrop-lead.no-media.no-body h3 { margin-bottom: 4px; }
 }
 /* an upright picture: a narrower column, more room for the text */
 .ndrop-lead.upright { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
@@ -743,7 +748,9 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .nbody { margin: 0; font-size: 14.5px; line-height: 1.8; color: var(--ink2); }
 /* An item without a picture (none could be had, or it would not load: app.js) is set as a text item, not as a
    card with a hole in it: a marker down its side, larger type, more air. */
-.no-media { box-shadow: inset 5px 0 0 var(--yellow); }
+.ndrop-lead.no-media, .ncard.no-media, .nmedia.no-media, .nbrief.no-media, .nshop.no-media {
+  box-shadow: inset 5px 0 0 var(--yellow);
+}
 .ncard.no-media .ncard-body, .nmedia.no-media .nmedia-body { padding: 24px 24px 20px 29px; }
 .ncard.no-media h3, .nmedia.no-media h3 { font-size: 20.5px; line-height: 1.4; margin-bottom: 10px; }
 .ncard.no-media .nbody, .nmedia.no-media .nbody { font-size: 15.5px; line-height: 1.9; }

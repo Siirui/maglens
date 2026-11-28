@@ -115,6 +115,55 @@ def test_dispatch_lightbox_steps_over_pictures_that_did_not_load():
                                [-1, 1], [-1, 2]]
 
 
+# What the dispatch page does about a picture that did not load depends on what the server says of it.
+FAILED = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+var NEWS = { gallery: [], imgWait: 0 };
+var dropped = [], retried = [], asked = [], answers = {};
+function dropNewsPhoto(i) { dropped.push(i); NEWS.gallery[i].gone = true; }
+function retryNewsPhoto(i) { retried.push(i); }
+globalThis.fetch = async url => {
+  asked.push(url);
+  if (answers[url] === "offline") throw new Error("offline");
+  return { status: answers[url][0], headers: { get: () => answers[url][1] || null } };
+};
+eval(src.match(/let newsAsking = [\s\S]*?\n}\n/)[0].replace("let newsAsking", "var newsAsking"));
+const fail = async (...idx) => { for (const i of idx) newsPhotoFailed(i); await newsAsking; };
+const secs = t => Math.round((NEWS.imgWait - t) / 1000);
+(async () => {
+  const out = [];
+  NEWS.gallery = "abcdefgh".split("").map(c => ({ src: c }));
+  answers = { a: [404], b: [200], c: [429, "30"], d: [404], e: "offline", f: [503], g: [503], h: [503] };
+  await fail(0); out.push([dropped.slice(), retried.slice()]);            // not there any more: off the page
+  await fail(1); out.push([dropped.slice(), retried.slice()]);            // still there: one more try ...
+  await fail(1); out.push([dropped.slice(), retried.slice()]);            // ... and off when that fails too
+  let t = Date.now();
+  await fail(2); out.push([dropped.slice(), secs(t)]);                    // turned away: it stays, for as long as told
+  let n = asked.length;
+  await fail(3); out.push([dropped.slice(), asked.length - n]);           // meanwhile nothing more is asked
+  NEWS.imgWait = 0; await fail(3); out.push(dropped.slice());             // the wait over: asked, and gone
+  t = Date.now(); await fail(4); out.push([dropped.slice(), secs(t)]);    // no connection: it stays
+  NEWS.imgWait = 0; n = asked.length;
+  await fail(5, 6, 7); out.push([dropped.slice(), asked.length - n]);     // many at once: one question, then the wait
+  NEWS.imgWait = 0; n = asked.length;
+  NEWS.gallery = [{ src: "a" }]; newsPhotoFailed(0); NEWS.gallery = [{ src: "a" }]; await newsAsking;
+  out.push([dropped.slice(), asked.length - n]);                          // another issue on the page by then: left alone
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_dispatch_picture_that_did_not_load_leaves_only_when_it_is_gone():
+    """The picture endpoint is rate-limited and the service restarts on every sync: a picture that did not
+    load is taken off the page only when the server says it is not there (or the browser cannot show a
+    picture that is), never because requests are being turned away."""
+    out = subprocess.run(["node", "-e", FAILED, str(APP)], capture_output=True, text=True, check=True, timeout=20).stdout
+    assert json.loads(out) == [[[0], []], [[0], [1]], [[0, 1], [1]],
+                               [[0, 1], 30], [[0, 1], 0], [0, 1, 3], [[0, 1, 3], 60],
+                               [[0, 1, 3], 1], [[0, 1, 3], 0]]
+
+
 def test_dispatch_items_without_a_picture_are_set_as_text_in_every_place():
     """An item with no picture (none could be had, or it did not load) is marked .no-media wherever it is
     placed, and the stylesheet sets each of those places as a text item."""

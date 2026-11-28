@@ -1601,7 +1601,7 @@ async function pollProgress() {
 })();
 
 // ---------------------------------------------------------------- tokyo dispatch ("日潮速报")
-const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1, filter: "all" };
+const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1, lbStep: 1, imgWait: 0, filter: "all" };
 const NEWS_EN = {
   quiet_craft: "URBAN MINIMAL & QUIET CRAFT",
   city_boy: "CITY BOY & URBAN",
@@ -1692,14 +1692,16 @@ async function openNews(reqDate) {
 function renderNewsIssue(issue, issues) {
   NEWS.gallery = [];
   const date = issue.date;
-  const regImg = (name, item) => {
+  // `shown`: it has a frame on the page (the others are only reached in the full-screen view)
+  const regImg = (name, item, shown = false) => {
     const idx = NEWS.gallery.length;
-    NEWS.gallery.push({ src: newsImgUrl(date, name), title: item.title, url: item.url });
+    NEWS.gallery.push({ src: newsImgUrl(date, name), title: item.title, url: item.url, item, shown,
+                        shape: newsShape((item.sizes || [])[(item.images || []).indexOf(name)]) });
     return idx;
   };
   // frame: the frame's shape; shape: the picture's own. A picture taller than its frame keeps its upper part.
   const photoHtml = (name, item, { frame, shape, row = false, badge = "", play = false }) => {
-    const idx = regImg(name, item);
+    const idx = regImg(name, item, true);
     const f = frame.toFixed(3);
     return `<div class="nphoto${shape < frame * 0.97 ? " cut-tall" : ""}" role="button" tabindex="0" data-lb-idx="${idx}"
       style="aspect-ratio:${f}${row ? `;flex:${f} 1 0` : ""}" aria-label="放大查看：${esc(item.title)}">
@@ -1808,7 +1810,7 @@ function renderNewsIssue(issue, issues) {
         const m = mediaHtml(lead, "lead", true, 2.2);
         const media = m.html ? `<div class="ndrop-lead-media" style="aspect-ratio:${m.shape.toFixed(3)}">${m.html}</div>` : "";
         const featTag = sec.kind === "avant_designer" ? "RUNWAY & DESIGN" : sec.kind === "quiet_craft" ? "CRAFT PICK" : "LEAD PICK";
-        inner += `<article class="ndrop-lead${media ? "" : " no-media"}${m.upright ? " upright" : ""}">${media}<div class="ndrop-lead-body">
+        inner += `<article class="ndrop-lead${media ? "" : " no-media"}${m.upright ? " upright" : ""}${lead.body ? "" : " no-body"}">${media}<div class="ndrop-lead-body">
           <span class="nfeat-k">${featTag}</span>
           <h3>${titleLink(lead)}</h3>
           ${lead.body ? `<p class="nbody">${txt(lead.body)}</p>` : ""}
@@ -1876,6 +1878,7 @@ function openNewsLightbox(idx, step = 1) {
   idx = (idx % n + n) % n;
   while (all[idx].gone) idx = (idx + step + n) % n;
   NEWS.lbIdx = idx;
+  NEWS.lbStep = step;
   const g = all[idx];
   $("#nlb-img").src = g.src;
   $("#nlb-img").alt = g.title;
@@ -1898,37 +1901,91 @@ $("#news-body").addEventListener("keydown", e => {
   const ph = e.target.closest(".nphoto[data-lb-idx]");
   if (ph && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openNewsLightbox(+ph.dataset.lbIdx); }
 });
-// A picture that does not load (a bad connection, or a page left open since before the issue was given other
-// pictures) gives up its frame, and an item left without any reads as a text item (.no-media in style.css),
-// the same as one that never had a picture.
+// A picture that did not load: ask the server what became of it, one question at a time. It leaves the page
+// (dropNewsPhoto) only when it is not there any more (404: the issue has been given other pictures since the
+// page was opened), or when the server still has it and this browser cannot show it even on a second try.
+// While the server is turning requests away (the picture limit, an expired login, a restart) or cannot be
+// reached, the frame stays as it is and nothing more is asked for a while.
+let newsAsking = Promise.resolve();
+function newsPhotoFailed(idx) {
+  const g = NEWS.gallery[idx];
+  if (!g || g.gone || g.asked) return;
+  g.asked = true;
+  newsAsking = newsAsking.then(async () => {
+    if (NEWS.gallery[idx] !== g) return;                               // another issue is on the page by now
+    if (Date.now() < NEWS.imgWait) { g.asked = false; return; }        // told to wait
+    let status = 0, wait = 60;
+    try {
+      const r = await fetch(g.src);
+      status = r.status;
+      wait = +r.headers.get("Retry-After") || 60;
+    } catch (e) { status = 0; }
+    if (NEWS.gallery[idx] !== g) return;
+    if (status === 404 || (status === 200 && g.retried)) dropNewsPhoto(idx);
+    else if (status !== 200) NEWS.imgWait = Date.now() + wait * 1000;
+    else { g.retried = true; g.asked = false; retryNewsPhoto(idx); }
+  });
+}
+const newsFrame = idx => document.querySelector(`#news-body .nphoto[data-lb-idx="${idx}"]`);
+const newsLbShows = idx => !$("#news-lb").hidden && NEWS.lbIdx === idx;
+function retryNewsPhoto(idx) {
+  const ph = newsFrame(idx), src = NEWS.gallery[idx].src;
+  if (ph) ph.querySelector("img").src = src;
+  if (newsLbShows(idx)) $("#nlb-img").src = src;
+}
+// The picture is gone. Its frame goes to another picture of the same item that has none yet (the ones only
+// seen full-screen); with none to take over, the frame goes too, and an item left without any frame reads as
+// a text item (.no-media in style.css), the same as one that never had a picture.
 function dropNewsPhoto(idx) {
-  if (NEWS.gallery[idx]) NEWS.gallery[idx].gone = true;
-  const ph = document.querySelector(`#news-body .nphoto[data-lb-idx="${idx}"]`);
-  if (!ph) return;
-  const art = ph.closest("article"), pair = ph.closest(".npair"), wrap = ph.closest(".ndrop-lead-media, .nshop-media");
-  ph.remove();
-  const left = pair && pair.querySelector(".nphoto");
-  if (pair && !left) pair.remove();
-  if (left) {   // the one left of a pair takes the whole row; the lead's picture column takes its shape
-    left.style.flex = "1 1 0";
-    if (wrap && wrap.style.aspectRatio) {
-      wrap.style.aspectRatio = left.style.aspectRatio;
-      art.classList.toggle("upright", newsUpright(parseFloat(left.style.aspectRatio)));
+  const all = NEWS.gallery, g = all[idx];
+  if (!g || g.gone) return;
+  g.gone = true;
+  const ph = newsFrame(idx), art = ph && ph.closest("article");
+  if (art) {
+    const next = all.findIndex(x => x.item === g.item && !x.gone && !x.shown);
+    if (next >= 0) {
+      all[next].shown = true;
+      ph.dataset.lbIdx = next;
+      ph.classList.toggle("cut-tall", all[next].shape < parseFloat(ph.style.aspectRatio) * 0.97);
+      ph.querySelector("img").src = all[next].src;
+    } else {
+      const pair = ph.closest(".npair"), wrap = ph.closest(".ndrop-lead-media, .nshop-media"), play = ph.querySelector(".nplay");
+      if (ph.contains(document.activeElement)) { const a = art.querySelector("h3 a"); if (a) a.focus(); }
+      ph.remove();
+      const left = pair && pair.querySelector(".nphoto");
+      if (pair && !left) pair.remove();
+      if (left) {   // the one left of a pair takes the whole row; the lead's picture column takes its shape
+        left.style.flex = "1 1 0";
+        if (play) left.appendChild(play);
+        if (wrap && wrap.style.aspectRatio) {
+          wrap.style.aspectRatio = left.style.aspectRatio;
+          art.classList.toggle("upright", newsUpright(parseFloat(left.style.aspectRatio)));
+        }
+      } else {
+        if (wrap) wrap.remove();
+        art.classList.add("no-media");
+        art.classList.remove("upright");
+      }
+    }
+    // how many more there are to see, on the last frame: "3 图" on a single one, "+1" after a pair
+    const frames = art.querySelectorAll(".nphoto"), alive = all.filter(x => x.item === g.item && !x.gone).length;
+    for (const old of art.querySelectorAll(".nphoto-badge")) old.remove();
+    if (frames.length && alive > frames.length) {
+      const badge = document.createElement("span");
+      badge.className = "nphoto-badge";
+      badge.textContent = frames.length === 1 ? `${alive} 图` : `+${alive - frames.length}`;
+      frames[frames.length - 1].appendChild(badge);
     }
   }
-  if (!art || art.querySelector(".nphoto")) return;
-  if (wrap) wrap.remove();
-  art.classList.add("no-media");
-  art.classList.remove("upright");
+  if (newsLbShows(idx)) openNewsLightbox(idx + NEWS.lbStep, NEWS.lbStep);   // on, the way the reader was going
 }
 $("#news-body").addEventListener("error", e => {   // error does not bubble: caught on the way down
   const ph = e.target.tagName === "IMG" && e.target.closest(".nphoto[data-lb-idx]");
-  if (ph) dropNewsPhoto(+ph.dataset.lbIdx);
+  if (ph) newsPhotoFailed(+ph.dataset.lbIdx);
 }, true);
 $("#nlb-img").addEventListener("error", () => {
-  if ($("#news-lb").hidden || NEWS.lbIdx < 0) return;
-  dropNewsPhoto(NEWS.lbIdx);
-  openNewsLightbox(NEWS.lbIdx + 1);
+  const g = NEWS.gallery[NEWS.lbIdx];   // only when it is the picture now on show that failed, not one already left
+  if (!$("#news-lb").hidden && g && $("#nlb-img").src === new URL(g.src, location.href).href) newsPhotoFailed(NEWS.lbIdx);
 });
 $("#nlb-close").addEventListener("click", closeNewsLightbox);
 $("#nlb-prev").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx - 1, -1));
