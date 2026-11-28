@@ -264,6 +264,9 @@ def test_sync_restarts_and_then_fails_when_the_data_upload_fails(tmp_path):
     rsync must not swallow rsync's own failure."""
     upload = _part('echo "== 上传页面图和数据库（增量）"', PRUNE[0]) + "\necho REACHED\n"
     assert "rsync" in upload and "systemctl restart" in upload
+    # the parts are run here under these settings; the script itself must have them (pipefail is what lets
+    # rsync's failure through the summary filter)
+    assert "\nset -euo pipefail\n" in (ROOT / "deploy" / "sync.sh").read_text(encoding="utf-8")
     stats = 'echo "Number of files transferred: 3"; echo "Total transferred file size: 9 B"'
     for rsync, up in ((f"{stats}; exit 0", True), ("exit 0", True), (f"{stats}; exit 23", False), ("exit 12", False)):
         for restart in (0, 3):   # and the service comes up, or does not
