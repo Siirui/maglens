@@ -193,7 +193,8 @@ const els = {}, el = id => els[id] || (els[id] = { id, hidden: id !== "name" && 
 var focused = "", sent = [], replaced = "";
 var document = { getElementById: el, title: "" };
 var location = { hash: process.argv[2], replace(u) { replaced = u; } };
-var answers = { "/api/me": { user: null, signup: process.argv[3] === "open", signup_all: false }, "/api/guest": { enabled: true } };
+var answers = { "/api/me": { user: JSON.parse(process.argv[4] || "null"), signup: process.argv[3] === "open", signup_all: false },
+                "/api/guest": { enabled: true } };
 globalThis.fetch = async (url, opt) => {
   if (opt) { sent.push([url, opt.headers["X-MagLens"] || "", JSON.parse(opt.body)]); return { ok: true, json: async () => ({}) }; }
   return { ok: true, json: async () => answers[url] };
@@ -203,6 +204,7 @@ eval(src.replace('"use strict";', ""));
   await new Promise(r => setTimeout(r, 20));
   const shown = () => ["code-row", "pw-hint", "mode", "guest"].filter(id => !el(id).hidden);
   const out = [shown(), el("go").textContent, el("code").value, focused];
+  if (process.argv[4]) { console.log(JSON.stringify(replaced)); return; }   // logged in: sent to the shelf, or left to sign up
   if (!el("mode").hidden && el("go").textContent !== "注册并登录") { el("mode").onclick(); out.push(shown(), el("mode").textContent); }
   el("code").value = out[2] || "abcd 2345"; el("name").value = " lily "; el("pw").value = "secret-123";
   await el("f").onsubmit({ preventDefault() {} });
@@ -217,8 +219,9 @@ def test_login_page_signs_up_with_an_invite_code():
     """The way to sign up shows only while a code can be used (/api/me "signup"), or when the page was opened
     for it (#signup from 解锁全部, #invite=CODE from a link); the form then goes to /api/register with the
     header that says it comes from our own page."""
-    run = lambda hash_, state: json.loads(subprocess.run(
-        ["node", "-e", SIGNUP, str(WEB / "login.js"), hash_, state], capture_output=True, text=True, check=True, timeout=20).stdout)
+    run = lambda hash_, state, user=None: json.loads(subprocess.run(
+        ["node", "-e", SIGNUP, str(WEB / "login.js"), hash_, state] + ([json.dumps(user)] if user else []),
+        capture_output=True, text=True, check=True, timeout=20).stdout)
     # no code to use: a plain login page, and the form logs in
     assert run("", "shut") == [["guest"], "", "", "", [["/api/login", "", {"name": "lily", "password": "secret-123"}]], "/"]
     # a code can be used: the link is there, and takes the form to sign-up (no 「先随便看看」 next to it)
@@ -230,6 +233,12 @@ def test_login_page_signs_up_with_an_invite_code():
     out = run("#invite=POPEYE50", "open")
     assert out[:4] == [["code-row", "pw-hint", "mode"], "注册并登录", "POPEYE50", "name"]
     assert out[4] == [["/api/register", "register", {"name": "lily", "password": "secret-123", "code": "POPEYE50"}]]
+    # logged in already: to the shelf -- unless here to sign up from an account that is handed around
+    handout, own, friend = ({"name": "t", "role": "reader", "trial": True}, {"name": "l", "role": "reader", "trial": True, "own": True},
+                            {"name": "amy", "role": "reader"})
+    assert [run("", "open", handout), run("#signup", "open", handout), run("#invite=X", "open", handout)] == ["/", "", ""]
+    assert [run("#signup", "open", u) for u in (own, friend, {"name": "boss", "role": "admin"})] == ["/", "/", "/"]
+    assert run("#signup", "open", {"name": "one", "role": "reader", "mags": ["abc"]}) == ""
 
 
 def test_sign_up_entries_are_on_the_pages():

@@ -2,10 +2,13 @@
 "use strict";
 const $id = id => document.getElementById(id);
 const f = $id("f"), err = $id("err");
-// already logged in with an account: straight to the shelf (a guest may be here to log in properly, or to
-// sign up). me.signup: there is an invite code that can still be used, so the way to sign up is shown.
+// already logged in with an account: straight to the shelf. Not a guest (here to log in properly, or to
+// sign up), and not someone who came to sign up while on an account that is handed around (the public
+// trial: same rule as the server's handed_around): they are getting one of their own.
+// me.signup: there is an invite code that can still be used, so the way to sign up is shown.
 fetch("/api/me").then(r => r.json()).then(me => {
-  if (me.user && !me.user.guest) return location.replace("/");
+  const u = me.user, handedAround = u && u.role !== "admin" && !u.guest && !u.own && (u.mags != null || !!u.trial);
+  if (u && !u.guest && !(signup && handedAround)) return location.replace("/");
   signupOpen = !!me.signup; $id("mode").hidden = !(signupOpen || signup);
 }).catch(() => {});
 // guest mode (switched on by the admin): come in without an account, with trial rights

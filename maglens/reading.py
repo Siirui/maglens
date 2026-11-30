@@ -92,6 +92,20 @@ class ReadingState:
                           "pages": dict(list(pages.items())[-self.max_mags:])}
             self._save(data)
 
+    def put_all(self, user: str, pages: dict[str, dict]):
+        """Several places at once ({mag_id: {page, at}}, newest first, as get() gives them): one write."""
+        with self._locked():
+            data = self._load()
+            mine = self._pages(data.get(user))
+            for mag_id, e in reversed(list(pages.items())):  # oldest first, so the newest ends up last
+                mine.pop(mag_id, None)
+                mine[mag_id] = {"page": e["page"], "at": e["at"]}
+            if not mine:
+                return
+            newest = next(reversed(mine))
+            data[user] = {"last": {"mag_id": newest, **mine[newest]}, "pages": dict(list(mine.items())[-self.max_mags:])}
+            self._save(data)
+
     def forget(self, user: str):
         """Drop a removed account's positions, so a new account with the same name starts fresh."""
         with self._locked():

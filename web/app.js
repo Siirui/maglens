@@ -1085,7 +1085,8 @@ function openUnlock() {
   unlockSignup(ME.signup);
   $("#unlockdlg").showModal();
   $("#unlock-close").focus();
-  fetch("/api/me").then(r => r.json()).then(me => unlockSignup(me.signup_all)).catch(() => {});   // it may have opened or filled up since the page loaded
+  // it may have opened or filled up since the page loaded (an answer that is not one, e.g. 429: as it was)
+  fetch("/api/me").then(r => r.ok ? r.json() : Promise.reject(r.status)).then(me => unlockSignup(me.signup_all)).catch(() => {});
 }
 $("#unlock-join").onclick = () => { track("unlock_join"); flushEvents(); };   // the page is about to go: send it now
 

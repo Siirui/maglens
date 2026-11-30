@@ -363,7 +363,7 @@ class Auth:
         `code`: one the admin made up instead of a random one. Raises InviteError when that one cannot be
         used (the message is for the admin), KeyError when it is there already."""
         want = norm_code(code)
-        if want and not INVITE_CODE.fullmatch(want):
+        if str(code).strip() and not INVITE_CODE.fullmatch(want):  # something was typed: never swapped for a random one
             raise InviteError(BAD_CODE)
 
         def change():

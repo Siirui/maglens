@@ -379,7 +379,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(503, "暂时不能注册，请稍后再试")
         from_login_page(request, "register")  # also: nobody can sign someone up from another site
         me_user = request.state.user
-        if me_user and not me_user.get("guest"):  # logged in already: don't use up a slot or swap the session
+        # logged in already: don't use up a slot or swap the session. Not so for a guest, nor for someone on
+        # an account that is handed around (the public trial): signing up is how they get one of their own.
+        if me_user and not (me_user.get("guest") or handed_around(me_user)):
             raise HTTPException(409, "已经登录了，先退出再注册新账号")
         ip = guard.client_key(client_ip(request))
         name = name.strip()
@@ -402,17 +404,22 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         except InviteError as e:
             raise HTTPException(400, str(e))
         log_access(request, "", -1, "register", name)
-        if me_user:  # a guest until now
+        if me_user and me_user.get("guest"):
             carry_reading(me_user["name"], name)
         return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
+
+    def handed_around(user: dict) -> bool:
+        """An issue-limited reader account the admin made: posted publicly, used by many people (web/login.js
+        has the same rule). One somebody signed up for with an invite code is their own, whatever it may open."""
+        return (user.get("role") != "admin" and not user.get("guest") and not user.get("own")
+                and (user.get("mags") is not None or bool(user.get("trial"))))
 
     def carry_reading(guest: str, name: str):
         """A guest who signs up keeps their place in each issue. The browser's own copy is marked as the
         guest's (web/app.js maglens.who) and is not used under another name, so without this the new
         account would open every issue at the cover. Best effort: signing up never fails over it."""
         try:
-            for mag_id, e in reversed(list(guest_reading.get(guest).items())):  # oldest first, as put() keeps them
-                reading.put(name, mag_id, e["page"], e["at"])
+            reading.put_all(name, guest_reading.get(guest))
         except OSError as e:
             print(f"reading.json: could not carry {guest}'s place over to {name}: {e}", file=sys.stderr)
 
@@ -853,11 +860,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def shared_account(request: Request) -> bool:
         """Issue-limited readers the admin made are shared trial accounts (posted publicly, used by many
         people), so a server-side position would leak one stranger's place to the next: keep theirs per
-        browser. An account someone signed up for with an invite code is their own, whatever it may open."""
-        user = request.state.user or {}
-        if user.get("guest") or user.get("own"):  # a guest is one browser: its place is its own (reading.json.guests)
-            return False
-        return user.get("role") != "admin" and (user.get("mags") is not None or bool(user.get("trial")))
+        browser. A guest is one browser: its place is its own (kept in reading.json.guests)."""
+        return handed_around(request.state.user or {})
 
     def reading_for(request: Request) -> ReadingState | GuestReading:  # same get / put
         return guest_reading if (request.state.user or {}).get("guest") else reading
@@ -925,8 +929,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         # who to count as one person: the account, or for a shared account (the public trial, a limited one:
         # many strangers) the account plus this browser's random id; guests are one browser each already
         vid = body.get("vid") if isinstance(body.get("vid"), str) and 0 < len(body["vid"]) <= 40 else sid
-        shared = not user.get("guest") and (user.get("trial") or user.get("mags") is not None)
-        who = f"{user['name']}·{vid}" if shared else user["name"]
+        who = f"{user['name']}·{vid}" if handed_around(user) else user["name"]
         cleaned = [(raw, ev) for raw in batch[:analytics.BATCH_MAX] if (ev := analytics.clean(raw))]
         named = {ev[1]["mag"] for _, ev in cleaned if "mag" in ev[1]}
         allowed: dict[str, int] = {}  # issue -> its page count

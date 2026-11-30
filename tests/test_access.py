@@ -702,6 +702,10 @@ def test_invite_codes(twolib, tmp_path):
     h = TestClient(app)
     login(h, "handout")
     assert h.put("/api/reading", json={"mag_id": feb, "page": 0}).json()["saved"] is False       # is shared: per browser
+    r = sign(h, "hana", k=big["new"])                                 # whoever is on it may sign up for their own
+    assert r.status_code == 200 and h.get("/api/me").json()["user"]["name"] == "hana"
+    assert h.get("/api/reading").json() == {"last": None, "pages": {}}    # nothing of the shared account's comes along
+    assert sign(g, "mia3", k=big["new"]).status_code == 409           # mia2 has an account of their own already
     assert admin.post("/api/users/mia2/password", json={"password": "another-pw-1"}).status_code == 200
     assert app.state.auth.users["mia2"]["invite"] == big["new"]     # a reset password: still their own account
 
@@ -719,7 +723,7 @@ def test_invite_codes(twolib, tmp_path):
     # a code for the whole shelf, under a name of the admin's own
     for c, want in ((anon, 401), (amy, 403)):
         assert c.post("/api/invites", json={"max": 2, "days": 7, "trial": False, "code": "POPEYE50"}).status_code == want
-    for bad in ("ab", "好的好的好的", "x" * 17, "pop eye!"):                # 4-16 letters and digits
+    for bad in ("ab", "好的好的好的", "x" * 17, "pop eye!", "--", " - "):   # 4-16 letters and digits
         assert admin.post("/api/invites", json={"max": 2, "days": 7, "code": bad}).status_code == 400
     assert admin.post("/api/invites", json={"max": 2, "days": 7, "trial": "no"}).status_code == 422
     r = admin.post("/api/invites", json={"max": 2, "days": 7, "trial": False, "code": " popeye-50 ", "note": "内测"})
