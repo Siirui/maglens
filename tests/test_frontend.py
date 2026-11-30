@@ -193,7 +193,7 @@ const els = {}, el = id => els[id] || (els[id] = { id, hidden: id !== "name" && 
 var focused = "", sent = [], replaced = "";
 var document = { getElementById: el, title: "" };
 var location = { hash: process.argv[2], replace(u) { replaced = u; } };
-var answers = { "/api/me": { user: null, signup: process.argv[3] === "open" }, "/api/guest": { enabled: true } };
+var answers = { "/api/me": { user: null, signup: process.argv[3] === "open", signup_all: false }, "/api/guest": { enabled: true } };
 globalThis.fetch = async (url, opt) => {
   if (opt) { sent.push([url, opt.headers["X-MagLens"] || "", JSON.parse(opt.body)]); return { ok: true, json: async () => ({}) }; }
   return { ok: true, json: async () => answers[url] };
@@ -239,4 +239,5 @@ def test_sign_up_entries_are_on_the_pages():
     for part in ('id="unlock-open" hidden', 'id="unlock-shut"', 'href="/login.html#signup"', 'id="unlock-join" hidden',
                  'id="inv-box" hidden', 'id="inv-scope"', 'id="inv-code"'):
         assert part in index
-    assert "ME.signup = !!me.signup" in app and '$("#inv-box").hidden = !j.signup' in app
+    assert "ME.signup = !!me.signup_all" in app and "unlockSignup(me.signup_all)" in app   # the dialog promises every issue
+    assert '$("#inv-box").hidden = !j.signup' in app

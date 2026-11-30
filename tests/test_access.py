@@ -646,6 +646,7 @@ def test_invite_codes(twolib, tmp_path):
         assert c.post("/api/invites", json={"max": 2, "days": 7}).status_code == code
         assert c.post("/api/invites/X", json={"disabled": True}).status_code == code
     signup = lambda c: c.get("/api/me").json()["signup"]            # anyone may ask: is there a way to sign up
+    signup_all = lambda c: c.get("/api/me").json()["signup_all"]    # ... and one that opens every issue
     assert [signup(anon), signup(amy), signup(admin)] == [False] * 3   # switched on, but no code yet
     assert admin.get("/api/users").json()["signup"] is True
     assert admin.post("/api/invites", json={"max": 0, "days": 7}).status_code == 400
@@ -656,7 +657,9 @@ def test_invite_codes(twolib, tmp_path):
     assert len(code) == 8 and inv["open"] and inv["state"] == "可用" and inv["used"] == [] and inv["note"] == "小红书第一篇"
     assert inv["trial"] is True                                      # unless the admin says otherwise: a trial
     assert json.loads((tmp_path / "auth.json").read_text())["invites"][0]["code"] == code
-    assert [signup(anon), signup(amy)] == [True, True] and set(anon.get("/api/me").json()) == {"user", "auth", "model", "signup"}
+    assert [signup(anon), signup(amy)] == [True, True]
+    assert signup_all(anon) is False                                 # a trial code: nothing to promise the guests
+    assert set(anon.get("/api/me").json()) == {"user", "auth", "model", "signup", "signup_all"}
 
     sign = lambda c, name, pw="secret-123", k=code, h=RH: c.post("/api/register", headers=h,
                                                                  json={"code": k, "name": name, "password": pw})
@@ -668,7 +671,7 @@ def test_invite_codes(twolib, tmp_path):
     assert sign(a, "amy").status_code == 400                         # name taken
     assert sign(a, "游客·0123456789ab").status_code == 400            # can't pose as a guest
     r = sign(a, "lily", k=" " + code.lower()[:4] + " " + code.lower()[4:])   # case and spaces don't matter
-    assert r.status_code == 200 and r.json()["user"] == {"name": "lily", "role": "reader", "trial": True}
+    assert r.status_code == 200 and r.json()["user"] == {"name": "lily", "role": "reader", "trial": True, "own": True}
     assert a.get("/api/me").json()["user"]["name"] == "lily"        # logged in straight away
     assert {m["id"] for m in a.get("/api/library").json()["magazines"] if m["available"]} == {feb}   # trial
     assert a.get(f"/api/mag/{jan}").status_code == 404
@@ -688,9 +691,19 @@ def test_invite_codes(twolib, tmp_path):
     g = TestClient(app)                                               # a guest can sign up and becomes the account
     app.state.auth.set_guest(True)
     assert g.post("/api/guest", headers=GH).status_code == 200
+    assert g.put("/api/reading", json={"mag_id": feb, "page": 0}).status_code == 200
     big = admin.post("/api/invites", json={"max": 5, "days": 7}).json()
     assert big["new"] == big["invites"][0]["code"]                  # newest first, and the one just made
     assert sign(g, "mia2", k=big["new"]).status_code == 200 and g.get("/api/me").json()["user"]["name"] == "mia2"
+    # their own account, trial or not: the place they were at as a guest comes along and is kept on the server
+    assert g.get("/api/reading").json()["pages"][feb]["page"] == 0
+    assert g.put("/api/reading", json={"mag_id": feb, "page": 0}).json().get("saved", True) is True
+    admin.post("/api/users", json={"name": "handout", "password": "pw-handout", "trial": True})   # the admin's trial account
+    h = TestClient(app)
+    login(h, "handout")
+    assert h.put("/api/reading", json={"mag_id": feb, "page": 0}).json()["saved"] is False       # is shared: per browser
+    assert admin.post("/api/users/mia2/password", json={"password": "another-pw-1"}).status_code == 200
+    assert app.state.auth.users["mia2"]["invite"] == big["new"]     # a reset password: still their own account
 
     # the admin can widen a signed-up account, and stop a code (accounts made with it stay)
     r = admin.post("/api/invites", json={"max": 5, "days": 7})
@@ -714,14 +727,17 @@ def test_invite_codes(twolib, tmp_path):
     inv = r.json()["invites"][0]
     assert (inv["code"], inv["trial"], inv["open"], inv["max"]) == ("POPEYE50", False, True, 2)
     assert admin.post("/api/invites", json={"max": 9, "days": 9, "code": "Popeye50"}).status_code == 409   # there already
-    assert app.state.auth.invites["POPEYE50"]["max"] == 2           # and left as it was
+    assert admin.post("/api/invites", json={"max": 9, "days": 9, "code": "P0PEYE5O"}).status_code == 409   # reads the same
+    assert app.state.auth.invites["POPEYE50"]["max"] == 2 and "P0PEYE5O" not in app.state.auth.invites   # left as it was
+    assert signup_all(anon) is True                                  # now the guests' 解锁全部 can say so
     z = TestClient(app)
-    r = sign(z, "zoe", k="popeye50")
-    assert r.status_code == 200 and r.json()["user"] == {"name": "zoe", "role": "reader"}      # no trial: every issue
+    r = sign(z, "zoe", k="p0peye5o")                                 # O for 0, typed from a note: the same code
+    assert r.status_code == 200 and r.json()["user"] == {"name": "zoe", "role": "reader", "own": True}   # no trial: every issue
     assert {m["id"] for m in z.get("/api/library").json()["magazines"] if m["available"]} == {jan, feb}
     assert z.get(f"/api/mag/{jan}").status_code == 200
     saved = {u["name"]: u for u in json.loads((tmp_path / "auth.json").read_text())["users"]}
     assert "trial" not in saved["zoe"] and "mags" not in saved["zoe"] and saved["lily"]["trial"] is True
+    assert (saved["zoe"]["invite"], saved["lily"]["invite"]) == ("POPEYE50", code) and "invite" not in saved["amy"]
     k = TestClient(app)                                               # a guest who signs up keeps their place
     assert k.post("/api/guest", headers=GH).status_code == 200
     assert k.put("/api/reading", json={"mag_id": feb, "page": 0}).status_code == 200
@@ -735,9 +751,9 @@ def test_invite_codes(twolib, tmp_path):
     assert z.get(f"/api/mag/{jan}").status_code == 404
     for name in [i["code"] for i in admin.get("/api/users").json()["invites"] if i["open"]]:     # no code left to use:
         assert admin.post(f"/api/invites/{name}", json={"disabled": True}).status_code == 200
-    assert signup(anon) is False                                     # the way to sign up goes away by itself
+    assert signup(anon) is False and signup_all(anon) is False       # the way to sign up goes away by itself
     assert admin.post(f"/api/invites/{big['new']}", json={"disabled": False}).status_code == 200
-    assert signup(anon) is True
+    assert signup(anon) is True and signup_all(anon) is False        # a trial code again: the login page only
     app.state.jobs.cfg.signup = False                                # switched off on the server: nothing, whatever the codes
     assert signup(anon) is False and admin.get("/api/users").json()["signup"] is False
 
@@ -754,12 +770,15 @@ def test_invite_scope_in_auth_json(tmp_path):
     del raw["invites"][0]["trial"]
     (tmp_path / "auth.json").write_text(json.dumps(raw))
     b = Auth(tmp_path / "auth.json")
-    assert b.redeem(old, "lily", "secret-123") == {"name": "lily", "role": "reader", "trial": True}
-    assert b.redeem(full, "mia", "secret-123") == {"name": "mia", "role": "reader"}
+    assert b.redeem(old, "lily", "secret-123") == {"name": "lily", "role": "reader", "trial": True, "own": True}
+    assert b.redeem(full, "mia", "secret-123") == {"name": "mia", "role": "reader", "own": True}
+    assert b.redeem("wh0lesheif", "noa", "secret-123")["name"] == "noa"   # 0 for O, I for L: read the same
     with pytest.raises(ValueError):
         b.create_invite(5, 7, code="no")                             # too short to be a code
     with pytest.raises(KeyError):
         b.create_invite(5, 7, code="WHOLE SHELF")                    # there already
+    with pytest.raises(KeyError):
+        b.create_invite(5, 7, code="wh0le-she1f")                    # would read the same as one that is
     raw = json.loads((tmp_path / "auth.json").read_text())
     raw["invites"][1]["trial"] = 0
     (tmp_path / "auth.json").write_text(json.dumps(raw))
@@ -880,7 +899,8 @@ def test_signup_can_be_switched_off_on_the_server(libdir, tmp_path):
     admin = TestClient(app)
     login(admin, "boss")
     assert admin.get("/api/users").json()["invites"] == [] and admin.get("/api/users").json()["signup"] is False
-    assert TestClient(app).get("/api/me").json()["signup"] is False   # a usable code, but no sign-up here
+    me = TestClient(app).get("/api/me").json()
+    assert me["signup"] is False and me["signup_all"] is False        # a usable code, but no sign-up here
 
 
 def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):

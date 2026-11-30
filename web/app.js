@@ -14,7 +14,7 @@ function slowDown(sec) {
   t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, Math.min(sec, 8) * 1000);
 }
 // ---------------------------------------------------------------- user / role
-const ME = { user: null, auth: false, model: true, signup: false };
+const ME = { user: null, auth: false, model: true, signup: false };   // signup: a code that opens every issue can be used
 const isAdmin = () => ME.user?.role === "admin";
 const canTranslate = () => isAdmin() && ME.model;  // read-only servers (--manual) have no model
 function setUser(user, auth, model = ME.model) {
@@ -119,7 +119,7 @@ const RS = { server: null, timer: 0, pending: null, skew: 0, SAVE_AFTER: 1500 };
 // local single-user mode and issue-limited accounts (the shared public trial account, used by many
 // strangers) keep the position in this browser only
 // same rule as the server: not for a shared account (the public trial: many strangers); a guest is one browser
-const syncOn = () => ME.auth && !!ME.user && (ME.user.role === "admin" || !!ME.user.guest || (ME.user.mags == null && !ME.user.trial));
+const syncOn = () => ME.auth && !!ME.user && (ME.user.role === "admin" || !!ME.user.guest || !!ME.user.own || (ME.user.mags == null && !ME.user.trial));
 const atMs = e => (e && Date.parse(e.at)) || 0;
 const newer = (a, b) => (!a ? b : !b ? a : atMs(b) > atMs(a) ? b : a);
 function noteSkew(r) { const d = Date.parse(r.headers.get("date")); if (d) RS.skew = d - Date.now(); }
@@ -1071,9 +1071,10 @@ for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => {
   clearTimeout(fsShow); fsShow = setTimeout(() => { for (const x of all) x.textContent = "Aa"; }, 1200);
 };
 
-// 解锁全部: what a guest can read now, the rest comes with an account. While an invite code can be used
-// (/api/me "signup") the way to sign up is here; otherwise it says the next places are yet to come.
-// Friends with an account log in from here.
+// 解锁全部: what a guest can read now, the rest comes with an account. While an invite code that opens
+// every issue can be used (/api/me "signup_all") the way to sign up is here; otherwise it says the next
+// places are yet to come (a code that only gives the trial is not worth this dialog's promise: whoever has
+// one signs up from the login page). Friends with an account log in from here.
 function unlockSignup(open) {
   ME.signup = !!open;
   $("#unlock-open").hidden = $("#unlock-join").hidden = !ME.signup;
@@ -1084,9 +1085,9 @@ function openUnlock() {
   unlockSignup(ME.signup);
   $("#unlockdlg").showModal();
   $("#unlock-close").focus();
-  fetch("/api/me").then(r => r.json()).then(me => unlockSignup(me.signup)).catch(() => {});   // it may have opened or filled up since the page loaded
+  fetch("/api/me").then(r => r.json()).then(me => unlockSignup(me.signup_all)).catch(() => {});   // it may have opened or filled up since the page loaded
 }
-$("#unlock-join").onclick = () => track("unlock_join");
+$("#unlock-join").onclick = () => { track("unlock_join"); flushEvents(); };   // the page is about to go: send it now
 
 // In-app browsers (小红书, WeChat, QQ, Weibo) may wipe what they store, and with it where a guest got to:
 // guests are told to open the phone's own browser, until they close the tip (accounts keep their place anyway)
@@ -1384,7 +1385,7 @@ function showSecret(name, pw, what) {
   };
 }
 async function openUsers() {
-  U.confirm = null; umsg("");
+  U.confirm = null; umsg(""); imsg("");
   $("#ua-name").value = ""; $("#ua-pass").value = ""; $("#ua-role").value = "reader"; $("#ua-mags").disabled = false;
   $("#users").showModal();
   try { setUsers(await uapi("/api/users")); fillScope($("#ua-mags"), null); drawUsers(); }
@@ -1416,7 +1417,7 @@ function drawInvites() {
 }
 $("#inv-add").onclick = async () => {
   try {
-    const j = await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value,
+    const j = await uapi("/api/invites", "POST", { max: parseInt($("#inv-max").value, 10) || 0, days: parseInt($("#inv-days").value, 10) || 0,
       note: $("#inv-note").value, trial: $("#inv-scope").value === "trial", code: $("#inv-code").value });
     setUsers(j);
     $("#inv-note").value = $("#inv-code").value = "";
@@ -1426,7 +1427,10 @@ $("#inv-add").onclick = async () => {
 // invite messages next to the invite list (the dialog may be scrolled down here)
 function imsg(html, err = false) { const m = $("#inv-msg"); m.innerHTML = html; m.classList.toggle("err", err); }
 for (const id of ["#inv-max", "#inv-days", "#inv-code", "#inv-note"])  // Enter makes the code, not the dialog's 关闭
-  $(id).onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#inv-add").click(); } };
+  $(id).onkeydown = e => {
+    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;   // not the Enter that picks a word while typing Chinese
+    e.preventDefault(); $("#inv-add").click();
+  };
 $("#inv-list").onclick = async e => {
   const act = e.target.dataset.act, code = e.target.closest(".inv-row")?.dataset.code;
   if (!act || !code) return;
@@ -1651,7 +1655,7 @@ async function pollProgress() {
 }
 
 (async () => {
-  try { const me = await api("/api/me"); if (me.auth && !me.user) { location.href = "/login.html"; return; } setUser(me.user, me.auth, me.model); ME.signup = !!me.signup; } catch {}
+  try { const me = await api("/api/me"); if (me.auth && !me.user) { location.href = "/login.html"; return; } setUser(me.user, me.auth, me.model); ME.signup = !!me.signup_all; } catch {}
   route();
   pollProgress();
 })();

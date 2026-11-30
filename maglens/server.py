@@ -25,7 +25,7 @@ from pydantic import BaseModel, StrictBool
 from . import analytics, guard, library, news, render
 from .reading import GuestReading, ReadingState
 from .auth import (BAD_NAME, COOKIE, INVITE_MAX, MIN_PASSWORD, ROLES, SESSION_DAYS, Auth, InviteError, hash_password,
-                   name_ok, norm_code)
+                   name_ok)
 from .config import ROOT, Config
 from .extract import make_engine
 from .jobs import Jobs
@@ -290,16 +290,18 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.get("/api/me")
     def me(request: Request):
         # model: can this server translate? (--manual / published deployments can't)
-        # signup: is there a way to sign up right now? (the login page and the guests' 解锁全部 show it then)
-        return {"user": request.state.user, "auth": auth.enabled,
-                "model": not getattr(engine, "manual", False), "signup": signup_open()}
+        # signup: is there a way to sign up right now? (the login page shows it then.) signup_all: and one
+        # that opens every issue? (only then do the guests' 解锁全部 say that signing up does)
+        return {"user": request.state.user, "auth": auth.enabled, "model": not getattr(engine, "manual", False),
+                "signup": signup_open(), "signup_all": signup_open(every_issue=True)}
 
-    def signup_open() -> bool:
-        """Sign-up is switched on (config [signup]) and some invite code can still be used. Says nothing
-        about which code, or how many places are left."""
+    def signup_open(every_issue: bool = False) -> bool:
+        """Sign-up is switched on (config [signup]) and some invite code can still be used (`every_issue`:
+        one whose accounts may open everything). Says nothing about which code, or how many places are left."""
         now = time.time()
         return bool(cfg.signup and auth.enabled and auth.ok
-                    and any(Auth.invite_open(i, now) for i in list(auth.invites.values())))
+                    and any(Auth.invite_open(i, now) and not (every_issue and i.get("trial", True))
+                            for i in list(auth.invites.values())))
 
     failures: dict[str, list[float]] = {}  # client IP -> recent failed login times
 
@@ -430,7 +432,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.post("/api/invites/{code}")
     def invites_switch(code: str, request: Request, body: InviteSwitch):
         accounts(request)
-        if not auth.set_invite_disabled(norm_code(code), body.disabled):
+        if not auth.set_invite_disabled(code, body.disabled):
             raise HTTPException(404, "没有这个邀请码")
         return account_list()
 
@@ -849,10 +851,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     # "继续阅读" per account, so it follows the account across devices (maglens/reading.py). Pages are
     # 0-based. The frontend only uses this when logged in; local single-user mode keeps localStorage.
     def shared_account(request: Request) -> bool:
-        """Issue-limited readers are shared trial accounts (posted publicly, used by many people), so a
-        server-side position would leak one stranger's place to the next: keep theirs per browser."""
+        """Issue-limited readers the admin made are shared trial accounts (posted publicly, used by many
+        people), so a server-side position would leak one stranger's place to the next: keep theirs per
+        browser. An account someone signed up for with an invite code is their own, whatever it may open."""
         user = request.state.user or {}
-        if user.get("guest"):  # a guest is one browser: its place is its own (kept in reading.json.guests)
+        if user.get("guest") or user.get("own"):  # a guest is one browser: its place is its own (reading.json.guests)
             return False
         return user.get("role") != "admin" and (user.get("mags") is not None or bool(user.get("trial")))
 

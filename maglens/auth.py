@@ -17,7 +17,8 @@ Turning it off ends every guest session at once.
 
 `"invites"`: invite codes made in 账号 (how many may sign up with each, until when, a note, who did).
 Signing up with one makes a reader with trial rights, or, with a code made with `"trial": false`, a reader
-who may open every issue; the admin can change either afterwards.
+who may open every issue; the admin can change either afterwards. The account keeps the code it came by
+(`"invite"`): it is one person's own, unlike a trial account the admin made to hand around.
 
 No auth.json -> auth is off and every request is treated as the local admin (the old behaviour).
 Manage accounts with `python -m maglens.users`.
@@ -67,6 +68,11 @@ class InviteError(ValueError):
 
 def norm_code(code: str) -> str:
     return re.sub(r"[\s-]", "", str(code)).upper()
+
+
+def code_key(code: str) -> str:
+    """How a code reads when it is typed in from a note: O and 0, I / L and 1 look the same there."""
+    return norm_code(code).translate(str.maketrans("OIL", "011"))
 
 
 def _valid_invite(inv) -> bool:
@@ -187,7 +193,8 @@ class Auth:
                 mags, trial = u.get("mags"), u.get("trial", False)
                 if not (isinstance(u["name"], str) and isinstance(u.get("hash"), str) and u.get("role") in ROLES
                         and (mags is None or (isinstance(mags, list) and all(isinstance(x, str) for x in mags)))
-                        and isinstance(trial, bool) and not (trial and mags is not None)):
+                        and isinstance(trial, bool) and not (trial and mags is not None)
+                        and isinstance(u.get("invite", ""), str)):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
             invites = {}
             for inv in raw.get("invites", []):
@@ -231,7 +238,10 @@ class Auth:
                 raise ValueError(f"账号已存在：{name}")
             if not new and name not in self.users:  # removed meanwhile: a password reset mustn't bring it back
                 raise KeyError(name)
+            came_by = self.users.get(name, {}).get("invite")
             self.users[name] = {"name": name, "hash": pw_hash, "role": role}
+            if came_by:  # a password reset doesn't change whose account it is
+                self.users[name]["invite"] = came_by
             self._scope(self.users[name], mags, trial)
         self._commit(change)
 
@@ -274,6 +284,8 @@ class Auth:
             out["mags"] = list(u["mags"])
         if u.get("trial"):
             out["trial"] = True
+        if u.get("invite"):  # signed up by themselves: one person's own account, whatever it may open
+            out["own"] = True
         return out
 
     def remove_user(self, name: str) -> bool:
@@ -356,7 +368,7 @@ class Auth:
 
         def change():
             code = want
-            if code in self.invites:  # never overwrite an existing code's record
+            if code and self.find_invite(code):  # never overwrite an existing code's record, nor look like one
                 raise KeyError(code)
             while not code or code in self.invites:
                 code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
@@ -370,11 +382,20 @@ class Auth:
     def set_invite_disabled(self, code: str, disabled: bool) -> bool:
         """False if there is no such code (any more)."""
         def change():
-            if code not in self.invites:
+            inv = self.find_invite(code)
+            if not inv:
                 return False
-            self.invites[code]["disabled"] = bool(disabled)
+            inv["disabled"] = bool(disabled)
             return True
         return self._commit(change)
+
+    def find_invite(self, code: str) -> dict | None:
+        """The invite a typed-in code means: that very code, or one that reads the same (code_key)."""
+        want = norm_code(code)
+        if want in self.invites:
+            return self.invites[want]
+        key = code_key(want)
+        return next((inv for c, inv in self.invites.items() if code_key(c) == key), None) if want else None
 
     @staticmethod
     def invite_open(inv: dict, now: float | None = None) -> bool:
@@ -391,7 +412,7 @@ class Auth:
         if not name_ok(name):
             raise InviteError(BAD_NAME)
         with self._lock:
-            inv = self.invites.get(norm_code(code))
+            inv = self.find_invite(code)
             if not inv or not self.invite_open(inv):
                 raise InviteError("邀请码不对，或者已经用完 / 过期了")
             key = name_key(name)
@@ -413,7 +434,7 @@ class Auth:
 
         def change():
             inv = self.check_signup(code, name)  # again: things may have changed while hashing
-            self.users[name] = {"name": name, "hash": pw_hash, "role": "reader"}
+            self.users[name] = {"name": name, "hash": pw_hash, "role": "reader", "invite": inv["code"]}
             if inv.get("trial", True):  # anything but a plain false stays a trial
                 self.users[name]["trial"] = True
             inv["used"].append(name)

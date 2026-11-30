@@ -26,7 +26,7 @@ class Config:
     # trial accounts and guests: how many of the newest finished issues of each magazine they may open
     trial_issues: int = 1
     trial_series: dict = field(default_factory=dict)  # series -> count (0: not in the trial), overrides trial_issues
-    signup: bool = False  # sign-up with an invite code (/api/register); off until accounts are paid for
+    signup: bool = False  # sign-up with an invite code (/api/register): on = the admin can make codes; off unless config says so
     mock: bool = False
     manual: bool = False  # don't process pages; results are written to the DB by hand
     extra: dict = field(default_factory=dict)
