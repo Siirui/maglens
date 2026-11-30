@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-APP = Path(__file__).resolve().parent.parent / "web" / "app.js"
+WEB = Path(__file__).resolve().parent.parent / "web"
+APP = WEB / "app.js"
 
 # Evaluate the reader's state object with an empty store and print it.
 SCRIPT = r"""
@@ -182,3 +183,60 @@ def test_dispatch_items_without_a_picture_are_set_as_text_in_every_place():
     assert 'art.classList.add("no-media")' in src                   # ... and an item whose pictures all failed
     for place in ("ndrop-lead", "ncard", "nmedia", "nbrief", "nshop"):
         assert f".{place}.no-media " in css, place
+
+
+# The login page signs people up with an invite code; guests get there from 解锁全部.
+SIGNUP = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const els = {}, el = id => els[id] || (els[id] = { id, hidden: id !== "name" && id !== "pw" && id !== "go" && id !== "err" && id !== "f",
+  value: "", textContent: "", focus() { focused = id; } });
+var focused = "", sent = [], replaced = "";
+var document = { getElementById: el, title: "" };
+var location = { hash: process.argv[2], replace(u) { replaced = u; } };
+var answers = { "/api/me": { user: null, signup: process.argv[3] === "open" }, "/api/guest": { enabled: true } };
+globalThis.fetch = async (url, opt) => {
+  if (opt) { sent.push([url, opt.headers["X-MagLens"] || "", JSON.parse(opt.body)]); return { ok: true, json: async () => ({}) }; }
+  return { ok: true, json: async () => answers[url] };
+};
+eval(src.replace('"use strict";', ""));
+(async () => {
+  await new Promise(r => setTimeout(r, 20));
+  const shown = () => ["code-row", "pw-hint", "mode", "guest"].filter(id => !el(id).hidden);
+  const out = [shown(), el("go").textContent, el("code").value, focused];
+  if (!el("mode").hidden && el("go").textContent !== "注册并登录") { el("mode").onclick(); out.push(shown(), el("mode").textContent); }
+  el("code").value = out[2] || "abcd 2345"; el("name").value = " lily "; el("pw").value = "secret-123";
+  await el("f").onsubmit({ preventDefault() {} });
+  out.push(sent, replaced);
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_login_page_signs_up_with_an_invite_code():
+    """The way to sign up shows only while a code can be used (/api/me "signup"), or when the page was opened
+    for it (#signup from 解锁全部, #invite=CODE from a link); the form then goes to /api/register with the
+    header that says it comes from our own page."""
+    run = lambda hash_, state: json.loads(subprocess.run(
+        ["node", "-e", SIGNUP, str(WEB / "login.js"), hash_, state], capture_output=True, text=True, check=True, timeout=20).stdout)
+    # no code to use: a plain login page, and the form logs in
+    assert run("", "shut") == [["guest"], "", "", "", [["/api/login", "", {"name": "lily", "password": "secret-123"}]], "/"]
+    # a code can be used: the link is there, and takes the form to sign-up (no 「先随便看看」 next to it)
+    out = run("", "open")
+    assert out[0] == ["mode", "guest"] and out[4] == ["code-row", "pw-hint", "mode"] and out[5] == "已经有账号？登录"
+    assert out[6] == [["/api/register", "register", {"name": "lily", "password": "secret-123", "code": "abcd 2345"}]]
+    # opened for signing up: the form is ready even before the server has answered, the code filled in from a link
+    assert run("#signup", "shut")[:4] == [["code-row", "pw-hint", "mode"], "注册并登录", "", "code"]
+    out = run("#invite=POPEYE50", "open")
+    assert out[:4] == [["code-row", "pw-hint", "mode"], "注册并登录", "POPEYE50", "name"]
+    assert out[4] == [["/api/register", "register", {"name": "lily", "password": "secret-123", "code": "POPEYE50"}]]
+
+
+def test_sign_up_entries_are_on_the_pages():
+    login, index, app = (WEB / "login.html").read_text(), (WEB / "index.html").read_text(), APP.read_text()
+    for part in ('id="code-row" hidden', 'id="pw-hint" hidden', 'id="mode" hidden', 'id="go"'):
+        assert part in login
+    for part in ('id="unlock-open" hidden', 'id="unlock-shut"', 'href="/login.html#signup"', 'id="unlock-join" hidden',
+                 'id="inv-box" hidden', 'id="inv-scope"', 'id="inv-code"'):
+        assert part in index
+    assert "ME.signup = !!me.signup" in app and '$("#inv-box").hidden = !j.signup' in app

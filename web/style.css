@@ -264,6 +264,23 @@ dialog small { color: var(--ink3); font-weight: 400; }
 .ur button.danger { background: #c62828; border-color: #c62828; color: #fff; }
 .ur button:disabled, .ur select:disabled { opacity: .45; cursor: not-allowed; }
 .uadd { display: grid; grid-template-columns: 1fr 1.3fr auto; gap: 6px; }
+.inv-add { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; font-size: 13px; }
+.inv-add input, .inv-add select { font-size: 13px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); min-width: 0; }
+.inv-add input[type=number] { width: 64px; }
+.inv-add #inv-code { flex: 1 1 150px; text-transform: uppercase; }
+.inv-add #inv-code::placeholder { text-transform: none; }
+.inv-add #inv-note { flex: 2 1 180px; }
+.inv-add button { font-size: 12.5px; }
+#inv-list { margin-top: 10px; border: 1px solid var(--line); border-radius: 6px; }
+.inv-row { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; padding: 8px 10px; font-size: 12.5px;
+  border-bottom: 1px solid var(--line); }
+.inv-row:last-child { border-bottom: 0; }
+.inv-row.off { color: var(--ink3); }
+.inv-code { font-size: 14px; font-weight: 700; letter-spacing: .08em; user-select: all; }
+.inv-note { color: var(--ink2); }
+.inv-who { flex-basis: 100%; color: var(--ink2); overflow-wrap: anywhere; }
+.inv-row button { font-size: 12px; }
+.inv-none { padding: 14px 10px; font-size: 12.5px; color: var(--ink3); text-align: center; }
 .guest-sw { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 0 0 14px; padding: 10px 12px;
   border: 2px dashed var(--line); border-radius: 8px; cursor: pointer; }
 .guest-sw input { margin-top: 2px; flex: none; }
@@ -385,6 +402,8 @@ dialog small { color: var(--ink3); font-weight: 400; }
 #unlockdlg p { font-size: 14px; line-height: 1.7; color: var(--ink2); margin: 10px 0 0; }
 #unlockdlg p b { color: var(--ink); }
 .unlock-login { align-self: center; font-size: 12.5px; color: var(--ink2); }
+.unlock-join { align-self: center; padding: 5px 12px; border-radius: 6px; font-size: 13px; font-weight: 700; text-decoration: none;
+  color: var(--hard); background: var(--yellow); border: 2px solid var(--hard); box-shadow: 2px 2px 0 var(--hard); }
 .card.more.lock { cursor: pointer; }
 .card.more.lock .ph { border-color: var(--yellow); }
 /* end of an issue */

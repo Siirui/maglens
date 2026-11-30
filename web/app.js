@@ -14,7 +14,7 @@ function slowDown(sec) {
   t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, Math.min(sec, 8) * 1000);
 }
 // ---------------------------------------------------------------- user / role
-const ME = { user: null, auth: false, model: true };
+const ME = { user: null, auth: false, model: true, signup: false };
 const isAdmin = () => ME.user?.role === "admin";
 const canTranslate = () => isAdmin() && ME.model;  // read-only servers (--manual) have no model
 function setUser(user, auth, model = ME.model) {
@@ -1071,13 +1071,22 @@ for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => {
   clearTimeout(fsShow); fsShow = setTimeout(() => { for (const x of all) x.textContent = "Aa"; }, 1200);
 };
 
-// 解锁全部: what a guest can read now, the rest comes with an account (sign-up isn't open yet);
-// friends with an account log in from here
+// 解锁全部: what a guest can read now, the rest comes with an account. While an invite code can be used
+// (/api/me "signup") the way to sign up is here; otherwise it says the next places are yet to come.
+// Friends with an account log in from here.
+function unlockSignup(open) {
+  ME.signup = !!open;
+  $("#unlock-open").hidden = $("#unlock-join").hidden = !ME.signup;
+  $("#unlock-shut").hidden = ME.signup;
+}
 function openUnlock() {
   track("unlock");
+  unlockSignup(ME.signup);
   $("#unlockdlg").showModal();
   $("#unlock-close").focus();
+  fetch("/api/me").then(r => r.json()).then(me => unlockSignup(me.signup)).catch(() => {});   // it may have opened or filled up since the page loaded
 }
+$("#unlock-join").onclick = () => track("unlock_join");
 
 // In-app browsers (小红书, WeChat, QQ, Weibo) may wipe what they store, and with it where a guest got to:
 // guests are told to open the phone's own browser, until they close the tip (accounts keep their place anyway)
@@ -1200,7 +1209,7 @@ function renderBehaviour(el, b) {
     <div class="bh-line">字号：${split(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${split(b.settings.app, { true: "是", false: "否" })}</div>
     <div class="bh-line">翻页：滑动 ${n(b.turns.swipe)} · 按钮 ${n(b.turns.button)} · 键盘 ${n(b.turns.key)} 次</div>
     <div class="bh-line">用过的人：换模式 ${n(u.mode)} · 点读开关 ${n(u.tap)} · 字号 ${n(u.fs)} · 打开目录 ${n(u.toc_open)}（跳转 ${n(u.toc_jump)}） ·
-      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)} · 点了「解锁全部」${n(u.unlock)} · 关掉「在浏览器打开」提示 ${n(u.inapp_close)}</div>`;
+      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)} · 点了「解锁全部」${n(u.unlock)} · 接着去注册 ${n(u.unlock_join)} · 关掉「在浏览器打开」提示 ${n(u.inapp_close)}</div>`;
 }
 function renderAccess(body, s) {
   const g = s.guests, n = x => Number(x || 0).toLocaleString();
@@ -1384,7 +1393,54 @@ async function openUsers() {
 function setUsers(j) {
   U.list = j.users; U.mags = (j.magazines || []).slice().sort(byIssue);
   $("#ua-guest").checked = !!j.guest;
+  $("#inv-box").hidden = !j.signup;   // sign-up switched off on this server (config [signup]): no codes to manage
+  U.invites = j.invites || []; drawInvites();
 }
+// Invite codes: how many places, until when, what the accounts made with it may open, and who signed up.
+// The code itself is what goes into a 小红书 note; the link (login page, sign-up form, code filled in) is
+// for places where a link can be tapped.
+const inviteLink = code => `${location.origin}/login.html#invite=${encodeURIComponent(code)}`;
+function drawInvites() {
+  const day = t => new Date(t * 1000).toLocaleDateString();
+  $("#inv-list").innerHTML = U.invites.length ? U.invites.map(i => `
+    <div class="inv-row${i.open ? "" : " off"}" data-code="${esc(i.code)}">
+      <code class="inv-code">${esc(i.code)}</code>
+      <span>${esc(i.state)} · ${i.used.length} / ${i.max} 人 · 到 ${esc(day(i.expires))} · ${i.trial ? "试读" : "全部杂志"}</span>
+      ${i.note ? `<span class="inv-note">${esc(i.note)}</span>` : ""}
+      <span class="grow"></span>
+      <button type="button" data-act="code">复制邀请码</button>
+      <button type="button" data-act="link">复制链接</button>
+      <button type="button" data-act="${i.disabled ? "enable" : "disable"}">${i.disabled ? "启用" : "停用"}</button>
+      ${i.used.length ? `<div class="inv-who">注册的人：${i.used.map(esc).join("、")}</div>` : ""}
+    </div>`).join("") : `<div class="inv-none">还没有邀请码。</div>`;
+}
+$("#inv-add").onclick = async () => {
+  try {
+    const j = await uapi("/api/invites", "POST", { max: +$("#inv-max").value, days: +$("#inv-days").value,
+      note: $("#inv-note").value, trial: $("#inv-scope").value === "trial", code: $("#inv-code").value });
+    setUsers(j);
+    $("#inv-note").value = $("#inv-code").value = "";
+    imsg(`已生成邀请码 <code class="secret">${esc(j.new)}</code>，现在就能用它注册`);
+  } catch (err) { imsg(esc(err.message), true); }
+};
+// invite messages next to the invite list (the dialog may be scrolled down here)
+function imsg(html, err = false) { const m = $("#inv-msg"); m.innerHTML = html; m.classList.toggle("err", err); }
+for (const id of ["#inv-max", "#inv-days", "#inv-code", "#inv-note"])  // Enter makes the code, not the dialog's 关闭
+  $(id).onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#inv-add").click(); } };
+$("#inv-list").onclick = async e => {
+  const act = e.target.dataset.act, code = e.target.closest(".inv-row")?.dataset.code;
+  if (!act || !code) return;
+  if (act === "code" || act === "link") {
+    const text = act === "code" ? code : inviteLink(code), what = act === "code" ? "邀请码" : "链接";
+    try { await navigator.clipboard.writeText(text); imsg(`已复制 <b>${esc(code)}</b> 的${what}`); }
+    catch { imsg(`复制失败，${what}是：${esc(text)}`, true); }
+    return;
+  }
+  try {
+    setUsers(await uapi(`/api/invites/${encodeURIComponent(code)}`, "POST", { disabled: act === "disable" }));
+    imsg(act === "disable" ? `已停用 <b>${esc(code)}</b>，已经注册的账号不受影响` : `已启用 <b>${esc(code)}</b>`);
+  } catch (err) { imsg(esc(err.message), true); }
+};
 $("#ua-guest").onchange = async e => {
   const on = e.target.checked;
   try {
@@ -1595,7 +1651,7 @@ async function pollProgress() {
 }
 
 (async () => {
-  try { const me = await api("/api/me"); if (me.auth && !me.user) { location.href = "/login.html"; return; } setUser(me.user, me.auth, me.model); } catch {}
+  try { const me = await api("/api/me"); if (me.auth && !me.user) { location.href = "/login.html"; return; } setUser(me.user, me.auth, me.model); ME.signup = !!me.signup; } catch {}
   route();
   pollProgress();
 })();

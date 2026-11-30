@@ -16,7 +16,8 @@ browser gets its own signed guest session ("游客·" + 12 hex digits, not store
 Turning it off ends every guest session at once.
 
 `"invites"`: invite codes made in 账号 (how many may sign up with each, until when, a note, who did).
-Signing up with one makes a reader with trial rights; the admin can widen that afterwards.
+Signing up with one makes a reader with trial rights, or, with a code made with `"trial": false`, a reader
+who may open every issue; the admin can change either afterwards.
 
 No auth.json -> auth is off and every request is treated as the local admin (the old behaviour).
 Manage accounts with `python -m maglens.users`.
@@ -55,6 +56,8 @@ def name_key(name: str) -> str:
 GUEST_PREFIX = "游客·"  # "·" can't appear in an account name (USERNAME), so a guest never looks like one
 INVITE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L: codes are typed in from a phone
 INVITE_LEN = 8
+INVITE_CODE = re.compile(r"[A-Z0-9]{4,16}")  # a code the admin makes up (as norm_code leaves it): short enough to type from a note
+BAD_CODE = "邀请码 4–16 位，只能用英文字母和数字"
 _N, _R, _P = 2 ** 14, 8, 1
 
 
@@ -77,7 +80,7 @@ def _valid_invite(inv) -> bool:
             and isinstance(inv.get("max"), int) and not isinstance(inv["max"], bool) and 1 <= inv["max"] <= INVITE_MAX
             and num(inv.get("expires")) and num(inv.get("created", 0))
             and isinstance(used, list) and all(isinstance(x, str) for x in used)
-            and isinstance(inv.get("disabled", False), bool))
+            and isinstance(inv.get("disabled", False), bool) and isinstance(inv.get("trial", True), bool))
 
 
 def hash_password(password: str) -> str:
@@ -113,7 +116,7 @@ class Auth:
         self.users: dict[str, dict] = {}
         self.guest = False  # anyone may come in as a guest (trial rights); off unless auth.json says so
         self.guest_epoch = ""  # changes on every switch, so guest sessions from before never come back
-        self.invites: dict[str, dict] = {}  # code -> {code, note, max, used: [names], expires, disabled, created}
+        self.invites: dict[str, dict] = {}  # code -> {code, note, max, used: [names], expires, disabled, created, trial}
         self._mtime: tuple | None = None
         self.ok = True  # False while auth.json is missing/unreadable but accounts are still loaded
         self._lock = threading.RLock()
@@ -193,7 +196,7 @@ class Auth:
                 code = norm_code(inv["code"])  # typed in by hand: same form redeem() looks codes up by
                 if code in invites:
                     raise ValueError(f"邀请码 {code} 重复了")
-                invites[code] = {"note": "", "used": [], "disabled": False, "created": 0, **inv, "code": code}
+                invites[code] = {"note": "", "used": [], "disabled": False, "created": 0, "trial": True, **inv, "code": code}
         self.secret, self.users, self.guest, self.guest_epoch, self.ok = secret, users, guest, epoch, True
         self.invites = invites
 
@@ -343,14 +346,23 @@ class Auth:
 
     # invites -------------------------------------------------------------
 
-    def create_invite(self, max_uses: int, days: int, note: str = "") -> dict:
+    def create_invite(self, max_uses: int, days: int, note: str = "", trial: bool = True, code: str = "") -> dict:
+        """A new code. `trial`: who signs up with it is a trial reader (False: may open every issue).
+        `code`: one the admin made up instead of a random one. Raises InviteError when that one cannot be
+        used (the message is for the admin), KeyError when it is there already."""
+        want = norm_code(code)
+        if want and not INVITE_CODE.fullmatch(want):
+            raise InviteError(BAD_CODE)
+
         def change():
-            code = ""
-            while not code or code in self.invites:  # never overwrite an existing code's record
+            code = want
+            if code in self.invites:  # never overwrite an existing code's record
+                raise KeyError(code)
+            while not code or code in self.invites:
                 code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
             now = int(time.time())
-            inv = {"code": code, "note": note.strip()[:60], "max": int(max_uses), "used": [],
-                   "expires": now + int(days) * 86400, "disabled": False, "created": now}
+            inv = {"code": code, "note": note.strip()[:INVITE_NOTE], "max": int(max_uses), "used": [],
+                   "expires": now + int(days) * 86400, "disabled": False, "created": now, "trial": bool(trial)}
             self.invites[code] = inv
             return dict(inv)
         return self._commit(change)
@@ -390,7 +402,8 @@ class Auth:
             return inv
 
     def redeem(self, code: str, name: str, password: str | None = None, pw_hash: str | None = None) -> dict:
-        """Sign up with an invite: a reader with trial rights. Raises InviteError (message for the person).
+        """Sign up with an invite: a reader with trial rights, or with every issue open when the code was
+        made that way. Raises InviteError (message for the person).
         Pass `pw_hash` (from hash_password, done outside any lock) to keep the slow part out of the caller's lock."""
         if pw_hash is None:
             if not password or len(password) < MIN_PASSWORD:  # same minimum as the API, for any caller
@@ -400,7 +413,9 @@ class Auth:
 
         def change():
             inv = self.check_signup(code, name)  # again: things may have changed while hashing
-            self.users[name] = {"name": name, "hash": pw_hash, "role": "reader", "trial": True}
+            self.users[name] = {"name": name, "hash": pw_hash, "role": "reader"}
+            if inv.get("trial", True):  # anything but a plain false stays a trial
+                self.users[name]["trial"] = True
             inv["used"].append(name)
             return self.public(self.users[name])
         return self._commit(change)

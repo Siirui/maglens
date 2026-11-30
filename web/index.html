@@ -141,6 +141,20 @@
       <button type="button" id="ua-add" class="primary">创建</button>
     </div>
     <div id="users-msg" class="umsg" role="status"></div>
+    <div id="inv-box" hidden>
+      <h3>邀请码</h3>
+      <p class="hint">拿到邀请码的人自己注册：游客点「解锁全部」，或者在登录页点「有邀请码？注册」。名额用完、过了期或者停用以后，这两个入口自己消失。注册的账号在上面可以再改、可以删；同一个网络每天最多注册 3 个。</p>
+      <div class="inv-add">
+        <label>名额 <input id="inv-max" type="number" min="1" max="1000" value="50"></label>
+        <label>有效 <input id="inv-days" type="number" min="1" max="365" value="14"> 天</label>
+        <label>注册后可看 <select id="inv-scope"><option value="">全部杂志</option><option value="trial">试读：每种最新几期</option></select></label>
+        <input id="inv-code" placeholder="邀请码（不填就随机）" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <input id="inv-note" placeholder="备注，比如：小红书第一篇" maxlength="60">
+        <button type="button" id="inv-add" class="primary">生成</button>
+      </div>
+      <div id="inv-msg" class="umsg" role="status"></div>
+      <div id="inv-list"></div>
+    </div>
     <div class="row">
       <span class="grow"></span>
       <button value="cancel">关闭</button>
@@ -192,9 +206,11 @@
       <div class="end-sticker" aria-hidden="true">もっと！</div>
       <h2>解锁全部杂志</h2>
       <p>现在是试读：每种杂志最新的几期都能看。</p>
-      <p>注册账号后可以看全部往期。<b>注册马上开放</b>，读完一本的时候告诉我们你想看哪期，我们优先翻译。</p>
+      <p id="unlock-open" hidden>注册账号后可以看全部往期。<b>内测名额开放中</b>：有邀请码就能注册，名额有限。</p>
+      <p id="unlock-shut">注册账号后可以看全部往期。<b>名额分批开放</b>，下一批开放时这里会有入口；读完一本的时候告诉我们你想看哪期，我们优先翻译。</p>
     </div>
     <div class="row"><a href="/login.html" class="unlock-login">已有账号？登录</a><span class="grow"></span>
+      <a href="/login.html#signup" class="unlock-join" id="unlock-join" hidden>用邀请码注册</a>
       <button value="cancel" id="unlock-close">好的</button></div>
   </form>
 </dialog>

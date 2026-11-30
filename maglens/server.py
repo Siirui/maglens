@@ -102,6 +102,8 @@ class NewInvite(BaseModel):
     max: int = 10      # how many may sign up with it
     days: int = 14     # valid for
     note: str = ""     # e.g. 「小红书第一篇」
+    trial: StrictBool = True   # who signs up is a trial reader; false: may open every issue
+    code: str = ""     # a code of the admin's own (4-16 letters and digits) instead of a random one
 
 
 class InviteSwitch(BaseModel):
@@ -288,8 +290,16 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.get("/api/me")
     def me(request: Request):
         # model: can this server translate? (--manual / published deployments can't)
+        # signup: is there a way to sign up right now? (the login page and the guests' 解锁全部 show it then)
         return {"user": request.state.user, "auth": auth.enabled,
-                "model": not getattr(engine, "manual", False)}
+                "model": not getattr(engine, "manual", False), "signup": signup_open()}
+
+    def signup_open() -> bool:
+        """Sign-up is switched on (config [signup]) and some invite code can still be used. Says nothing
+        about which code, or how many places are left."""
+        now = time.time()
+        return bool(cfg.signup and auth.enabled and auth.ok
+                    and any(Auth.invite_open(i, now) for i in list(auth.invites.values())))
 
     failures: dict[str, list[float]] = {}  # client IP -> recent failed login times
 
@@ -361,7 +371,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     register_lock = threading.Lock()
     @app.post("/api/register")
     def register(request: Request, code: str = Body(...), name: str = Body(...), password: str = Body(...)):
-        if not (cfg.signup and auth.enabled):  # config [signup]: off until accounts are paid for
+        if not (cfg.signup and auth.enabled):  # config [signup]
             raise HTTPException(404, "这里不开放注册")
         if not auth.ok:  # never save over an auth.json we couldn't read (same as the account handlers)
             raise HTTPException(503, "暂时不能注册，请稍后再试")
@@ -390,14 +400,31 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         except InviteError as e:
             raise HTTPException(400, str(e))
         log_access(request, "", -1, "register", name)
+        if me_user:  # a guest until now
+            carry_reading(me_user["name"], name)
         return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
+
+    def carry_reading(guest: str, name: str):
+        """A guest who signs up keeps their place in each issue. The browser's own copy is marked as the
+        guest's (web/app.js maglens.who) and is not used under another name, so without this the new
+        account would open every issue at the cover. Best effort: signing up never fails over it."""
+        try:
+            for mag_id, e in reversed(list(guest_reading.get(guest).items())):  # oldest first, as put() keeps them
+                reading.put(name, mag_id, e["page"], e["at"])
+        except OSError as e:
+            print(f"reading.json: could not carry {guest}'s place over to {name}: {e}", file=sys.stderr)
 
     @app.post("/api/invites")
     def invites_add(request: Request, body: NewInvite):
         accounts(request)
         if not (1 <= body.max <= INVITE_MAX and 1 <= body.days <= 365):
             raise HTTPException(400, f"名额 1–{INVITE_MAX} 个，有效期 1–365 天")
-        new = auth.create_invite(body.max, body.days, body.note)
+        try:
+            new = auth.create_invite(body.max, body.days, body.note, body.trial, body.code)
+        except InviteError as e:  # a code of the admin's own that can't be one
+            raise HTTPException(400, str(e))
+        except KeyError:
+            raise HTTPException(409, "这个邀请码已经有了，换一个")
         return {**account_list(), "new": new["code"]}
 
     @app.post("/api/invites/{code}")
@@ -445,6 +472,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if not cfg.signup:
             invites = []  # no sign-up page: nothing to manage
         return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open, "invites": invites,
+                "signup": cfg.signup,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
 

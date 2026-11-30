@@ -43,5 +43,6 @@ issues = 1
 popeye = 3
 
 [signup]
-# 用邀请码自己注册账号（/api/register）。现在有游客模式就够了，等收费时再打开，界面也要接回来
-enabled = false
+# 用邀请码自己注册账号（/api/register）。打开以后还要管理员在「账号」里生成邀请码才有人能注册；
+# 没有可用的邀请码时，登录页和「解锁全部」里的注册入口不出现。false = 彻底关掉，邀请码也不显示
+enabled = true

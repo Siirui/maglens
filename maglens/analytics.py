@@ -39,6 +39,7 @@ SCHEMA: dict[str, dict] = {
     "end_next": {"mag": str},
     "wish": {},
     "unlock": {},
+    "unlock_join": {},   # went on from 解锁全部 to the sign-up form
     "inapp_close": {},
 }
 
@@ -106,7 +107,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
     mags: dict[str, dict] = {}          # mag -> readers, deepest page per reader, finished
     setting = {"mode": {}, "tap": {}, "fs": {}, "device": {}, "browser": {}, "app": {}, "orient": {}}
     uses = {k: set() for k in ("mode", "tap", "fs", "toc_open", "toc_jump", "end_next", "wish", "chip", "unlock",
-                               "inapp_close")}
+                               "unlock_join", "inapp_close")}
     turns = {"swipe": 0, "button": 0, "key": 0}
     count = lambda d, k: d.__setitem__(k, d.get(k, 0) + 1)
 
@@ -133,7 +134,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             ends.append((user, p["mag"]))
         elif ev == "turn" and p.get("how") in turns:
             turns[p["how"]] += 1
-        elif ev in ("mode", "tap", "fs", "wish", "chip", "end_next", "unlock", "inapp_close"):
+        elif ev in ("mode", "tap", "fs", "wish", "chip", "end_next", "unlock", "unlock_join", "inapp_close"):
             uses[ev].add(user)
         elif ev == "toc":
             uses["toc_open" if p.get("act") == "open" else "toc_jump"].add(user)
