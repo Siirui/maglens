@@ -6,6 +6,7 @@
     python -m maglens.users remove friend
     python -m maglens.users scope trial 387f45a7acf6    # reader may only open these issue ids
     python -m maglens.users scope trial                 # every issue again
+    python -m maglens.users shared trial on              # password posted publicly (the 小红书 trial account)
     python -m maglens.users list
 """
 from __future__ import annotations
@@ -14,16 +15,16 @@ import argparse
 import getpass
 import sys
 
-from .auth import BAD_NAME, ROLES, Auth, name_ok
+from .auth import BAD_NAME, ROLES, Auth, name_ok, weak_password
 from .config import load_config
 from .reading import ReadingState
 
 
-def _ask_password() -> str:
+def _ask_password(name: str = "") -> str:
     while True:
         pw = getpass.getpass("密码: ")
-        if len(pw) < 8:
-            print("至少 8 位。")
+        if why := weak_password(pw, name):
+            print(why + "。")
             continue
         if pw != getpass.getpass("再输一次: "):
             print("两次不一致。")
@@ -47,6 +48,9 @@ def main(argv=None):
     s.add_argument("mags", nargs="*", help="杂志 id（list 里能看到）")
     s.add_argument("--trial", action="store_true", help="试读：只能看每种杂志最新翻完的几期（config.toml 的 [trial]），出新刊自动跟着换")
     sub.add_parser("list", help="列出账号和杂志 id")
+    sh = sub.add_parser("shared", help="公用账号：on 密码会公开发出去（进度存在各自浏览器、不能改密码、输错不锁）/ off 一个人的")
+    sh.add_argument("name")
+    sh.add_argument("state", choices=["on", "off"])
     g = sub.add_parser("guest", help="游客访问：on 开（登录页出现「先随便看看」）/ off 关（所有游客立刻退出）")
     g.add_argument("state", choices=["on", "off"])
     args = ap.parse_args(argv)
@@ -59,14 +63,14 @@ def main(argv=None):
         mags, trial = (old.get("mags"), old.get("trial", False)) if reader else (None, False)
         if args.name not in auth.users and not name_ok(args.name):  # before asking for a password
             sys.exit(BAD_NAME)
-        auth.set_user(args.name, _ask_password(), args.role, mags, trial)
+        auth.set_user(args.name, _ask_password(args.name), args.role, mags, trial)
         print(f"已保存 {args.name}（{args.role}） → {auth.path}" + ("，仍然是试读账号" if trial else
               "" if mags is None else f"，仍然只能看：{' '.join(mags) or '（无）'}"))
     elif args.cmd == "passwd":
         if args.name not in auth.users:
             sys.exit(f"没有这个账号：{args.name}")
         u = auth.users[args.name]
-        auth.set_user(args.name, _ask_password(), u["role"], u.get("mags"), u.get("trial", False))
+        auth.set_user(args.name, _ask_password(args.name), u["role"], u.get("mags"), u.get("trial", False))
         print("密码已更新")
     elif args.cmd == "remove":
         if auth.remove_user(args.name):
@@ -74,6 +78,14 @@ def main(argv=None):
             print("已删除")
         else:
             print(f"没有这个账号：{args.name}")
+    elif args.cmd == "shared":
+        if args.name not in auth.users:
+            sys.exit(f"没有这个账号：{args.name}")
+        try:
+            auth.set_shared(args.name, args.state == "on")
+        except ValueError as e:
+            sys.exit(str(e))
+        print(f"{args.name} 现在是" + ("公用账号" if args.state == "on" else "一个人的账号"))
     elif args.cmd == "guest":
         if not auth.users:
             sys.exit("还没有账号：先 add 一个管理员，游客模式才有意义")
@@ -95,12 +107,14 @@ def main(argv=None):
                 sys.exit(f"没有这些已翻完的杂志 id：{' '.join(bad)}（用 list 查看）")
         auth.set_mags(args.name, args.mags or None, args.trial)
         print(f"{args.name} 可以看：" + ("每种杂志最新的几期（试读）" if args.trial else ' '.join(args.mags) if args.mags else '全部'))
+        if (args.trial or args.mags) and not Auth.is_shared(auth.users[args.name]) and not auth.users[args.name].get("invite"):
+            print(f"提醒：{args.name} 是一个人的账号。要把密码公开发出去（比如小红书试读），再运行 shared {args.name} on")
     else:
         if not auth.users:
             print("还没有账号（未启用登录，本地访问时所有人都是管理员）")
         for u in auth.users.values():
             scope = "试读（每种最新几期）" if u.get("trial") else "全部" if u.get("mags") is None else " ".join(u["mags"]) or "（无）"
-            print(f"{u['name']}\t{u['role']}\t{scope}")
+            print(f"{u['name']}\t{u['role']}\t{scope}" + ("\t公用" if Auth.is_shared(u) else ""))
         if cfg.db_path.exists():
             from .store import Store
             print("\n杂志 id：")

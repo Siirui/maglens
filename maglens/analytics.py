@@ -6,7 +6,7 @@ and guests are recorded, never admins; a guest is known by its random session id
 name. No IPs, no page text.
 
 `clean()` keeps only known events with small, typed properties, so a script can't fill the file with
-junk; `summarize()` turns the log into what the admin's 访问 → 行为 shows.
+junk; `summarize()` turns the log into what the admin's 数据 page (admin.html#data) shows.
 """
 from __future__ import annotations
 

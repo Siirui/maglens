@@ -24,8 +24,8 @@ from pydantic import BaseModel, StrictBool
 
 from . import analytics, guard, library, news, render
 from .reading import GuestReading, ReadingState
-from .auth import (BAD_NAME, COOKIE, INVITE_MAX, MIN_PASSWORD, ROLES, SESSION_DAYS, Auth, InviteError, hash_password,
-                   name_ok)
+from .auth import (BAD_NAME, COOKIE, INVITE_MAX, KNOWN_COOKIE, KNOWN_DAYS, ROLES, SESSION_DAYS, SETUP_DAYS, Auth,
+                   AuthFileError, InviteError, hash_password, name_ok, verify_password, weak_password)
 from .config import ROOT, Config
 from .extract import make_engine
 from .jobs import Jobs
@@ -51,7 +51,8 @@ SECURITY_HEADERS = {
 HSTS = "max-age=31536000"  # HTTPS only for a year; only sent over HTTPS (Caddy passes the scheme through)
 PUBLIC = {"/login.html", "/login.js", "/style.css", "/robots.txt", "/api/login", "/api/me", "/favicon.ico", "/favicon.svg",
           "/api/guest",  # GET: is guest mode on; POST: come in as a guest (only while it is on)
-          "/api/register"}  # sign up with an invite code
+          "/api/register",  # sign up with an invite code
+          "/api/setup", "/api/setup/check"}  # set a password with a one-time link (new account, or a reset)
 # the one page search engines may index (an introduction to the tool, no magazine content) and its files
 PUBLIC |= {"/about.html", "/sitemap.xml"}
 INDEXABLE = {"/about.html", "/sitemap.xml", "/robots.txt"}  # plus /about/*: everything else stays noindex
@@ -74,7 +75,7 @@ ADMIN_ONLY = [  # (method, path regex)
     ("GET", r"/api/glossary/.*"),
     ("PUT", r"/api/glossary/.*"),
     ("GET", r"/api/mag/[^/]+/export\.md"),
-    ("GET", r"/api/users"),
+    ("GET", r"/api/users(/.*)?"),
     ("POST", r"/api/users(/.*)?"),
     ("DELETE", r"/api/users/.*"),
     ("GET", r"/api/feedback"),
@@ -82,12 +83,18 @@ ADMIN_ONLY = [  # (method, path regex)
     ("POST", r"/api/guest/settings"),
     ("GET", r"/api/analytics"),
     ("POST", r"/api/invites(/.*)?"),
+    # the admin's 用户 / 数据 pages: readers don't even get the page or its script (any letter case: a
+    # case-insensitive disk would serve /Admin.html too)
+    ("GET", r"(?i)/admin\.(html|js|css)"),
+    ("HEAD", r"(?i)/admin\.(html|js|css)"),
 ]
+ACCOUNT_CHANGES = re.compile(r"/api/(users|invites)(/.*)?|/api/guest/settings")  # POST / DELETE: from admin.js only
 WIDTHS = (360, 1600, 2400)
-LOGIN_MAX_FAILURES, LOGIN_WINDOW = 10, 15 * 60  # per client IP
 FEEDBACK_MAX_CHARS = 1000
 FEEDBACK_MAX_POSTS, FEEDBACK_WINDOW = 20, 60 * 60  # per user
 FEEDBACK_LIST_DEFAULT, FEEDBACK_LIST_MAX = 200, 1000
+SETUP_GONE = "这个链接用不了了：已经用过、过期了，或者被换掉了。请找管理员要一个新的"
+SETUP_TOKEN = re.compile(r"[A-Za-z0-9_-]{20,64}")  # what secrets.token_urlsafe makes; anything else is refused before hashing
 
 
 # Pages a PDF distributor slipped in (Chinese promo / QR-code pages): skipped when reading, and left
@@ -106,8 +113,25 @@ class NewInvite(BaseModel):
     code: str = ""     # a code of the admin's own (4-16 letters and digits) instead of a random one
 
 
+class NewUser(BaseModel):
+    """Body of POST /api/users: no password (its owner sets one with the link that comes back)."""
+    name: Any = None
+    role: Any = "reader"
+    mags: list[str] | None = None   # null: every issue
+    trial: StrictBool = False
+    shared: StrictBool = False      # the password will be posted publicly (Auth.is_shared)
+
+
 class InviteSwitch(BaseModel):
     disabled: StrictBool
+
+
+class InviteScope(BaseModel):
+    trial: StrictBool
+
+
+class SharedSwitch(BaseModel):
+    shared: StrictBool
 
 
 class GuestSwitch(BaseModel):
@@ -164,6 +188,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     library.scan_all(cfg, store)
     app = FastAPI(title="MagLens")
     app.state.store, app.state.jobs, app.state.auth = store, jobs, auth
+
+    @app.exception_handler(AuthFileError)
+    def auth_file_error(request: Request, e: AuthFileError):  # any account change while auth.json is unreadable
+        return JSONResponse({"detail": str(e)}, status_code=503)
     # Reader rate limits + access log (maglens/guard.py). Both on app.state so tests can swap the
     # clock and shrink the rules.
     app.state.limiter = guard.RateLimiter()  # read per request, so a test can replace it
@@ -210,11 +238,24 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                     and not is_intro(path):
                 if path.startswith("/api/"):
                     return JSONResponse({"detail": "login required"}, status_code=401)
-                return RedirectResponse("/login.html", status_code=303)
+                bare = "/" + "/".join(seg for seg in path.split("/") if seg)
+                back = "#next=admin" if re.fullmatch(r"(?i)/admin\.html", bare) else ""  # login.js goes back there
+                return RedirectResponse("/login.html" + back, status_code=303)
         user = request.state.user
+        # matched with empty segments dropped: the static files would serve "//admin.html" and "/admin.html/" as
+        # /admin.html (dot segments were refused above)
+        bare = "/" + "/".join(seg for seg in path.split("/") if seg)
         if user and user["role"] != "admin" and any(
-                request.method == m and re.fullmatch(p, path) for m, p in ADMIN_ONLY):
+                request.method == m and re.fullmatch(p, bare) for m, p in ADMIN_ONLY):
+            if not path.startswith("/api/"):  # a reader who followed a link to an admin page: the shelf
+                return RedirectResponse("/", status_code=303, headers=SECURITY_HEADERS)
             return JSONResponse({"detail": "admin only"}, status_code=403)
+        # account changes (some take no body, so a plain form could send them): only from the admin page itself,
+        # which sends a header no other site can (a form can't, a cross-site fetch with one needs a CORS preflight)
+        if request.method not in ("GET", "HEAD") and ACCOUNT_CHANGES.fullmatch(bare) and auth.enabled and (
+                request.headers.get("x-maglens") != "admin" or request.headers.get("sec-fetch-site") == "cross-site"
+                or not same_origin(request)):
+            return JSONResponse({"detail": "请在管理页里操作"}, status_code=403, headers=SECURITY_HEADERS)
         resp = await call_next(request)
         if new_guest:
             with_session(resp, request, new_guest)
@@ -303,20 +344,163 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                     and any(Auth.invite_open(i, now) and not (every_issue and i.get("trial", True))
                             for i in list(auth.invites.values())))
 
-    failures: dict[str, list[float]] = {}  # client IP -> recent failed login times
+    # Wrong passwords (guard.RULES): per client IP ("login_fail_ip"), and per account from every IP together
+    # ("login_fail_account"), so many addresses can't take turns guessing one account's password. Each IP adds at
+    # most a few failures to an account's count ("login_fail_pair"), so one address, or a handful, can't keep an
+    # account locked. A full account count stops only new devices: sessions keep working, and a browser the
+    # account logged in on with its current password (KNOWN_COOKIE) still gets in. An account that is handed
+    # around (its password is posted publicly) is never locked. A typed-right password doesn't wipe an IP's
+    # failures (anyone can log in to the public trial account). Every well-formed name gets a count, existing or
+    # not (so a failure says nothing about which names exist); other names get only the IP's.
+    # A burst sent at the same moment mustn't slip past counts that grow only once the slow scrypt is done, and a
+    # burst of *right* passwords (many people behind one carrier address, after a 小红书 post) mustn't be refused
+    # either: the counts hold failures only, and tries still being checked are capped on their own (per IP, and
+    # per account unless it is handed around), so a burst gets at most that many extra tries.
+    tries_lock = threading.Lock()
+    in_flight: Counter = Counter()  # ("ip", key) / ("account", name) -> tries being checked right now
+    app.state.login_in_flight = 10  # at most this many at once (read per request, so a test can shrink it)
+
+    def take_try(request: Request, name: str, known: bool) -> list[tuple[str, Any]]:
+        """Check the counts and hold a place while the password is checked; 429 if over. Pass the result to
+        end_try() whatever happens."""
+        lim, ip = app.state.limiter, guard.client_key(client_ip(request))
+        u = auth.users.get(name)
+        shared = bool(u and Auth.is_shared(u))
+        # an account whose password is posted (the public trial): guessing it gains nothing, and many people
+        # behind one carrier address mustn't lock each other out with typos, so its failures have a looser count
+        # of their own (it only keeps one address from keeping the scrypt slots busy) and no account lock
+        checks = [("login_fail_shared_ip" if shared else "login_fail_ip", (ip,))]
+        locks = name_ok(name) and not shared
+        if locks and not known:
+            checks.append(("login_fail_account", (name,)))
+        # a browser the account knows isn't held back by others' tries on it either (only by its own IP's)
+        held = [("ip", ip)] + ([("account", name)] if locks and not known else [])
+        with tries_lock:
+            if over := lim.hit(checks, record=False):
+                msg = ("这个账号试错太多次了，请过一会儿再试" if over[0] == "login_fail_account"
+                       else "尝试次数太多，请 15 分钟后再试")
+                raise HTTPException(429, msg, headers={"Retry-After": str(over[1])})
+            if any(in_flight[h] >= app.state.login_in_flight for h in held):
+                raise HTTPException(429, "太频繁了，请过几秒再试", headers={"Retry-After": "3"})
+            for h in held:
+                in_flight[h] += 1
+        return held
+
+    def end_try(request: Request, name: str, held: list, failed: bool):
+        u = auth.users.get(name)
+        shared = bool(u and Auth.is_shared(u))
+        lim, ip = app.state.limiter, guard.client_key(client_ip(request))
+        with tries_lock:
+            for h in held:
+                in_flight[h] -= 1
+                if in_flight[h] <= 0:
+                    del in_flight[h]
+            if not failed:
+                return
+            if shared:  # see take_try: a looser count of its own, and none for the account
+                lim.hit([("login_fail_shared_ip", (ip,))])
+                return
+            lim.hit([("login_fail_ip", (ip,))])  # each bucket on its own: a full account count never stops this one
+            if name_ok(name) and not lim.hit([("login_fail_pair", (name, ip))]):
+                lim.hit([("login_fail_account", (name,))])
 
     @app.post("/api/login")
     def login(request: Request, name: str = Body(...), password: str = Body(...)):
-        ip, now = (request.client.host if request.client else "?"), time.time()
-        recent = [t for t in failures.get(ip, []) if now - t < LOGIN_WINDOW]
-        if len(recent) >= LOGIN_MAX_FAILURES:
-            raise HTTPException(429, "尝试次数太多，请 15 分钟后再试")
-        user = auth.check_login(name.strip(), password)
+        name = name.strip()
+        held = take_try(request, name, known=name_ok(name) and auth.known_here(request.cookies.get(KNOWN_COOKIE), name))
+        user = None
+        try:
+            user = auth.check_login(name, password)
+        finally:
+            end_try(request, name, held, failed=user is None)
         if not user:
-            failures[ip] = recent + [now]
             raise HTTPException(401, "用户名或密码不对")
-        failures.pop(ip, None)
-        return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
+        return remember_device(with_session(JSONResponse({"user": user}), request, auth.make_token(user)), request, name)
+
+    def remember_device(resp: Response, request: Request, name: str) -> Response:
+        """This browser now knows `name` (KNOWN_COOKIE): kept across logouts, so a locked account's owner still
+        gets in from here. Set wherever an account's own password logs it in (log in, sign up, setup link, a
+        change), after the password is saved: the tag follows the password."""
+        resp.set_cookie(KNOWN_COOKIE, auth.make_known(request.cookies.get(KNOWN_COOKIE), name),
+                        max_age=KNOWN_DAYS * 86400, httponly=True, samesite="lax", secure=request.url.scheme == "https")
+        return resp
+
+    # ------------------------------------------------------------------ passwords
+    # Nobody but the owner ever sees a password: the admin hands out a one-time link (new account, reset),
+    # whoever opens it sets the password (login.html#setup=<token>: after "#", so the token never goes to the
+    # server in a page request or into a log), and a logged-in owner can change it. auth.py has the details.
+    @app.post("/api/setup/check")
+    def setup_check(request: Request, token: Any = Body(None, embed=True)):
+        """Which account a link is for (the page shows the name: it is what they log in with)."""
+        from_login_page(request, "setup")
+        u = setup_target(request, token)
+        return {"name": u["name"]}
+
+    @app.post("/api/setup")
+    def setup_password(request: Request, token: Any = Body(None), password: Any = Body(None)):
+        from_login_page(request, "setup")
+        u = setup_target(request, token)
+        check_password(password, u["name"])
+        pw_hash = hash_password(password)  # slow: outside the lock
+        try:
+            user = auth.use_setup(token, pw_hash)
+        except KeyError:  # used up meanwhile (a double click, another tab)
+            raise HTTPException(400, SETUP_GONE)
+        if user["role"] != "admin":  # admins are never in the access log (数据 says so)
+            log_access(request, "", -1, "setup", user["name"])
+        me_user = request.state.user
+        if me_user and me_user.get("guest") and not handed_around(user) and not has_reading(user["name"]):
+            carry_reading(me_user["name"], user["name"])  # a new account: the guest's places come along, as when
+                                                          # signing up (a reset one keeps its own)
+        # logs this browser in as the account, over any session it had (also a guest's)
+        return remember_device(with_session(JSONResponse({"user": user}), request, auth.make_token(user)), request,
+                               user["name"])
+
+    def setup_target(request: Request, token) -> dict:
+        """The account a link is for. Only links that don't work count against the IP (against guessing): opening
+        the page and trying a password the strength check refuses don't use anything up."""
+        tries = [("setup_try_ip", (guard.client_key(client_ip(request)),))]
+        if over := app.state.limiter.hit(tries, record=False):
+            raise HTTPException(429, "试得太多了，请过一会儿再试", headers={"Retry-After": str(over[1])})
+        auth.refresh()
+        u = (auth.setup_account(token) if auth.enabled and isinstance(token, str) and SETUP_TOKEN.fullmatch(token)
+             else None)
+        if not u:
+            app.state.limiter.hit(tries)
+            raise HTTPException(400, SETUP_GONE)
+        return u
+
+    @app.post("/api/me/password")
+    def change_password(request: Request, old: Any = Body(None), new: Any = Body(None)):
+        """The owner changes their own password (knowing the old one). Other devices are logged out, this one
+        stays in. Not for guests, nor on an account that is handed around (anyone on it could lock the others
+        out). A wrong old password counts like a failed login."""
+        user = request.state.user or {}
+        if request.headers.get("x-maglens") != "password" or not same_origin(request):
+            raise HTTPException(403, "请在网站里修改")
+        if not auth.enabled or user.get("guest") or handed_around(user):
+            raise HTTPException(403, "这个账号不能改密码")
+        if not isinstance(old, str) or not isinstance(new, str):
+            raise HTTPException(400, "请填写当前密码和新密码")
+        name = user["name"]
+        check_password(new, name)
+        if new == old:
+            raise HTTPException(400, "新密码和当前密码一样")
+        held = take_try(request, name, known=True)  # logged in on this browser: its IP's count still applies
+        ok = False
+        try:
+            auth.refresh()
+            old_hash = auth.password_hash(name)
+            ok = bool(old_hash) and verify_password(old, old_hash)
+        finally:
+            end_try(request, name, held, failed=not ok)
+        if not ok:
+            raise HTTPException(401, "当前密码不对")
+        try:
+            auth.set_password(name, hash_password(new), old_hash)
+        except KeyError:  # reset or changed elsewhere meanwhile
+            raise HTTPException(409, "密码刚刚在别处改过了，请重新登录")
+        return remember_device(with_session(JSONResponse({"ok": True}), request, auth.make_token(user)), request, name)
 
     def with_session(resp: Response, request: Request, token: str) -> Response:
         resp.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
@@ -324,7 +508,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return resp
 
     # ------------------------------------------------------------------ guests
-    # With guest mode on (auth.json "guest": true, switched in 账号), the login page offers 「先随便看看」:
+    # With guest mode on (auth.json "guest": true, switched on the 用户 page), the login page offers 「先随便看看」:
     # a signed per-browser session with trial rights, no account. Each guest is rate-limited like a reader,
     # plus all guests per IP together (guard.RULES; deliberately no cap over all guests), and new guest
     # sessions per IP are capped, so minting cookies doesn't buy more. (The middleware already re-read auth.json.)
@@ -385,7 +569,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(409, "已经登录了，先退出再注册新账号")
         ip = guard.client_key(client_ip(request))
         name = name.strip()
-        check_password(password)  # typos in the form don't count as attempts below
+        check_password(password, name)  # typos in the form don't count as attempts below
         if not name_ok(name):
             raise HTTPException(400, BAD_NAME)
         if over := app.state.limiter.hit([("register_try_ip", (ip,))]):  # every real try: codes can't be guessed
@@ -406,13 +590,18 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         log_access(request, "", -1, "register", name)
         if me_user and me_user.get("guest"):
             carry_reading(me_user["name"], name)
-        return with_session(JSONResponse({"user": user}), request, auth.make_token(user))
+        return remember_device(with_session(JSONResponse({"user": user}), request, auth.make_token(user)), request, name)
 
     def handed_around(user: dict) -> bool:
-        """An issue-limited reader account the admin made: posted publicly, used by many people (web/login.js
-        has the same rule). One somebody signed up for with an invite code is their own, whatever it may open."""
-        return (user.get("role") != "admin" and not user.get("guest") and not user.get("own")
-                and (user.get("mags") is not None or bool(user.get("trial"))))
+        """An account whose password is posted publicly and used by many people (Auth.is_shared, which
+        Auth.public passes on as "shared"; web/login.js and web/app.js read the same field)."""
+        return bool(user.get("shared"))
+
+    def has_reading(name: str) -> bool:
+        try:
+            return bool(reading.get(name))
+        except OSError:
+            return True  # can't tell: don't risk writing over it
 
     def carry_reading(guest: str, name: str):
         """A guest who signs up keeps their place in each issue. The browser's own copy is marked as the
@@ -442,6 +631,18 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if not auth.set_invite_disabled(code, body.disabled):
             raise HTTPException(404, "没有这个邀请码")
         return account_list()
+
+    @app.post("/api/invites/{code}/scope")
+    def invites_scope(code: str, request: Request, body: InviteScope):
+        """Everyone who signed up with this code, and whoever still will, may open every issue / is a trial
+        reader from now on (a batch whose 「先暂时给全部」 is over, in one go)."""
+        accounts(request)
+        inv = auth.find_invite(code)
+        same = bool(inv) and inv.get("trial", True) == body.trial  # gives that already (another tab, a double click)
+        out = auth.set_invite_scope(code, body.trial)
+        if out is None:
+            raise HTTPException(404, "没有这个邀请码")
+        return {**account_list(), "changed": out[0], "kept": out[1], "same": same}
 
     def same_origin(request: Request) -> bool:
         """No Origin, or "null" (privacy modes, some in-app browsers): can't tell, rely on Sec-Fetch-Site.
@@ -480,7 +681,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                    for i in reversed(sorted(auth.invites.values(), key=lambda i: i["created"]))]  # newest first, also in one second
         if not cfg.signup:
             invites = []  # no sign-up page: nothing to manage
-        return {"users": [Auth.public(u) for u in auth.users.values()], "guest": auth.guest_open, "invites": invites,
+        return {"users": [Auth.admin_view(u) for u in auth.users.values()], "guest": auth.guest_open, "invites": invites,
                 "signup": cfg.signup,
                 "magazines": [{"id": m["id"], "title": m["title"], "series": m["series"]}
                               for m in store.magazines() if available(m)]}
@@ -502,9 +703,15 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "请选择要开放的杂志")
         return sorted(set(mags))
 
-    def check_password(pw: str):
-        if len(pw) < MIN_PASSWORD:
-            raise HTTPException(400, f"密码至少 {MIN_PASSWORD} 位")
+    def check_password(pw, name: str = ""):
+        if not isinstance(pw, str):
+            raise HTTPException(400, "请填写密码")
+        try:
+            pw.encode()
+        except UnicodeEncodeError:  # a lone surrogate (JSON allows "\ud800"): can't be hashed
+            raise HTTPException(400, "密码里有不能用的字符")
+        if why := weak_password(pw, name):
+            raise HTTPException(400, why)
 
     def existing(name: str) -> dict:
         if name not in auth.users:
@@ -516,37 +723,53 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         accounts(request)
         return account_list()
 
-    @app.post("/api/users")
-    def users_add(request: Request, name: str = Body(...), password: str = Body(...), role: str = Body("reader"),
-                  mags: list[str] | None = Body(None), trial: bool = Body(False)):
+    activity_cache: list = [None, None, None]  # (when, accounts, result): the whole log is up to ~40 MB
+
+    @app.get("/api/users/activity")
+    def users_activity(request: Request):
+        """When each account was last seen, how much it read this week, when it signed up (for accounts from
+        before auth.json kept that): from the access log, so a separate, slower call than the list."""
         accounts(request)
-        name = name.strip()
+        since = {n: u.get("created", 0) for n, u in auth.users.items()}  # a reused name: not the old account's lines
+        now = time.monotonic()
+        if activity_cache[0] is None or now - activity_cache[0] > 60 or activity_cache[1] != since:
+            activity_cache[:] = [now, since, guard.activity(access_log.entries(include_old=True), since)]
+        return {"users": activity_cache[2]}
+
+    # The admin never types or sees a password: a new account, or a reset, comes with a one-time link for its
+    # owner to set one (see /api/setup). The token is in this one answer only; auth.json keeps just its hash.
+    def with_link(name: str, token: str) -> dict:
+        return {**account_list(), "link": {"name": name, "token": token, "days": SETUP_DAYS}}
+
+    @app.post("/api/users")
+    def users_add(request: Request, body: NewUser):
+        accounts(request)
+        name, role, mags, trial, shared = body.name, body.role, body.mags, body.trial, body.shared
+        name = name.strip() if isinstance(name, str) else ""
         if not name_ok(name):
             raise HTTPException(400, BAD_NAME)
-        if name in auth.users:
-            raise HTTPException(409, f"账号已存在：{name}")
         if role not in ROLES:
             raise HTTPException(400, "角色只能是 reader 或 admin")
-        check_password(password)
+        scope = check_scope(mags, trial, role)
         try:
-            auth.set_user(name, password, role, *check_scope(mags, trial, role))
-        except ValueError as e:  # e.g. someone signed up with this name just now
+            token = auth.add_pending(name, role, *scope, shared=shared)
+        except ValueError as e:  # taken (also by a look-alike, or someone who signed up just now)
             raise HTTPException(409, str(e))
-        return account_list()
+        return with_link(name, token)
 
     @app.post("/api/users/{name}/password")
-    def users_password(name: str, request: Request, password: str = Body(..., embed=True)):
+    def users_password(name: str, request: Request):
+        """Reset: the old password stops working and every session of the account ends now; the owner sets a
+        new one with the link. Not your own (you'd be logged out with no password): change that in 我的账号."""
         me_name = accounts(request)
-        u = existing(name)
-        check_password(password)
-        try:  # also logs out old sessions
-            auth.set_user(name, password, u["role"], u.get("mags"), u.get("trial", False))
+        existing(name)
+        if name == me_name:
+            raise HTTPException(400, "自己的密码请点右上角自己的名字修改")
+        try:
+            token = auth.reset_link(name)
         except KeyError:
             raise HTTPException(404, f"没有这个账号：{name}")
-        resp = JSONResponse(account_list())
-        if name == me_name:  # keep the admin who changed their own password logged in
-            with_session(resp, request, auth.make_token(u))
-        return resp
+        return with_link(name, token)
 
     @app.post("/api/users/{name}/role")
     def users_role(name: str, request: Request, role: str = Body(..., embed=True)):
@@ -558,6 +781,20 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "不能取消自己的管理员身份")
         try:
             auth.set_role(name, role)
+        except KeyError:
+            raise HTTPException(404, f"没有这个账号：{name}")
+        return account_list()
+
+    @app.post("/api/users/{name}/shared")
+    def users_shared(name: str, request: Request, body: SharedSwitch):
+        """Handed around (password posted publicly: no reading place on the server, can't change its password,
+        not locked by wrong guesses) or one person's own."""
+        accounts(request)
+        existing(name)
+        try:
+            auth.set_shared(name, body.shared)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         except KeyError:
             raise HTTPException(404, f"没有这个账号：{name}")
         return account_list()

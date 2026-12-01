@@ -234,19 +234,87 @@ def test_login_page_signs_up_with_an_invite_code():
     assert out[:4] == [["code-row", "pw-hint", "mode"], "注册并登录", "POPEYE50", "name"]
     assert out[4] == [["/api/register", "register", {"name": "lily", "password": "secret-123", "code": "POPEYE50"}]]
     # logged in already: to the shelf -- unless here to sign up from an account that is handed around
-    handout, own, friend = ({"name": "t", "role": "reader", "trial": True}, {"name": "l", "role": "reader", "trial": True, "own": True},
+    handout, own, friend = ({"name": "t", "role": "reader", "trial": True, "shared": True}, {"name": "l", "role": "reader", "trial": True, "own": True},
                             {"name": "amy", "role": "reader"})
     assert [run("", "open", handout), run("#signup", "open", handout), run("#invite=X", "open", handout)] == ["/", "", ""]
     assert [run("#signup", "open", u) for u in (own, friend, {"name": "boss", "role": "admin"})] == ["/", "/", "/"]
-    assert run("#signup", "open", {"name": "one", "role": "reader", "mags": ["abc"]}) == ""
+    assert run("#signup", "open", {"name": "one", "role": "reader", "mags": ["abc"], "shared": True}) == ""
+    assert run("#signup", "open", {"name": "xm", "role": "reader", "trial": True}) == "/"   # one friend's own trial
+    # sent here from an admin page while logged out: back there once logged in (only there)
+    assert run("#next=admin", "shut")[-1] == "/admin.html" and run("#next=evil.example", "shut")[-1] == "/"
+    assert run("#next=admin", "shut", {"name": "boss", "role": "admin"}) == "/admin.html"
 
 
 def test_sign_up_entries_are_on_the_pages():
     login, index, app = (WEB / "login.html").read_text(), (WEB / "index.html").read_text(), APP.read_text()
-    for part in ('id="code-row" hidden', 'id="pw-hint" hidden', 'id="mode" hidden', 'id="go"'):
+    admin, admin_js = (WEB / "admin.html").read_text(), (WEB / "admin.js").read_text()
+    for part in ('id="code-row" hidden', 'id="pw-hint" hidden', 'id="mode" hidden', 'id="go"', 'id="setup-hint" hidden'):
         assert part in login
-    for part in ('id="unlock-open" hidden', 'id="unlock-shut"', 'href="/login.html#signup"', 'id="unlock-join" hidden',
-                 'id="inv-box" hidden', 'id="inv-scope"', 'id="inv-code"'):
+    for part in ('id="unlock-open" hidden', 'id="unlock-shut"', 'href="/login.html#signup"', 'id="unlock-join" hidden'):
         assert part in index
+    for part in ('id="inv-box" class="adm-sec" hidden', 'id="inv-scope"', 'id="inv-code"'):   # the admin's 用户 page
+        assert part in admin
     assert "ME.signup = !!me.signup_all" in app and "unlockSignup(me.signup_all)" in app   # the dialog promises every issue
-    assert '$("#inv-box").hidden = !j.signup' in app
+    assert '$("#inv-box").hidden = !j.signup' in admin_js
+
+
+def test_admin_pages_never_handle_a_password():
+    """The 用户 page has no password field and sends none: accounts and resets come back as a one-time link."""
+    admin, admin_js = (WEB / "admin.html").read_text(), (WEB / "admin.js").read_text()
+    assert 'type="password"' not in admin and "password:" not in admin_js and "genPassword" not in admin_js
+    assert "login.html#setup=" in admin_js
+    # 我的账号 (reader page): the owner's own change, old password first, with the header the server wants
+    app = APP.read_text()
+    assert '"/api/me/password"' in app and '"X-MagLens": "password"' in app
+    # its 关闭 button closes the dialog even with a half-typed password (no browser validation in the way)
+    assert '<form method="dialog" id="me-form" novalidate>' in (WEB / "index.html").read_text()
+
+
+# The login page opened from a set-your-password link: asks whose account it is, then sets the password once.
+SETUP = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const els = {}, el = id => els[id] || (els[id] = { id, hidden: !["name", "pw", "go", "err", "f"].includes(id),
+  value: "", textContent: id === "setup-hint" ? "给这个账号设个密码。" : "", focus() {} });
+var sent = [], replaced = "";
+var document = { getElementById: el, title: "" };
+var location = { hash: process.argv[2], replace(u) { replaced = u; } };
+const ok = process.argv[3] === "ok";
+var answers = { "/api/me": { user: JSON.parse(process.argv[4] || "null"), signup: true }, "/api/guest": { enabled: true } };
+globalThis.fetch = async (url, opt) => {
+  if (opt) {
+    sent.push([url, opt.headers["X-MagLens"] || "", JSON.parse(opt.body)]);
+    if (url === "/api/setup/check") return ok ? { ok: true, json: async () => ({ name: "lily" }) }
+      : { ok: false, status: 400, json: async () => ({ detail: "这个链接用不了了" }) };
+    return { ok: true, json: async () => ({}) };
+  }
+  return { ok: true, json: async () => answers[url] };
+};
+eval(src.replace('"use strict";', ""));
+(async () => {
+  await new Promise(r => setTimeout(r, 20));
+  const out = [["code-row", "mode", "guest", "setup-hint"].filter(id => !el(id).hidden), el("name").value, el("name").readOnly,
+               el("go").textContent, el("go").disabled, el("err").textContent, el("setup-hint").textContent, replaced];
+  el("pw").value = "secret-123";
+  await el("f").onsubmit({ preventDefault() {} });
+  out.push(sent, replaced);
+  console.log(JSON.stringify(out));
+})();
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_login_page_sets_a_password_from_a_link():
+    run = lambda state, user=None: json.loads(subprocess.run(
+        ["node", "-e", SETUP, str(WEB / "login.js"), "#setup=tok-123", state] + ([json.dumps(user)] if user else []),
+        capture_output=True, text=True, check=True, timeout=20).stdout)
+    shown, name, ro, go, disabled, error, hint, replaced, sent, after = run("ok")
+    assert shown == ["setup-hint"] and (name, ro, disabled, error, replaced) == ("lily", True, False, "", "")
+    assert sent == [["/api/setup/check", "setup", {"token": "tok-123"}],
+                    ["/api/setup", "setup", {"token": "tok-123", "password": "secret-123"}]] and after == "/"
+    # someone already logged in on this device: stays on the page, and is told whose place it takes
+    out = run("ok", {"name": "boss", "role": "admin"})
+    assert out[7] == "" and "boss" in out[6]
+    # a link that can't be used: the reason, and back to the plain login form (a password set before still works)
+    out = run("bad")
+    assert (out[1], out[2], out[3], out[4]) == ("", False, "登录", False) and out[5].startswith("这个链接用不了了")
+    assert out[0] == [] and out[8][-1][0] == "/api/login"

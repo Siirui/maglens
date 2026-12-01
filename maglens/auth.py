@@ -10,15 +10,23 @@ Accounts live in <data_dir>/auth.json (never in config.toml, which is checked in
 limits a reader to the newest translated issue of each magazine, following new issues by itself (the
 public 小红书 trial account). A reader has at most one of the two. Admins ignore both.
 
-`"guest": true` at the top level (switch it with 账号 or `maglens.users guest on|off`, not by hand, so
+`"guest": true` at the top level (switch it on the admin's 用户 page or with `maglens.users guest on|off`, not by hand, so
 old guest sessions stay dead: see `guest_epoch`) lets anyone in without an account (the login page's 「先随便看看」): each
 browser gets its own signed guest session ("游客·" + 12 hex digits, not stored here) with trial-account rights.
 Turning it off ends every guest session at once.
 
-`"invites"`: invite codes made in 账号 (how many may sign up with each, until when, a note, who did).
+`"invites"`: invite codes made on the 用户 page (how many may sign up with each, until when, a note, who did).
 Signing up with one makes a reader with trial rights, or, with a code made with `"trial": false`, a reader
 who may open every issue; the admin can change either afterwards. The account keeps the code it came by
 (`"invite"`): it is one person's own, unlike a trial account the admin made to hand around.
+
+Passwords: only scrypt hashes are stored, and nobody but the account's owner ever sees a password. On the
+web the admin never types or reads one: a new account, or a password reset, gets a one-time link
+(`"setup"`: the SHA-256 of a random token and when it expires; the token itself is shown to the admin once
+and never stored), and whoever opens it sets the password. Until then the account has no usable password
+(`"hash"` starts with "!"), so a reset also logs every old session out at once. `"created"`: when the
+account was made (not there on accounts from before it was recorded). `maglens.users` on the server can
+still set a password directly (the first admin, or one who forgot theirs).
 
 No auth.json -> auth is off and every request is treated as the local admin (the old behaviour).
 Manage accounts with `python -m maglens.users`.
@@ -39,6 +47,9 @@ from pathlib import Path
 ROLES = ("admin", "reader")
 COOKIE = "maglens_session"
 SESSION_DAYS = 30
+# Accounts that have logged in on this browser before (signed tags, not the names): when an account has had too
+# many wrong passwords, only new devices wait (server.py login); a known one still gets in with the right one.
+KNOWN_COOKIE, KNOWN_DAYS, KNOWN_MAX = "maglens_known", 365, 8
 USERNAME = re.compile(r"[\w.\-]{1,32}")  # \w includes CJK, so Chinese names are fine
 BAD_NAME = "用户名 1–32 个字符，只能用中英文、数字和 . _ -"
 MIN_PASSWORD = 8
@@ -46,7 +57,8 @@ INVITE_MAX, INVITE_NOTE = 1000, 60  # bounds for an invite: people per code, not
 
 
 def name_ok(name: str) -> bool:
-    return bool(USERNAME.fullmatch(name))
+    """Also not only dots: "." and ".." would turn into other paths in /api/users/<name>/…"""
+    return bool(USERNAME.fullmatch(name)) and name.strip(".") != ""
 
 
 def name_key(name: str) -> str:
@@ -59,7 +71,46 @@ INVITE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no 0/O, 1/I/L: codes are 
 INVITE_LEN = 8
 INVITE_CODE = re.compile(r"[A-Z0-9]{4,16}")  # a code the admin makes up (as norm_code leaves it): short enough to type from a note
 BAD_CODE = "邀请码 4–16 位，只能用英文字母和数字"
+SETUP_DAYS = 7  # a set-your-password link works this long, once
+NO_PASSWORD = "!"  # a "hash" starting with this matches no password: the account waits for its setup link
 _N, _R, _P = 2 ** 14, 8, 1
+# scrypt takes 16 MiB and tens of ms per call: at most this many at once, however many logins arrive together,
+# so a burst of login attempts can't run the server out of memory (the others wait their turn)
+_HASH_SLOTS = threading.BoundedSemaphore(4)
+# passwords people pick first, at least MIN_PASSWORD long (the shorter ones are refused anyway); see weak_password
+COMMON_PASSWORDS = frozenset("""
+12345678 123456789 1234567890 0123456789 87654321 987654321 9876543210 11111111 00000000 88888888 66666666 99999999
+12341234 12121212 11223344 12344321 123123123 147258369 159357456 147852369 123456aa 123456ab 123456abc
+password password1 password123 passw0rd p@ssw0rd iloveyou iloveyou1 qwertyui qwerty123 qwer1234 qwertyuiop
+asdfghjk asdfghjkl zxcvbnm1 zxcvbnm123 1qaz2wsx 1q2w3e4r 1q2w3e4r5t q1w2e3r4 qazwsxedc 1qazxsw2 qweasdzxc
+abcd1234 abc12345 abc123456 a1234567 a12345678 a123456789 aa123456 aa12345678 qq123456 qq5201314 admin123
+admin1234 administrator woaini1314 woaini520 wo5201314 5201314520 52013145 13145200 1314520520 iloveu1314
+woaini123 woaini12 aini1314 zhang123 wang1234 li123456 abcdefgh abcdefg1 a1b2c3d4 a1s2d3f4 welcome1 sunshine
+princess football baseball superman starwars whatever trustno1 letmein1 dragon123 monkey123 maglens maglens1
+maglens123 popeye123 popeye2026 brutus123
+""".split())
+
+
+def weak_password(pw: str, name: str = "") -> str | None:
+    """Why this password is too easy to guess (a message for the person picking it), or None.
+    Only checked when a password is set: the ones people already have keep working."""
+    if len(pw) < MIN_PASSWORD:
+        return f"密码至少 {MIN_PASSWORD} 位"
+    low = pw.casefold()
+    if len(set(low)) <= 2:
+        return "密码太简单了：不要只用一两个字符"
+    steps = {ord(b) - ord(a) for a, b in zip(low, low[1:])}
+    if steps in ({1}, {-1}):
+        return "密码太简单了：不要用连着的数字或字母"
+    if low in COMMON_PASSWORDS:
+        return "这个密码太常见了，换一个"
+    if name and len(name) >= 3 and name_key(name) in name_key(pw):
+        return "密码里不要有用户名"
+    return None
+
+
+class AuthFileError(RuntimeError):
+    """auth.json can't be read right now, so nothing was saved (the server answers 503)."""
 
 
 class InviteError(ValueError):
@@ -89,22 +140,42 @@ def _valid_invite(inv) -> bool:
             and isinstance(inv.get("disabled", False), bool) and isinstance(inv.get("trial", True), bool))
 
 
+def _scrypt(password: str, salt: bytes, n: int, r: int, p: int, dklen: int) -> bytes:
+    with _HASH_SLOTS:
+        return hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=dklen)
+
+
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
-    dk = hashlib.scrypt(password.encode(), salt=salt, n=_N, r=_R, p=_P, dklen=32)
-    return f"scrypt${_N}${_R}${_P}${salt.hex()}${dk.hex()}"
+    return f"scrypt${_N}${_R}${_P}${salt.hex()}${_scrypt(password, salt, _N, _R, _P, 32).hex()}"
+
+
+_DUMMY: list[str] = []  # one real hash, made on first use, to compare against when there is nothing to compare
+
+
+def _dummy_hash() -> str:
+    if not _DUMMY:
+        _DUMMY.append(hash_password(secrets.token_hex(8)))
+    return _DUMMY[0]
 
 
 def verify_password(password: str, stored: str) -> bool:
+    """Every call costs one scrypt, also for an unknown account or one without a password yet: how long a
+    failed login takes says nothing about whether the name exists."""
     try:
         algo, n, r, p, salt, want = stored.split("$")
         if algo != "scrypt":
-            return False
-        dk = hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=int(n), r=int(r), p=int(p),
-                            dklen=len(want) // 2)
+            raise ValueError(algo)
+        dk = _scrypt(password, bytes.fromhex(salt), int(n), int(r), int(p), len(want) // 2)
     except (ValueError, TypeError):
+        if stored != _dummy_hash():
+            verify_password(password, _dummy_hash())
         return False
     return hmac.compare_digest(dk.hex(), want)
+
+
+def _token_hash(token: str) -> str:
+    return hashlib.sha256(str(token).encode()).hexdigest()
 
 
 def _b64(b: bytes) -> str:
@@ -189,12 +260,16 @@ class Auth:
             if not isinstance(epoch, str):
                 raise ValueError("guest_epoch 应该是一串字符")
             users = {u["name"]: u for u in raw.get("users", [])}
+            num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
             for u in users.values():
-                mags, trial = u.get("mags"), u.get("trial", False)
+                mags, trial, setup = u.get("mags"), u.get("trial", False), u.get("setup")
                 if not (isinstance(u["name"], str) and isinstance(u.get("hash"), str) and u.get("role") in ROLES
                         and (mags is None or (isinstance(mags, list) and all(isinstance(x, str) for x in mags)))
                         and isinstance(trial, bool) and not (trial and mags is not None)
-                        and isinstance(u.get("invite", ""), str)):
+                        and isinstance(u.get("invite", ""), str) and num(u.get("created", 0))
+                        and isinstance(u.get("shared", False), bool) and isinstance(u.get("by_hand", False), bool)
+                        and (setup is None or (isinstance(setup, dict) and isinstance(setup.get("hash"), str)
+                                               and num(setup.get("expires"))))):
                     raise ValueError(f"账号 {u.get('name')!r} 的字段不对")
             invites = {}
             for inv in raw.get("invites", []):
@@ -238,16 +313,115 @@ class Auth:
                 raise ValueError(f"账号已存在：{name}")
             if not new and name not in self.users:  # removed meanwhile: a password reset mustn't bring it back
                 raise KeyError(name)
-            came_by = self.users.get(name, {}).get("invite")
-            self.users[name] = {"name": name, "hash": pw_hash, "role": role}
-            if came_by:  # a password reset doesn't change whose account it is
-                self.users[name]["invite"] = came_by
+            old = self.users.get(name, {})
+            self.users[name] = {"name": name, "hash": pw_hash, "role": old.get("role", role)}
+            for k in ("invite", "created", "shared", "by_hand"):  # a password reset doesn't change whose account it is
+                if k in old:
+                    self.users[name][k] = old[k]
+            if new:
+                self.users[name]["created"] = int(time.time())
+            self._new_role(self.users[name], role)  # (the CLI's `add --role` does what the 用户 page's role does)
+            self._scope(self.users[name], mags, trial)  # (and a pending setup link is void: the password is set)
+        self._commit(change)
+
+    def add_pending(self, name: str, role: str, mags: list[str] | None = None, trial: bool = False,
+                    shared: bool = False) -> str:
+        """A new account without a password, and a one-time link token for its owner to set one (the
+        admin never sees the password). ValueError if the name can't be used or is taken."""
+        if role not in ROLES:
+            raise ValueError(f"role must be one of {ROLES}")
+        if not name_ok(name):
+            raise ValueError(BAD_NAME)
+        token = secrets.token_urlsafe(24)
+
+        def change():
+            key = name_key(name)
+            if any(name_key(u) == key for u in self.users):  # also 'Boss' next to 'boss', as for sign-ups
+                raise ValueError(f"账号已存在：{name}")
+            self.users[name] = {"name": name, "hash": NO_PASSWORD + secrets.token_hex(8), "role": role,
+                                "created": int(time.time()), "setup": self._setup(token)}
+            if shared and role == "reader":
+                self.users[name]["shared"] = True
             self._scope(self.users[name], mags, trial)
+        self._commit(change)
+        return token
+
+    def set_shared(self, name: str, shared: bool):
+        """Mark a reader's account as handed around (see is_shared), or as one person's own."""
+        def change():
+            u = self._user(name)
+            if u["role"] == "admin" or u.get("invite"):
+                raise ValueError("管理员和自己注册的账号不能设成公用")
+            u["shared"] = bool(shared)
+        self._commit(change)
+
+    def reset_link(self, name: str) -> str:
+        """Take the account's password away and make a one-time link to set a new one. Every session of the
+        account ends now (the session check follows the hash), not only once the link is used. KeyError if
+        there is no such account."""
+        token = secrets.token_urlsafe(24)
+
+        def change():
+            u = self._user(name)
+            u["hash"] = NO_PASSWORD + secrets.token_hex(8)
+            u["setup"] = self._setup(token)
+        self._commit(change)
+        return token
+
+    @staticmethod
+    def _setup(token: str) -> dict:
+        return {"hash": _token_hash(token), "expires": int(time.time()) + SETUP_DAYS * 86400}
+
+    def setup_account(self, token: str) -> dict | None:
+        """The account a set-your-password link is for, while the link can still be used."""
+        want, now = _token_hash(token), time.time()
+        with self._lock:
+            for u in self.users.values():
+                s = u.get("setup")
+                if s and hmac.compare_digest(s["hash"], want) and now < s["expires"]:
+                    return u
+        return None
+
+    def use_setup(self, token: str, pw_hash: str) -> dict:
+        """Set the password with a one-time link (`pw_hash` from hash_password, made outside the lock).
+        The link is used up. KeyError if it can't be used (unknown, used, expired, account removed)."""
+        def change():
+            u = self.setup_account(token)
+            if not u:
+                raise KeyError("setup")
+            u["hash"] = pw_hash
+            del u["setup"]
+            return self.public(u)
+        return self._commit(change)
+
+    def set_password(self, name: str, pw_hash: str, old_hash: str):
+        """An account owner's own new password. `old_hash`: the hash the old password was checked against
+        just now; if it changed meanwhile (a reset, another change) nothing is saved (KeyError)."""
+        def change():
+            u = self._user(name)
+            if not hmac.compare_digest(u["hash"], old_hash):
+                raise KeyError(name)
+            u["hash"] = pw_hash
+            u.pop("setup", None)
         self._commit(change)
 
     def set_mags(self, name: str, mags: list[str] | None, trial: bool = False):
-        """None (and not trial) = every issue."""
-        self._commit(lambda: self._scope(self._user(name), mags, trial))
+        """None (and not trial) = every issue. The admin's own change: an account that came with an invite
+        code is no longer changed with its batch (`"by_hand"`, see set_invite_scope)."""
+        def change():
+            u = self._user(name)
+            self._pin_shared(u)
+            if u.get("invite"):
+                u["by_hand"] = True
+            self._scope(u, mags, trial)
+        self._commit(change)
+
+    @staticmethod
+    def _pin_shared(u: dict):
+        """An account from before the "shared" flag is shared by the old rule, which follows its scope: write
+        down what it is now, so changing its scope doesn't quietly change that too."""
+        if "shared" not in u and "created" not in u and u["role"] == "reader" and not u.get("invite"):
+            u["shared"] = Auth.is_shared(u)
 
     def _user(self, name: str) -> dict:
         """An account that must exist; KeyError if another process removed it meanwhile."""
@@ -260,13 +434,19 @@ class Auth:
         if role not in ROLES:
             raise ValueError(f"role must be one of {ROLES}")
 
-        def change():
-            u = self._user(name)
-            u["role"] = role
-            if role == "admin":
-                u.pop("mags", None)
-                u.pop("trial", None)
-        self._commit(change)
+        self._commit(lambda: self._new_role(self._user(name), role))
+
+    @staticmethod
+    def _new_role(u: dict, role: str):
+        """Every role change, from the web or the CLI: an invite account is now changed by hand (no longer with
+        its code's batch), and an admin keeps nothing of a reader's that could come back if made one again."""
+        if u["role"] != role and u.get("invite"):
+            u["by_hand"] = True
+        u["role"] = role
+        if role == "admin":
+            u.pop("mags", None)
+            u.pop("trial", None)
+            u.pop("shared", None)
 
     @staticmethod
     def _scope(u: dict, mags: list[str] | None, trial: bool):
@@ -278,6 +458,19 @@ class Auth:
             u["mags"] = list(mags)
 
     @staticmethod
+    def is_shared(u: dict) -> bool:
+        """An account whose password is handed around (the public trial account): many strangers use it, so it
+        keeps no reading place on the server, can't change its password, and isn't locked by wrong guesses.
+        The admin says so (`"shared"`, set when making it or later); never an admin or someone's own sign-up.
+        Accounts from before the flag (no `"shared"`, no `"created"`) keep the old rule: made by the admin
+        and limited to some issues or the trial."""
+        if u["role"] == "admin" or u.get("invite"):
+            return False
+        if "shared" in u:
+            return bool(u["shared"])
+        return "created" not in u and (u.get("mags") is not None or bool(u.get("trial")))
+
+    @staticmethod
     def public(u: dict) -> dict:
         out = {"name": u["name"], "role": u["role"]}
         if u.get("mags") is not None:
@@ -286,6 +479,25 @@ class Auth:
             out["trial"] = True
         if u.get("invite"):  # signed up by themselves: one person's own account, whatever it may open
             out["own"] = True
+        if Auth.is_shared(u):
+            out["shared"] = True
+        return out
+
+    @staticmethod
+    def admin_view(u: dict) -> dict:
+        """An account as the admin's 用户 page lists it: never its hash or link token, only whether a
+        password is set yet and until when its link works."""
+        out = Auth.public(u)
+        if u.get("invite"):
+            out["invite"] = u["invite"]
+            if u.get("by_hand"):
+                out["by_hand"] = True  # no longer changed with its code's batch
+        if u.get("created"):
+            out["created"] = u["created"]
+        if u["hash"].startswith(NO_PASSWORD):
+            out["pending"] = True  # no password: waiting for the link (or its link ran out)
+            if u.get("setup"):
+                out["link_expires"] = u["setup"]["expires"]
         return out
 
     def remove_user(self, name: str) -> bool:
@@ -304,10 +516,13 @@ class Auth:
 
     def check_login(self, name: str, password: str) -> dict | None:
         u = self.users.get(name)
-        if u and verify_password(password, u["hash"]):
-            return self.public(u)
-        verify_password(password, hash_password("x"))  # same cost for unknown users
-        return None
+        ok = verify_password(password, u["hash"] if u else _dummy_hash())  # one scrypt either way
+        return self.public(u) if ok and u else None
+
+    def password_hash(self, name: str) -> str | None:
+        """For set_password: the hash a password was just checked against."""
+        u = self.users.get(name)
+        return u["hash"] if u else None
 
     # sessions --------------------------------------------------------------
     @staticmethod
@@ -331,7 +546,7 @@ class Auth:
 
     def set_guest(self, on: bool):
         """Switch guest mode. Each real switch starts a new epoch, so guest cookies from before stay dead
-        (switching it by hand in auth.json doesn't: use this, i.e. 账号 or `maglens.users guest`)."""
+        (switching it by hand in auth.json doesn't: use this, i.e. the 用户 page or `maglens.users guest`)."""
         def change():
             if bool(on) != self.guest or not self.guest_epoch:
                 self.guest_epoch = secrets.token_hex(8)
@@ -345,7 +560,7 @@ class Auth:
         saved since we last looked, and saving our older copy would drop its accounts."""
         with self._lock:
             if not self.refresh():
-                raise RuntimeError(f"{self.path} 读取失败，没有保存：先修好它")
+                raise AuthFileError(f"{self.path} 读取失败，没有保存：先修好它")
             old = ({k: dict(v) for k, v in self.users.items()},
                    {k: {**v, "used": list(v["used"])} for k, v in self.invites.items()}, self.guest, self.guest_epoch)
             try:
@@ -389,6 +604,26 @@ class Auth:
             return True
         return self._commit(change)
 
+    def set_invite_scope(self, code: str, trial: bool) -> tuple[list[str], list[str]] | None:
+        """What a code gives, from now on and to everyone who signed up with it (readers only). An account the
+        admin changed by hand since (its scope or role: `"by_hand"`) is left as it is, as is one that doesn't
+        have what the code gave. Returns (changed, left as they were), or None if there is no such code."""
+        def change():
+            inv = self.find_invite(code)
+            if not inv:
+                return None
+            was = inv.get("trial", True)
+            came = sorted(n for n, u in self.users.items() if u.get("invite") == inv["code"] and u["role"] == "reader")
+            if bool(trial) == was:  # gives that already (a second tab, a double click): nothing to change
+                return [], came
+            names = [n for n in came if not self.users[n].get("by_hand")
+                     and bool(self.users[n].get("trial")) == was and self.users[n].get("mags") is None]
+            inv["trial"] = bool(trial)
+            for n in names:
+                self._scope(self.users[n], None, bool(trial))
+            return names, [n for n in came if n not in names]
+        return self._commit(change)
+
     def find_invite(self, code: str) -> dict | None:
         """The invite a typed-in code means: that very code, or one that reads the same (code_key)."""
         want = norm_code(code)
@@ -427,14 +662,15 @@ class Auth:
         made that way. Raises InviteError (message for the person).
         Pass `pw_hash` (from hash_password, done outside any lock) to keep the slow part out of the caller's lock."""
         if pw_hash is None:
-            if not password or len(password) < MIN_PASSWORD:  # same minimum as the API, for any caller
-                raise InviteError(f"密码至少 {MIN_PASSWORD} 位")
+            if why := weak_password(password or "", name):  # same rule as the API, for any caller
+                raise InviteError(why)
             self.check_signup(code, name)  # wrong codes and taken names never cost a password hash
             pw_hash = hash_password(password)
 
         def change():
             inv = self.check_signup(code, name)  # again: things may have changed while hashing
-            self.users[name] = {"name": name, "hash": pw_hash, "role": "reader", "invite": inv["code"]}
+            self.users[name] = {"name": name, "hash": pw_hash, "role": "reader", "invite": inv["code"],
+                                "created": int(time.time())}
             if inv.get("trial", True):  # anything but a plain false stays a trial
                 self.users[name]["trial"] = True
             inv["used"].append(name)
@@ -457,9 +693,9 @@ class Auth:
         except Exception:  # noqa: BLE001 - anything unreadable is simply not a guest's
             return False
 
-    def read_token(self, token: str | None) -> dict | None:
-        """Valid, unexpired token for a user that still exists -> {name, role[, mags]} (read fresh)."""
-        if not token or "." not in token or not self.secret:
+    def _verify(self, token: str | None) -> dict | None:
+        """The payload of a token we signed (expiry not checked here), or None."""
+        if not token or not isinstance(token, str) or "." not in token or not self.secret:
             return None
         body, sig = token.rsplit(".", 1)
         want = _b64(hmac.new(self.secret, body.encode(), hashlib.sha256).digest())
@@ -470,6 +706,35 @@ class Auth:
         except ValueError:
             return None
         if not isinstance(data, dict) or not isinstance(data.get("exp", 0), (int, float)):
+            return None
+        return data
+
+    def _known_tag(self, u: dict) -> str:
+        """Tied to the password (like sessions): a reset or a change forgets every browser that knew the old one."""
+        return _b64(hmac.new(self.secret, f"known:{u['name']}:{self._ver(u)}".encode(), hashlib.sha256).digest()[:12])
+
+    def known_here(self, token: str | None, name: str) -> bool:
+        """Has `name` logged in, with its current password, on the browser that sent this KNOWN_COOKIE?"""
+        u, data = self.users.get(name), self._verify(token)
+        tags = data.get("k") if data and data.get("exp", 0) >= time.time() else None
+        return bool(u) and isinstance(tags, list) and self._known_tag(u) in tags
+
+    def make_known(self, token: str | None, name: str) -> str:
+        """KNOWN_COOKIE with `name` added (the most recent KNOWN_MAX accounts). Only tags: whoever reads the
+        cookie can't tell which accounts they are. Never a session: it has no "u" or "g"."""
+        data = self._verify(token)
+        fresh = data and isinstance(data.get("k"), list) and data.get("exp", 0) >= time.time()
+        old = [t for t in data["k"] if isinstance(t, str)] if fresh else []
+        u = self.users.get(name)
+        if not u:  # removed meanwhile (another process): nothing to remember
+            return token or ""
+        tag = self._known_tag(u)
+        return self._sign({"k": ([t for t in old if t != tag] + [tag])[-KNOWN_MAX:]}, KNOWN_DAYS)
+
+    def read_token(self, token: str | None) -> dict | None:
+        """Valid, unexpired token for a user that still exists -> {name, role[, mags]} (read fresh)."""
+        data = self._verify(token)
+        if data is None:
             return None
         if "g" in data:  # a guest session: valid while guest mode is on, and since it was last switched on
             gid = data["g"]

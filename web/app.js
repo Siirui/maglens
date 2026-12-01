@@ -21,17 +21,15 @@ function setUser(user, auth, model = ME.model) {
   ME.user = user; ME.auth = auth; ME.model = model !== false;
   document.documentElement.classList.toggle("role-reader", !isAdmin());
   document.documentElement.classList.toggle("no-model", !ME.model);
+  // admins: 数据 and 用户 are pages of their own (admin.html, served to admins only); 反馈 jumps into the reader
   $("#user").innerHTML = auth && user
-    ? `<span class="uname">${esc(user.guest ? "游客" : user.name)}</span>` + (isAdmin() ? `<button id="btn-ac" title="谁在看、看了什么">访问</button><button id="btn-fb" title="读者提交的反馈">反馈</button><button id="btn-users" title="新建、删除账号，重置密码">账号</button>` : "")
-      + (user.guest ? `<button id="unlock" class="unlock" title="试读之外的往期">解锁全部</button>` : `<button id="logout" title="退出登录">退出</button>`) : "";
+    ? (user.guest ? `<span class="uname">游客</span>` : "")
+      + (isAdmin() ? `<a class="hbtn" href="/admin.html#data" title="谁来了、读了什么">数据</a><button id="btn-fb" title="读者提交的反馈">反馈</button><a class="hbtn" href="/admin.html#users" title="账号、邀请码、游客">用户</a>` : "")
+      + (user.guest ? `<button id="unlock" class="unlock" title="试读之外的往期">解锁全部</button>`
+        : `<button id="me" class="me" title="改密码、退出登录"><span class="uname">${esc(user.name)}</span><span class="me-short">我的</span></button>`) : "";
   if ($("#unlock")) $("#unlock").onclick = openUnlock;  // guests
-  if ($("#logout")) $("#logout").onclick = async () => {  // accounts
-    await fetch("/api/logout", { method: "POST" });
-    location.href = "/login.html";
-  };
-  if ($("#btn-users")) $("#btn-users").onclick = openUsers;
+  if ($("#me")) $("#me").onclick = openMe;               // accounts
   if ($("#btn-fb")) $("#btn-fb").onclick = openFeedback;
-  if ($("#btn-ac")) $("#btn-ac").onclick = () => openAccess(24);
   // guests: just 「游客」, their session id never goes into screenshots
   setWatermark(auth && user ? `${user.guest ? "游客" : user.name} · ${location.host}` : "");
 }
@@ -119,7 +117,7 @@ const RS = { server: null, timer: 0, pending: null, skew: 0, SAVE_AFTER: 1500 };
 // local single-user mode and issue-limited accounts (the shared public trial account, used by many
 // strangers) keep the position in this browser only
 // same rule as the server: not for a shared account (the public trial: many strangers); a guest is one browser
-const syncOn = () => ME.auth && !!ME.user && (ME.user.role === "admin" || !!ME.user.guest || !!ME.user.own || (ME.user.mags == null && !ME.user.trial));
+const syncOn = () => ME.auth && !!ME.user && !ME.user.shared;   // a shared account keeps its place per browser
 const atMs = e => (e && Date.parse(e.at)) || 0;
 const newer = (a, b) => (!a ? b : !b ? a : atMs(b) > atMs(a) ? b : a);
 function noteSkew(r) { const d = Date.parse(r.headers.get("date")); if (d) RS.skew = d - Date.now(); }
@@ -1148,98 +1146,6 @@ $("#end-send").onclick = async () => {
   $("#end-send").disabled = false;
 };
 
-// ---------------------------------------------------------------- access summary (admin)
-// /api/access/summary: guests added up in one block, then what was read, then accounts and recent 429s
-let acReq = 0;  // the newest summary request: a slower older one must not overwrite it
-async function openAccess(hours) {
-  const body = $("#ac-body"), req = ++acReq;
-  if (!$("#acdlg").open) $("#acdlg").showModal();
-  for (const b of document.querySelectorAll(".ac-range button")) b.classList.toggle("on", +b.dataset.h === hours);
-  body.textContent = "加载中…";
-  const behaviour = uapi(`/api/analytics?hours=${hours}`);  // in parallel with the access summary
-  behaviour.catch(() => {});
-  let s;
-  try { s = await uapi(`/api/access/summary?hours=${hours}`); } catch (e) { if (req === acReq) body.textContent = e.message; return; }
-  if (req !== acReq) return;
-  try { renderAccess(body, s); } catch (e) { body.textContent = "统计数据格式不对，刷新页面再试（" + e.message + "）"; }
-  for (const a of body.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
-  const bh = $("#ac-behaviour");
-  bh.textContent = "";
-  let b;
-  try { b = await behaviour; } catch (e) { if (req === acReq) bh.textContent = e.message; return; }
-  if (req !== acReq) return;
-  try { renderBehaviour(bh, b); } catch (e) { bh.textContent = "行为数据格式不对（" + e.message + "）"; }
-  for (const a of bh.querySelectorAll("a")) a.onclick = () => $("#acdlg").close();
-}
-// 行为 (maglens/analytics.py): where people drop off, how long they read, which features they use
-function renderBehaviour(el, b) {
-  const n = x => Number(x || 0).toLocaleString(), f = b.funnel;
-  const share = (a, of) => of ? Math.round(100 * a / of) + "%" : "—";  // (pct() elsewhere returns a number)
-  const step = (v, k) => `<div class="bh-step"><b>${n(v)}</b><span>${k}</span><i>${share(v, f.people)}</i></div>`;
-  const split = (d, names) => {
-    const all = Object.values(d || {}).reduce((x, y) => x + y, 0);
-    return Object.entries(d || {}).sort((x, y) => y[1] - x[1])
-      .map(([k, v]) => `${esc(names[k] ?? k)} ${share(v, all)}`).join(" · ") || "—";
-  };
-  const u = b.uses, t = b.time;
-  const mags = Object.entries(b.mags).sort((x, y) => y[1].readers - x[1].readers);
-  // where readers stopped: their deepest page, in ten slices of the issue
-  const bars = m => {
-    const slots = Array(10).fill(0), total = m.pages || Math.max(1, ...m.deepest);
-    for (const d of m.deepest) slots[Math.min(9, Math.floor(10 * (d - 1) / total))]++;
-    const top = Math.max(1, ...slots);
-    return `<span class="bh-bars" title="读者停在哪一段（每格是全本的十分之一）">${slots.map(c =>
-      `<i style="height:${Math.round(100 * c / top)}%"></i>`).join("")}</span>`;
-  };
-  const magName = m => m.series ? `${seriesName(m)} ${issueName(m)}` : m.title;
-  el.innerHTML = `
-    <h3>行为</h3>
-    <p class="hint">读者和游客在阅读页做了什么（不记管理员）。百分比都是相对「来了」的人数。</p>
-    <div class="bh-funnel">${step(f.people, `人来了（游客 ${n(f.guests)}）`)}${step(f.opened, "打开了一本")}
-      ${step(f.read5, "读了 5 页以上")}${step(f.finished, "翻到最后")}${step(f.returned, "隔天又来")}</div>
-    <div class="bh-line">每次读 <b>${n(t.median_minutes)}</b> 分钟 · 每页停 <b>${n(t.median_page_seconds)}</b> 秒 ·
-      每次 <b>${n(t.median_pages)}</b> 页（中位数，共 ${n(t.sessions)} 次）</div>
-    <h3>每本读到哪</h3>
-    ${mags.length ? `<div class="ac-table">${mags.map(([id, m]) => `<div class="ac-row">
-      <a href="#/m/${encodeURIComponent(id)}" class="ac-name">${esc(magName(m))}</a>
-      <span>${n(m.readers)} 人 · 读完 ${share(m.finished, m.readers)} · 一般读到第 ${n(m.median_deepest)}${m.pages ? ` / ${m.pages}` : ""} 页</span>
-      ${bars(m)}</div>`).join("")}</div>` : `<div class="empty">还没有数据。</div>`}
-    <h3>怎么读的</h3>
-    <div class="bh-line">设备：${split(b.settings.device, { phone: "手机", desktop: "电脑" })}</div>
-    <div class="bh-line">浏览器：${split(b.settings.browser, { wechat: "微信", xhs: "小红书", safari: "Safari", chrome: "Chrome", edge: "Edge", firefox: "Firefox", other: "其他" })}</div>
-    <div class="bh-line">译文模式：${split(b.settings.mode, { zh: "中文", bi: "对照", ja: "原文" })} · 手机点读：${split(b.settings.tap, { sheet: "抽屉", bubble: "气泡" })}</div>
-    <div class="bh-line">字号：${split(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${split(b.settings.app, { true: "是", false: "否" })}</div>
-    <div class="bh-line">翻页：滑动 ${n(b.turns.swipe)} · 按钮 ${n(b.turns.button)} · 键盘 ${n(b.turns.key)} 次</div>
-    <div class="bh-line">用过的人：换模式 ${n(u.mode)} · 点读开关 ${n(u.tap)} · 字号 ${n(u.fs)} · 打开目录 ${n(u.toc_open)}（跳转 ${n(u.toc_jump)}） ·
-      书架贴纸 ${n(u.chip)} · 读完后「接着看」${n(u.end_next)} · 写了「想看」${n(u.wish)} · 点了「解锁全部」${n(u.unlock)} · 接着去注册 ${n(u.unlock_join)} · 关掉「在浏览器打开」提示 ${n(u.inapp_close)}</div>`;
-}
-function renderAccess(body, s) {
-  const g = s.guests, n = x => Number(x || 0).toLocaleString();
-  const when = t => { const d = t ? new Date(t) : null; return d && !isNaN(d) ? d.toLocaleString() : "—"; };
-  const stat = (v, k) => `<div class="ac-stat"><b>${n(v)}</b><span>${k}</span></div>`;
-  const table = rows => `<div class="ac-table">${rows.join("")}</div>`;
-  const mags = Object.entries(s.mags).sort((a, b) => b[1].views - a[1].views);
-  const users = Object.entries(s.users).sort((a, b) => b[1].views - a[1].views);
-  const magName = m => m.series ? `${seriesName(m)} ${issueName(m)}` : m.title;
-  body.innerHTML = `
-    <h3>游客</h3>
-    <div class="ac-stats">${stat(g.arrived, "次点「先随便看看」")}${stat(g.people, "位游客")}${stat(g.views, "页浏览")}${stat(g.ips, "个 IP")}${stat(g.limited, "次被限速")}</div>
-    <h3>看了什么</h3>
-    ${mags.length ? table(mags.map(([id, m]) => `<div class="ac-row">
-      ${m.open ? `<a href="#/m/${encodeURIComponent(id)}" class="ac-name">${esc(magName(m))}</a>`
-        : `<span class="ac-name">${esc(magName(m))}</span>`}
-      <span>${n(m.views)} 页</span><span>${n(m.readers)} 人</span></div>`)) : `<div class="empty">还没有人看。</div>`}
-    <h3>账号</h3>
-    ${users.length ? table(users.map(([name, u]) => `<div class="ac-row">
-      <span class="ac-name">${esc(name)}</span><span>${n(u.views)} 页</span><span>${n(u.ips)} 个 IP</span>
-      <span class="ac-when">${esc(when(u.last_seen))}${u.limited ? ` · 限速 ${n(u.limited)} 次` : ""}</span></div>`))
-      : `<div class="empty">没有账号来看过。</div>`}
-    ${s.recent_limited.length ? `<h3>最近被限速</h3>` + table(s.recent_limited.map(e => `<div class="ac-row">
-      <span class="ac-name">${esc(String(e.user))}</span>
-      <span>${esc(String(e.event).replace("limited:", ""))}</span><span>${esc(String(e.ip))}</span>
-      <span class="ac-when">${esc(when(e.time))}</span></div>`)) : ""}`;
-}
-for (const b of document.querySelectorAll(".ac-range button")) b.onclick = () => openAccess(+b.dataset.h);
 
 // ---------------------------------------------------------------- region select
 function bindSelect(pg) {
@@ -1359,169 +1265,47 @@ $("#gloss-save").onclick = async () => {
   $("#gloss").close(); $("#status").textContent = "术语表已保存（之后翻译的页面生效；已翻的页可点「重译」）";
 };
 
-// ---------------------------------------------------------------- accounts (admin)
-const U = { list: [], mags: [], confirm: null };
-const ROLE_ZH = { reader: "读者", admin: "管理员" };
-// like api(), but surfaces the server's error message (e.g. "账号已存在") instead of just the status
-async function uapi(p, method = "GET", body) {
-  const r = await fetch(p, { method, headers: body ? { "Content-Type": "application/json" } : {},
+// ---------------------------------------------------------------- my account (anyone logged in with one)
+// like api(), but surfaces the server's error message (e.g. "当前密码不对") instead of just the status
+async function uapi(p, method = "GET", body, headers = {}) {
+  const r = await fetch(p, { method, headers: { ...(body ? { "Content-Type": "application/json" } : {}), ...headers },
     body: body ? JSON.stringify(body) : undefined });
-  if (r.status === 401) { location.href = "/login.html"; throw new Error("login required"); }
   const j = await r.json().catch(() => ({}));
+  // logged out (not a wrong old password, which is a 401 too)
+  if (r.status === 401 && j.detail === "login required") { location.href = "/login.html"; throw new Error("login required"); }
   if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : `出错了（${r.status}）`);
   return j;
 }
-function genPassword() {
-  const abc = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";  // no 0/O, 1/l/I
-  const b = crypto.getRandomValues(new Uint8Array(12));
-  return Array.from(b, x => abc[x % abc.length]).join("");
+// 我的账号: change your own password (knowing the old one), log out. Not on an account that is handed around
+// (the public trial: anyone on it could lock the others out; the server refuses it too).
+const handedAround = u => !!(u && u.shared);   // the server's handed_around: a password posted publicly
+function openMe() {
+  const u = ME.user, shared = handedAround(u);
+  $("#me-who").textContent = `${u.name} · ${u.role === "admin" ? "管理员" : u.trial ? "试读：每种杂志最新几期" : u.mags ? "限定的几期" : "全部杂志"}`;
+  $("#me-pw").hidden = shared; $("#me-shared").hidden = !shared;
+  $("#me-name").value = u.name; $("#me-old").value = $("#me-new").value = "";
+  meMsg("");
+  $("#medlg").showModal();
 }
-function umsg(html, err = false) { const m = $("#users-msg"); m.innerHTML = html; m.classList.toggle("err", err); }
-function showSecret(name, pw, what) {
-  umsg(`${what}<b>${esc(name)}</b> 的密码：<code class="secret">${esc(pw)}</code>
-    <button type="button" id="u-copy">复制账号和密码</button>`);
-  $("#u-copy").onclick = async () => {
-    try { await navigator.clipboard.writeText(`${location.origin}\n用户名：${name}\n密码：${pw}`); $("#u-copy").textContent = "已复制"; }
-    catch { $("#u-copy").textContent = "复制失败，请手动选中"; }
-  };
-}
-async function openUsers() {
-  U.confirm = null; umsg(""); imsg("");
-  $("#ua-name").value = ""; $("#ua-pass").value = ""; $("#ua-role").value = "reader"; $("#ua-mags").disabled = false;
-  $("#users").showModal();
-  try { setUsers(await uapi("/api/users")); fillScope($("#ua-mags"), null); drawUsers(); }
-  catch (e) { umsg(esc(e.message), true); }
-}
-function setUsers(j) {
-  U.list = j.users; U.mags = (j.magazines || []).slice().sort(byIssue);
-  $("#ua-guest").checked = !!j.guest;
-  $("#inv-box").hidden = !j.signup;   // sign-up switched off on this server (config [signup]): no codes to manage
-  U.invites = j.invites || []; drawInvites();
-}
-// Invite codes: how many places, until when, what the accounts made with it may open, and who signed up.
-// The code itself is what goes into a 小红书 note; the link (login page, sign-up form, code filled in) is
-// for places where a link can be tapped.
-const inviteLink = code => `${location.origin}/login.html#invite=${encodeURIComponent(code)}`;
-function drawInvites() {
-  const day = t => new Date(t * 1000).toLocaleDateString();
-  $("#inv-list").innerHTML = U.invites.length ? U.invites.map(i => `
-    <div class="inv-row${i.open ? "" : " off"}" data-code="${esc(i.code)}">
-      <code class="inv-code">${esc(i.code)}</code>
-      <span>${esc(i.state)} · ${i.used.length} / ${i.max} 人 · 到 ${esc(day(i.expires))} · ${i.trial ? "试读" : "全部杂志"}</span>
-      ${i.note ? `<span class="inv-note">${esc(i.note)}</span>` : ""}
-      <span class="grow"></span>
-      <button type="button" data-act="code">复制邀请码</button>
-      <button type="button" data-act="link">复制链接</button>
-      <button type="button" data-act="${i.disabled ? "enable" : "disable"}">${i.disabled ? "启用" : "停用"}</button>
-      ${i.used.length ? `<div class="inv-who">注册的人：${i.used.map(esc).join("、")}</div>` : ""}
-    </div>`).join("") : `<div class="inv-none">还没有邀请码。</div>`;
-}
-$("#inv-add").onclick = async () => {
+function meMsg(text, err = false) { const m = $("#me-msg"); m.textContent = text; m.classList.toggle("err", err); }
+$("#me-save").onclick = async () => {
+  const old = $("#me-old").value, neu = $("#me-new").value, btn = $("#me-save");
+  if (!old || !neu) { meMsg("两个都要填", true); (old ? $("#me-new") : $("#me-old")).focus(); return; }
+  btn.disabled = true;
   try {
-    const j = await uapi("/api/invites", "POST", { max: parseInt($("#inv-max").value, 10) || 0, days: parseInt($("#inv-days").value, 10) || 0,
-      note: $("#inv-note").value, trial: $("#inv-scope").value === "trial", code: $("#inv-code").value });
-    setUsers(j);
-    $("#inv-note").value = $("#inv-code").value = "";
-    imsg(`已生成邀请码 <code class="secret">${esc(j.new)}</code>，现在就能用它注册`);
-  } catch (err) { imsg(esc(err.message), true); }
+    await uapi("/api/me/password", "POST", { old, new: neu }, { "X-MagLens": "password" });
+    $("#me-old").value = $("#me-new").value = "";
+    meMsg("改好了。别的设备上要用新密码重新登录。");
+  } catch (e) { meMsg(e.message, true); }
+  btn.disabled = false;
 };
-// invite messages next to the invite list (the dialog may be scrolled down here)
-function imsg(html, err = false) { const m = $("#inv-msg"); m.innerHTML = html; m.classList.toggle("err", err); }
-for (const id of ["#inv-max", "#inv-days", "#inv-code", "#inv-note"])  // Enter makes the code, not the dialog's 关闭
-  $(id).onkeydown = e => {
-    if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;   // not the Enter that picks a word while typing Chinese
-    e.preventDefault(); $("#inv-add").click();
-  };
-$("#inv-list").onclick = async e => {
-  const act = e.target.dataset.act, code = e.target.closest(".inv-row")?.dataset.code;
-  if (!act || !code) return;
-  if (act === "code" || act === "link") {
-    const text = act === "code" ? code : inviteLink(code), what = act === "code" ? "邀请码" : "链接";
-    try { await navigator.clipboard.writeText(text); imsg(`已复制 <b>${esc(code)}</b> 的${what}`); }
-    catch { imsg(`复制失败，${what}是：${esc(text)}`, true); }
-    return;
-  }
-  try {
-    setUsers(await uapi(`/api/invites/${encodeURIComponent(code)}`, "POST", { disabled: act === "disable" }));
-    imsg(act === "disable" ? `已停用 <b>${esc(code)}</b>，已经注册的账号不受影响` : `已启用 <b>${esc(code)}</b>`);
-  } catch (err) { imsg(esc(err.message), true); }
+// Enter in a password field saves (the form is method="dialog": Enter would just close it)
+for (const id of ["#me-old", "#me-new"])
+  $(id).onkeydown = e => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); $("#me-save").click(); } };
+$("#me-logout").onclick = async () => {
+  await fetch("/api/logout", { method: "POST" });
+  location.href = "/login.html";
 };
-$("#ua-guest").onchange = async e => {
-  const on = e.target.checked;
-  try {
-    setUsers(await uapi("/api/guest/settings", "POST", { enabled: on }));
-    umsg(on ? "已开放游客访问：登录页会出现「先随便看看」" : "已关闭游客访问，游客会被退出");
-  } catch (err) { e.target.checked = !on; umsg(esc(err.message), true); }
-};
-// what a reader may open: "" = every issue, "trial" = the newest few issues of each magazine (public trial
-// account, follows new issues), else one issue id (several ids only come from the CLI)
-const TRIAL_LABEL = "试读：每种最新几期";
-function scopeOptions(mags, trial) {
-  const opts = [["", "全部杂志"], ["trial", TRIAL_LABEL], ...U.mags.map(m => [m.id, `仅 ${seriesName(m)} ${issueName(m)}`])];
-  let v = trial ? "trial" : mags == null ? "" : mags.length === 1 ? mags[0] : "multi";
-  if (v !== "" && !opts.some(o => o[0] === v)) v = "multi";  // several issues, or one not on the shelf
-  if (v === "multi") opts.push(["multi", mags.length ? `已限定 ${mags.length} 期` : "已限定（无可看）"]);
-  return opts.map(([k, t]) => `<option value="${esc(k)}" ${k === v ? "selected" : ""}>${esc(t)}</option>`).join("");
-}
-function fillScope(sel, mags) { sel.innerHTML = scopeOptions(mags, false); }
-const scopeBody = v => v === "trial" ? { mags: null, trial: true } : { mags: v ? [v] : null, trial: false };
-function drawUsers() {
-  const me = ME.user?.name;
-  $("#users-table").innerHTML = U.list.map(u => {
-    const self = u.name === me, c = U.confirm === u.name;
-    return `<div class="ur" data-name="${esc(u.name)}">
-      <span class="un">${esc(u.name)}${self ? ' <small>（你）</small>' : ""}</span>
-      <select data-act="role" ${self ? "disabled title='不能取消自己的管理员身份'" : ""}>
-        ${Object.entries(ROLE_ZH).map(([k, v]) => `<option value="${k}" ${k === u.role ? "selected" : ""}>${v}</option>`).join("")}
-      </select>
-      <select data-act="mags" title="这个账号能看哪些杂志" ${u.role === "admin" ? "disabled" : ""}>
-        ${u.role === "admin" ? `<option>全部杂志</option>` : scopeOptions(u.mags, u.trial)}
-      </select>
-      <button type="button" data-act="reset">重置密码</button>
-      <button type="button" data-act="del" class="${c ? "danger" : ""}" ${self ? "disabled title='不能删除自己'" : ""}>${c ? "确认删除" : "删除"}</button>
-    </div>`;
-  }).join("") || `<div class="empty">还没有账号。</div>`;
-}
-$("#users-table").onchange = async e => {
-  const act = e.target.dataset.act, name = e.target.closest(".ur")?.dataset.name, v = e.target.value;
-  try {
-    if (act === "role") {
-      setUsers(await uapi(`/api/users/${encodeURIComponent(name)}/role`, "POST", { role: v }));
-      drawUsers(); umsg(`已把 <b>${esc(name)}</b> 改成${ROLE_ZH[v]}`);
-    } else if (act === "mags" && v !== "multi") {
-      setUsers(await uapi(`/api/users/${encodeURIComponent(name)}/mags`, "POST", scopeBody(v)));
-      drawUsers(); umsg(`<b>${esc(name)}</b> 现在可以看：${esc(e.target.selectedOptions[0].text.replace(/^仅 /, ""))}`);
-    }
-  } catch (err) { drawUsers(); umsg(esc(err.message), true); }
-};
-$("#users-table").onclick = async e => {
-  const act = e.target.dataset.act; if (!act || act === "role" || act === "mags") return;
-  const name = e.target.closest(".ur").dataset.name;
-  try {
-    if (act === "reset") {
-      const pw = genPassword();
-      setUsers(await uapi(`/api/users/${encodeURIComponent(name)}/password`, "POST", { password: pw }));
-      U.confirm = null; drawUsers(); showSecret(name, pw, "已重置，");
-    } else if (act === "del") {
-      if (U.confirm !== name) { U.confirm = name; drawUsers(); umsg(`再点一次「确认删除」删除 <b>${esc(name)}</b>`); return; }
-      setUsers(await uapi(`/api/users/${encodeURIComponent(name)}`, "DELETE"));
-      U.confirm = null; drawUsers(); umsg(`已删除 <b>${esc(name)}</b>`);
-    }
-  } catch (err) { U.confirm = null; drawUsers(); umsg(esc(err.message), true); }
-};
-$("#ua-role").onchange = () => { $("#ua-mags").disabled = $("#ua-role").value === "admin"; };
-$("#ua-gen").onclick = () => { $("#ua-pass").value = genPassword(); };
-$("#ua-add").onclick = async () => {
-  const name = $("#ua-name").value.trim(), pw = $("#ua-pass").value || genPassword(), role = $("#ua-role").value;
-  const scope = role === "admin" ? "" : $("#ua-mags").value;
-  if (!name) { umsg("请填写用户名", true); $("#ua-name").focus(); return; }
-  try {
-    setUsers(await uapi("/api/users", "POST", { name, password: pw, role, ...scopeBody(scope) }));
-    U.confirm = null; drawUsers(); showSecret(name, pw, `已创建${ROLE_ZH[role]}，`);
-    $("#ua-name").value = ""; $("#ua-pass").value = "";
-  } catch (err) { umsg(esc(err.message), true); }
-};
-$("#ua-name").onkeydown = $("#ua-pass").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#ua-add").click(); } };
 
 // ---------------------------------------------------------------- progress + magazine switcher
 const P = { last: null };

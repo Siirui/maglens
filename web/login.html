@@ -25,7 +25,14 @@
   .logo .wordmark { font-family: var(--display); font-weight: 400; font-size: 32px; line-height: 1; color: var(--ink);
     text-shadow: 3px 3px 0 var(--yellow); }
   .logo .kana { align-self: flex-start; font-family: var(--display); font-size: 11px; color: #fff; background: var(--blue);
-    border: 2px solid var(--hard); padding: 0 7px; transform: rotate(-5deg); box-shadow: 2px 2px 0 var(--hard); }
+    border: 2px solid var(--hard); padding: 0 7px; transform: rotate(-5deg); box-shadow: 2px 2px 0 var(--hard); white-space: nowrap; }
+  /* phones: the same logo a little smaller, so the sticker stays on one line next to the wordmark */
+  @media (max-width: 400px) {
+    form { padding: 26px 18px; }
+    .logo { gap: 8px; }
+    .logo svg { width: 40px; height: 40px; }
+    .logo .wordmark { font-size: 27px; }
+  }
   p.sub { margin: 0 0 22px; color: var(--ink2); font-size: 13px; }
   label { display: block; font-size: 12px; color: var(--ink2); margin: 14px 0 6px; }
   input { width: 100%; padding: 10px 12px; border: 2px solid var(--hard); border-radius: 8px; background: var(--bg);
@@ -64,6 +71,7 @@
   <label for="pw">密码</label>
   <input id="pw" type="password" autocomplete="current-password" required>
   <div class="pw-hint" id="pw-hint" hidden>密码至少 8 位，请记好：忘了只能找我们重置。用户名自己起，中英文、数字都可以。</div>
+  <div class="pw-hint" id="setup-hint" hidden>给这个账号设个密码，以后用上面的用户名和这个密码登录。至少 8 位，别用太常见的；只有你自己知道。</div>
   <button class="primary" type="submit" id="go">登录</button>
   <div class="err" id="err" role="alert"></div>
   <button type="button" class="mode" id="mode" hidden>有邀请码？注册</button>

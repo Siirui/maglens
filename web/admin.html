@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fffdf8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#24221f" media="(prefers-color-scheme: dark)">
+<meta name="robots" content="noindex, nofollow">
+<title>MagLens 管理</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="admin.css">
+</head>
+<!-- The admin's own pages (用户, 数据). The server hands this file, admin.js and admin.css to admins only. -->
+<body class="adm">
+<header id="bar">
+  <a id="home" href="/" aria-label="回书架">
+    <svg class="logo-icon" viewBox="0 0 96 96" aria-hidden="true">
+      <rect width="96" height="96" rx="24" fill="#E0442B"/>
+      <rect x="18" y="14" width="44" height="58" rx="5" fill="#FFF8EC" transform="rotate(-7 42 44)"/>
+      <circle cx="62" cy="60" r="21" fill="#2D5BE3" stroke="#FFF8EC" stroke-width="7"/>
+    </svg>
+    <span class="wordmark">MagLens</span>
+    <span class="kana" aria-hidden="true">マグレンズ</span>
+  </a>
+  <nav id="topnav" aria-label="管理">
+    <a href="#users" data-tab="users">用户</a>
+    <a href="#data" data-tab="data">数据</a>
+  </nav>
+  <span class="grow"></span>
+  <a class="adm-back" href="/">回书架</a>
+</header>
+
+<main id="adm">
+  <!-- ------------------------------------------------------------------ 用户 -->
+  <section id="v-users" class="adm-wrap" hidden>
+    <div class="adm-head">
+      <h1>用户</h1>
+      <span class="adm-sub" id="u-sum"></span>
+      <span class="grow"></span>
+      <button type="button" id="u-new-open" class="adm-go">+ 新建账号</button>
+    </div>
+
+    <div id="u-new" class="adm-card" hidden>
+      <h2>新建账号</h2>
+      <p class="hint">不用设密码：建好后给你一个链接，发给对方，对方打开后自己设密码。你看不到也不用经手别人的密码。</p>
+      <div class="u-new-row">
+        <input id="un-name" placeholder="用户名" autocomplete="off" maxlength="32" spellcheck="false">
+        <select id="un-role" aria-label="角色"><option value="reader">读者</option><option value="admin">管理员</option></select>
+        <select id="un-scope" aria-label="能看哪些杂志"></select>
+        <button type="button" id="un-add" class="primary">建好，给我链接</button>
+        <button type="button" id="un-cancel">取消</button>
+      </div>
+      <label class="un-shared"><input type="checkbox" id="un-shared"> 公用账号（密码会公开发出去，很多人一起用）</label>
+      <p class="hint" id="un-limit-hint" hidden>要把密码公开发出去（比如小红书试读）的话，勾上「公用账号」；给一个朋友的就不用勾。</p>
+      <p class="hint" id="un-shared-hint" hidden>公用账号：阅读进度存在各自的浏览器里，不能改密码，输错不锁账号。拿到链接后自己用无痕窗口打开设个密码，再把用户名和密码发出去（别在这个窗口打开：会把你换成那个账号）。</p>
+      <div id="un-msg" class="umsg" role="status"></div>
+    </div>
+
+    <div id="u-link" class="adm-card u-link" hidden role="status" aria-live="polite"></div>
+
+    <div class="u-tools">
+      <input id="u-q" type="search" placeholder="搜索用户名" autocomplete="off" spellcheck="false" aria-label="搜索用户名">
+      <select id="u-filter" aria-label="筛选"></select>
+      <select id="u-sort" aria-label="排序">
+        <option value="seen">最近来过</option>
+        <option value="new">最新加入</option>
+        <option value="views">这周读得多</option>
+        <option value="name">用户名</option>
+      </select>
+    </div>
+    <div id="u-msg" class="umsg" role="status"></div>
+    <div id="u-list" class="u-list"><div class="empty">加载中…</div></div>
+    <button type="button" id="u-more" class="u-more" hidden></button>
+
+    <section id="inv-box" class="adm-sec" hidden>
+      <h2>邀请码</h2>
+      <p class="hint">拿到码的人自己注册（游客点「解锁全部」，或者登录页的「有邀请码？注册」）。名额用完、过期或者停用以后，入口自己消失。同一个网络每天最多注册 3 个。</p>
+      <div class="adm-card inv-add">
+        <label>名额 <input id="inv-max" type="number" min="1" max="1000" value="50"></label>
+        <label>有效 <input id="inv-days" type="number" min="1" max="365" value="14"> 天</label>
+        <label>注册后可看 <select id="inv-scope"><option value="">全部杂志</option><option value="trial">试读：每种最新几期</option></select></label>
+        <input id="inv-code" placeholder="邀请码（不填就随机）" maxlength="24" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <input id="inv-note" placeholder="备注，比如：小红书第一篇" maxlength="60">
+        <button type="button" id="inv-add" class="primary">生成</button>
+      </div>
+      <div id="inv-msg" class="umsg" role="status"></div>
+      <div id="inv-list" class="inv-list"></div>
+    </section>
+
+    <section class="adm-sec">
+      <h2>游客</h2>
+      <label class="guest-sw adm-card"><input type="checkbox" id="u-guest"> 允许游客：不用账号，直接看每种杂志最新的几期（试读范围在 config.toml 的 [trial]；登录页出现「先随便看看」）。关掉后所有游客立刻退出。</label>
+    </section>
+  </section>
+
+  <!-- ------------------------------------------------------------------ 数据 -->
+  <section id="v-data" class="adm-wrap" hidden>
+    <div class="adm-head">
+      <h1>数据</h1>
+      <span class="adm-sub">只记读者和游客，不记管理员</span>
+      <span class="grow"></span>
+      <div class="seg d-range" role="group" aria-label="时间范围">
+        <button type="button" data-h="24">24 小时</button><button type="button" data-h="168">7 天</button><button type="button" data-h="720">30 天</button>
+      </div>
+    </div>
+    <div id="d-body"><div class="empty">加载中…</div></div>
+  </section>
+</main>
+<script src="admin.js"></script>
+</body>
+</html>

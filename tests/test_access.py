@@ -1,8 +1,11 @@
 """Accounts, reader/admin separation and the publish (no-PDF) deployment path."""
+import hashlib
 import json
 import re
 import sqlite3
 import sys
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -14,7 +17,7 @@ from make_sample import build_pdf, page1, page2, page3  # noqa: E402
 
 from maglens import extract, guard, publish  # noqa: E402
 from maglens.auth import Auth, hash_password, verify_password  # noqa: E402
-from maglens.config import load_config  # noqa: E402
+from maglens.config import ROOT, load_config  # noqa: E402
 from maglens.server import create_app  # noqa: E402
 
 
@@ -52,6 +55,21 @@ def ids(store):
 def login(c, name):
     r = c.post("/api/login", json={"name": name, "password": "pw-" + name})
     assert r.status_code == 200, r.text
+    c.headers["x-maglens"] = "admin"   # what admin.js sends with every call (account changes need it)
+
+
+SH = {"x-maglens": "setup"}  # the login page's set-your-password form sends this; a cross-site form can't
+
+
+def add_account(app, admin, name, password, **body):
+    """The admin makes an account and gets a one-time link (never a password); its owner sets the password."""
+    r = admin.post("/api/users", json={"name": name, **body})
+    assert r.status_code == 200, r.text
+    link = r.json()["link"]
+    assert link["name"] == name
+    s = TestClient(app).post("/api/setup", headers=SH, json={"token": link["token"], "password": password})
+    assert s.status_code == 200, s.text
+    return r
 
 
 def test_password_and_token(tmp_path):
@@ -401,16 +419,16 @@ def test_trial_sees_newest_issue_of_each_magazine(twolib, tmp_path):
     assert admin.post("/api/users/friend/mags", json={"mags": [jan], "trial": True}).status_code == 400
     assert scope(admin.post("/api/users/friend/mags", json={"trial": True}))["friend"] == (None, True)
     assert cards(friend) == {feb: True, mar: False}                  # applies to the live session
-    assert scope(admin.post("/api/users/friend/password", json={"password": "friend-pw-2"}))["friend"] == (None, True)
+    assert scope(admin.post("/api/users/friend/password"))["friend"] == (None, True)
     assert scope(admin.post("/api/users/friend/mags", json={"mags": [jan]}))["friend"] == ([jan], False)
     assert scope(admin.post("/api/users/friend/mags", json={"mags": None}))["friend"] == (None, False)
     for body in ({}, {"mag": [jan]}, {"trial": False}):              # no scope given: refused, never "everything"
         assert admin.post("/api/users/t/mags", json=body).status_code == 400, body
     assert scope(admin.get("/api/users"))["t"] == (None, True)
-    r = admin.post("/api/users", json={"name": "xhs", "password": "secret-123", "trial": True})
+    r = admin.post("/api/users", json={"name": "xhs", "trial": True})
     assert r.status_code == 200 and scope(r)["xhs"] == (None, True)
     assert scope(admin.post("/api/users/xhs/role", json={"role": "admin"}))["xhs"] == (None, False)
-    assert anon.post("/api/users", json={"name": "z", "password": "secret-123", "trial": True}).status_code == 401
+    assert anon.post("/api/users", json={"name": "z", "trial": True}).status_code == 401
 
 
 GH = {"x-maglens": "guest"}  # the login page's guest button sends this; a cross-site form can't
@@ -473,7 +491,7 @@ def test_guest_mode(twolib, tmp_path, monkeypatch):
     from maglens import users                                        # no account can pose as a guest
     with pytest.raises(SystemExit):
         users.main(["--data-dir", str(tmp_path), "add", "游客·1a2b3c4d"])
-    assert admin.post("/api/users", json={"name": "游客·1a2b3c4d", "password": "secret-123"}).status_code == 400
+    assert admin.post("/api/users", json={"name": "游客·1a2b3c4d"}).status_code == 400
     users.main(["--data-dir", str(tmp_path), "guest", "off"])        # the CLI switch, for the server
     assert Auth(tmp_path / "auth.json").guest is False and anon.post("/api/guest", headers=GH).status_code == 404
     users.main(["--data-dir", str(tmp_path), "guest", "on"])
@@ -511,6 +529,7 @@ def test_guests_keep_their_place_on_the_server(libdir, tmp_path):
     jan, _ = ids(store)
     Auth(tmp_path / "auth.json").set_guest(True)
     Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    Auth(tmp_path / "auth.json").set_shared("t", True)   # its password is posted publicly
     g1, g2, t = TestClient(app), TestClient(app), TestClient(app)
     for g in (g1, g2):
         assert g.post("/api/guest", headers=GH).status_code == 200
@@ -530,6 +549,7 @@ def test_reading_position_per_kind_of_reader(libdir, tmp_path):
     app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader"), ("t", "reader")])
     jan, _ = ids(store)
     Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    Auth(tmp_path / "auth.json").set_shared("t", True)   # its password is posted publicly
     Auth(tmp_path / "auth.json").set_guest(True)
     for name, page in (("boss", 1), ("amy", 2)):
         c = TestClient(app)
@@ -698,15 +718,15 @@ def test_invite_codes(twolib, tmp_path):
     # their own account, trial or not: the place they were at as a guest comes along and is kept on the server
     assert g.get("/api/reading").json()["pages"][feb]["page"] == 0
     assert g.put("/api/reading", json={"mag_id": feb, "page": 0}).json().get("saved", True) is True
-    admin.post("/api/users", json={"name": "handout", "password": "pw-handout", "trial": True})   # the admin's trial account
+    add_account(app, admin, "handout", "shared-door-7", trial=True, shared=True)   # the admin's public trial account
     h = TestClient(app)
-    login(h, "handout")
+    assert h.post("/api/login", json={"name": "handout", "password": "shared-door-7"}).status_code == 200
     assert h.put("/api/reading", json={"mag_id": feb, "page": 0}).json()["saved"] is False       # is shared: per browser
     r = sign(h, "hana", k=big["new"])                                 # whoever is on it may sign up for their own
     assert r.status_code == 200 and h.get("/api/me").json()["user"]["name"] == "hana"
     assert h.get("/api/reading").json() == {"last": None, "pages": {}}    # nothing of the shared account's comes along
     assert sign(g, "mia3", k=big["new"]).status_code == 409           # mia2 has an account of their own already
-    assert admin.post("/api/users/mia2/password", json={"password": "another-pw-1"}).status_code == 200
+    assert admin.post("/api/users/mia2/password").status_code == 200
     assert app.state.auth.users["mia2"]["invite"] == big["new"]     # a reset password: still their own account
 
     # the admin can widen a signed-up account, and stop a code (accounts made with it stay)
@@ -910,7 +930,7 @@ def test_signup_can_be_switched_off_on_the_server(libdir, tmp_path):
 def test_trial_from_the_cli(libdir, tmp_path, monkeypatch):
     make_app(libdir, tmp_path, users=[("boss", "admin"), ("t", "reader")])
     from maglens import users
-    monkeypatch.setattr(users, "_ask_password", lambda: "new-trial-pw")
+    monkeypatch.setattr(users, "_ask_password", lambda name="": "new-trial-pw")
     users.main(["--data-dir", str(tmp_path), "scope", "t", "--trial"])
     assert Auth(tmp_path / "auth.json").users["t"].get("trial") is True
     users.main(["--data-dir", str(tmp_path), "add", "t"])                 # re-add = new password, still trial
@@ -1046,43 +1066,66 @@ def test_password_change_logs_out_old_sessions(tmp_path):
 
 
 def test_admin_manages_accounts_from_web(libdir, tmp_path):
+    """The admin makes, changes and removes accounts, but never types or sees a password: a new account and a
+    reset come with a one-time link, and whoever opens it sets the password."""
     app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
     admin, reader, newbie = TestClient(app), TestClient(app), TestClient(app)
     login(admin, "boss"), login(reader, "amy")
     names = lambda r: {u["name"]: u["role"] for u in r.json()["users"]}
+    row = lambda r, n: next(u for u in r.json()["users"] if u["name"] == n)
 
     # readers can't see or touch accounts
     assert reader.get("/api/users").status_code == 403
-    assert reader.post("/api/users", json={"name": "x", "password": "12345678"}).status_code == 403
+    assert reader.get("/api/users/activity").status_code == 403
+    assert reader.post("/api/users", json={"name": "x"}).status_code == 403
     assert reader.delete("/api/users/boss").status_code == 403
     assert reader.post("/api/users/amy/role", json={"role": "admin"}).status_code == 403
+    assert reader.post("/api/users/boss/password").status_code == 403
 
     assert names(admin.get("/api/users")) == {"boss": "admin", "amy": "reader"}
-    r = admin.post("/api/users", json={"name": "小明", "password": "secret-123"})
+    r = admin.post("/api/users", json={"name": "小明", "password": "from-the-admin-1"})   # a password from the admin isn't taken
     assert r.status_code == 200 and names(r)["小明"] == "reader"
-    assert newbie.post("/api/login", json={"name": "小明", "password": "secret-123"}).status_code == 200
-    assert newbie.get("/api/library").status_code == 200
+    link = r.json()["link"]
+    assert link["name"] == "小明" and link["days"] == 7 and len(link["token"]) >= 30
+    u = row(r, "小明")
+    assert u["pending"] is True and u["link_expires"] > time.time() and u["created"] > 0
+    assert newbie.post("/api/login", json={"name": "小明", "password": "from-the-admin-1"}).status_code == 401
+    # the link: whose account it is (they log in with that name), then the password, once
+    assert newbie.post("/api/setup/check", headers=SH, json={"token": link["token"]}).json() == {"name": "小明"}
+    bad = newbie.post("/api/setup", headers=SH, json={"token": link["token"], "password": "12345678"})
+    assert bad.status_code == 400 and "简单" in bad.json()["detail"]                 # too easy to guess
+    r = newbie.post("/api/setup", headers=SH, json={"token": link["token"], "password": "secret-123"})
+    assert r.status_code == 200 and r.json()["user"]["name"] == "小明"
+    assert newbie.get("/api/library").status_code == 200                            # logged in by it
+    again = TestClient(app).post("/api/setup", headers=SH, json={"token": link["token"], "password": "other-pw-9"})
+    assert again.status_code == 400 and "新的" in again.json()["detail"]            # used up
+    assert TestClient(app).post("/api/login", json={"name": "小明", "password": "secret-123"}).status_code == 200
+    assert "pending" not in row(admin.get("/api/users"), "小明")
 
     # validation
-    assert admin.post("/api/users", json={"name": "小明", "password": "secret-123"}).status_code == 409
-    assert admin.post("/api/users", json={"name": "bad name", "password": "secret-123"}).status_code == 400
-    assert admin.post("/api/users", json={"name": "bo", "password": "short"}).status_code == 400
-    assert admin.post("/api/users", json={"name": "bo", "password": "secret-123", "role": "root"}).status_code == 400
+    assert admin.post("/api/users", json={"name": "小明"}).status_code == 409
+    assert admin.post("/api/users", json={"name": "AMY"}).status_code == 409         # looks just like amy
+    assert admin.post("/api/users", json={"name": "bad name"}).status_code == 400
+    assert admin.post("/api/users", json={"name": "bo", "role": "root"}).status_code == 400
+    assert admin.post("/api/users", json={}).status_code == 400
 
-    # reset password: the old session is logged out, the new password works
-    assert admin.post("/api/users/小明/password", json={"password": "another-456"}).status_code == 200
+    # reset: the old password and every session stop working at once; the new link sets a new one
+    r = admin.post("/api/users/小明/password")
+    assert r.status_code == 200 and r.json()["link"]["name"] == "小明" and row(r, "小明")["pending"] is True
     assert newbie.get("/api/library").status_code == 401
-    assert newbie.post("/api/login", json={"name": "小明", "password": "another-456"}).status_code == 200
+    assert TestClient(app).post("/api/login", json={"name": "小明", "password": "secret-123"}).status_code == 401
+    r = newbie.post("/api/setup", headers=SH, json={"token": r.json()["link"]["token"], "password": "another-456"})
+    assert r.status_code == 200
+    assert TestClient(app).post("/api/login", json={"name": "小明", "password": "another-456"}).status_code == 200
+    assert admin.post("/api/users/boss/password").status_code == 400                 # not your own: 我的账号
+    assert admin.post("/api/users/nobody/password").status_code == 404
+    assert admin.get("/api/users").status_code == 200
 
     # role changes; an admin can't demote or delete themselves (so there is always an admin)
     assert names(admin.post("/api/users/amy/role", json={"role": "admin"}))["amy"] == "admin"
     assert admin.post("/api/users/boss/role", json={"role": "reader"}).status_code == 400
     assert admin.delete("/api/users/boss").status_code == 400
     assert admin.delete("/api/users/nobody").status_code == 404
-
-    # changing your own password keeps you logged in
-    assert admin.post("/api/users/boss/password", json={"password": "new-boss-pw"}).status_code == 200
-    assert admin.get("/api/users").status_code == 200
 
     r = admin.delete("/api/users/小明")
     assert r.status_code == 200 and "小明" not in names(r)
@@ -1094,7 +1137,7 @@ def test_accounts_added_by_cli_while_running_are_kept(libdir, tmp_path):
     admin = TestClient(app)
     login(admin, "boss")
     Auth(tmp_path / "auth.json").set_user("cli-added", "pw-cli-added", "reader")  # another process
-    assert admin.post("/api/users", json={"name": "web-added", "password": "secret-123"}).status_code == 200
+    assert admin.post("/api/users", json={"name": "web-added"}).status_code == 200
     assert set(Auth(tmp_path / "auth.json").users) == {"boss", "cli-added", "web-added"}
 
 
@@ -1135,7 +1178,7 @@ def test_reader_limited_to_some_issues(libdir, tmp_path):
     assert admin.post("/api/users/boss/mags", json={"mags": [jan]}).status_code == 400
     assert users(admin.post("/api/users/trial/mags", json={"mags": [feb]}))["trial"] == [feb]
     assert shelf(trial) == {feb}                                       # applies to the live session
-    assert users(admin.post("/api/users/trial/password", json={"password": "trial-pw-2"}))["trial"] == [feb]
+    assert users(admin.post("/api/users/trial/password"))["trial"] == [feb]
     assert users(admin.post("/api/users/trial/mags", json={"mags": None}))["trial"] is None
 
     # logged out: nothing
@@ -1144,8 +1187,8 @@ def test_reader_limited_to_some_issues(libdir, tmp_path):
     assert anon.post("/api/users", json={"name": "z", "password": "secret-123", "mags": [jan]}).status_code == 401
 
     # creating a limited account directly
-    r = admin.post("/api/users", json={"name": "xhs", "password": "secret-123", "mags": [jan]})
-    assert r.status_code == 200 and users(r)["xhs"] == [jan]
+    r = add_account(app, admin, "xhs", "secret-123", mags=[jan])
+    assert users(r)["xhs"] == [jan]
     xhs = TestClient(app)
     assert xhs.post("/api/login", json={"name": "xhs", "password": "secret-123"}).status_code == 200
     assert shelf(xhs) == {jan}
@@ -1161,7 +1204,7 @@ def test_scope_only_finished_issues_and_cli_keeps_it(libdir, tmp_path, monkeypat
     assert admin.post("/api/users/trial/mags", json={"mags": [jan]}).status_code == 200
 
     from maglens import users
-    monkeypatch.setattr(users, "_ask_password", lambda: "new-trial-pw")
+    monkeypatch.setattr(users, "_ask_password", lambda name="": "new-trial-pw")
     users.main(["--data-dir", str(tmp_path), "add", "trial"])                            # re-add = new password
     assert Auth(tmp_path / "auth.json").users["trial"]["mags"] == [jan]
     with pytest.raises(SystemExit):
@@ -1306,7 +1349,7 @@ def guarded_app(libdir, tmp_path):
     app.state.limiter = guard.RateLimiter({
         "img": [(3, 60), (5, 3600)], "thumb": [(4, 600)], "data": [(3, 60), (5, 3600)],
         "img_account": [(7, 3600)], "data_account": [(7, 3600)],
-        **{k: v for k, v in guard.RULES.items() if "guest" in k or "register" in k}}, clock=clock)
+        **{k: v for k, v in guard.RULES.items() if any(w in k for w in ("guest", "register", "login", "setup"))}}, clock=clock)
     return app, store, clock
 
 
@@ -1490,7 +1533,7 @@ def test_access_summary(libdir, tmp_path):
     [lim] = s["recent_limited"]
     assert (lim["user"], lim["ip"], lim["event"], lim["page"]) == ("trial", "198.51.100.2", "limited:data", 2)
     assert admin.get("/api/access/summary?hours=0").json()["hours"] == 1
-    assert admin.get("/api/access/summary?hours=999999").json()["hours"] == 168
+    assert admin.get("/api/access/summary?hours=999999").json()["hours"] == 24 * 30
 
 
 def test_access_summary_adds_guests_up(libdir, tmp_path):
@@ -1597,6 +1640,7 @@ def test_shared_trial_account_counts_each_browser(libdir, tmp_path):
     app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("t", "reader"), ("amy", "reader")])
     jan, _ = ids(store)
     Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    Auth(tmp_path / "auth.json").set_shared("t", True)   # its password is posted publicly
     clients = [TestClient(app) for _ in range(3)]
     for c in clients:
         login(c, "t")
@@ -1662,6 +1706,7 @@ def test_reading_position_per_account(libdir, tmp_path):
                                                    ("trial", "reader")])
     jan, feb = ids(store)                                      # only 1月 is finished
     Auth(tmp_path / "auth.json").set_mags("trial", [jan])
+    Auth(tmp_path / "auth.json").set_shared("trial", True)   # its password is posted publicly
     admin, amy, bob, trial, anon = (TestClient(app) for _ in range(5))
     for c, n in ((admin, "boss"), (amy, "amy"), (bob, "bob"), (trial, "trial")):
         login(c, n)
@@ -1715,9 +1760,9 @@ def test_reading_position_per_account(libdir, tmp_path):
     login(amy2, "amy"), login(admin2, "boss")
     assert amy2.get("/api/reading").json()["pages"][jan]["page"] == 2
     assert admin2.delete("/api/users/amy").status_code == 200
-    assert admin2.post("/api/users", json={"name": "amy", "password": "pw-amy-again"}).status_code == 200
+    add_account(app2, admin2, "amy", "back-again-9")
     amy3 = TestClient(app2)
-    assert amy3.post("/api/login", json={"name": "amy", "password": "pw-amy-again"}).status_code == 200
+    assert amy3.post("/api/login", json={"name": "amy", "password": "back-again-9"}).status_code == 200
     assert amy3.get("/api/reading").json() == {"last": None, "pages": {}}
     assert "amy" not in json.loads((tmp_path / "reading.json").read_text(encoding="utf-8"))
 
@@ -1772,7 +1817,7 @@ def test_reading_rate_limit(libdir, tmp_path):
     app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
     jan, _ = ids(store)
     clock = Clock()
-    app.state.limiter = guard.RateLimiter({"reading": [(3, 60)]}, clock=clock)
+    app.state.limiter = guard.RateLimiter({**guard.RULES, "reading": [(3, 60)]}, clock=clock)
     amy, boss = TestClient(app), TestClient(app)
     login(amy, "amy"), login(boss, "boss")
     for _ in range(3):
@@ -1806,6 +1851,7 @@ def test_shared_trial_account_keeps_no_server_position(libdir, tmp_path):
     app, store = make_app(libdir, tmp_path, users=[("trial", "reader"), ("amy", "reader")], translate=("1月", "2月"))
     jan, _ = ids(store)
     Auth(tmp_path / "auth.json").set_mags("trial", [jan])
+    Auth(tmp_path / "auth.json").set_shared("trial", True)   # its password is posted publicly
     a, b, amy = TestClient(app), TestClient(app), TestClient(app)
     login(a, "trial"), login(b, "trial"), login(amy, "amy")
     r = a.put("/api/reading", json={"mag_id": jan, "page": 2})
@@ -1934,7 +1980,7 @@ def test_news_rate_limit(libdir, tmp_path):
                       "items": [{"title": "Demo", "url": "https://example.com", "body": "x", "images": []}]}],
     }), encoding="utf-8")
     app, _ = make_app(libdir, data_dir, users=[("boss", "admin"), ("amy", "reader")])
-    app.state.limiter = guard.RateLimiter({"data": [(2, 60)], "data_account": [(10, 60)]})
+    app.state.limiter = guard.RateLimiter({**guard.RULES, "data": [(2, 60)], "data_account": [(10, 60)]})
     amy, boss = TestClient(app), TestClient(app)
     login(amy, "amy"), login(boss, "boss")
     assert amy.get("/api/news/2026-11-18").status_code == 200
@@ -1954,3 +2000,631 @@ def test_news_rate_limit(libdir, tmp_path):
         ("先锋设计师 · 时装秀场", "avant_designer"),
     ):
         assert news._section_kind(heading)[0] == expected
+
+
+# ---------------------------------------------------------------------------- passwords stay with their owner
+def test_set_password_links(libdir, tmp_path):
+    """A one-time link sets the password: only from our own page, only once, only while it is new; a newer link
+    replaces an older one; auth.json keeps its hash, never the link itself."""
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    admin, c = TestClient(app), TestClient(app)
+    login(admin, "boss")
+    tok = admin.post("/api/users", json={"name": "lily"}).json()["link"]["token"]
+    text = (tmp_path / "auth.json").read_text(encoding="utf-8")
+    assert tok not in text and hashlib.sha256(tok.encode()).hexdigest() in text
+
+    body = {"token": tok, "password": "secret-123"}
+    assert c.post("/api/setup", json=body).status_code == 403                       # no header: not our page
+    assert c.post("/api/setup", json=body, headers={**SH, "sec-fetch-site": "cross-site"}).status_code == 403
+    assert c.post("/api/setup", json=body, headers={**SH, "origin": "https://evil.example"}).status_code == 403
+    assert c.post("/api/setup/check", json={"token": tok}).status_code == 403
+    for t in (None, 5, "", "x" * 19, "x" * 65, tok[:-1] + ("A" if tok[-1] != "A" else "B")):
+        assert c.post("/api/setup/check", headers=SH, json={"token": t}).status_code == 400, t
+    assert c.post("/api/setup", headers=SH, json={"token": tok}).status_code == 400   # no password
+    assert c.post("/api/setup", headers=SH, json={"token": tok, "password": "lily-2026-x"}).status_code == 400  # has the name
+
+    # a newer link (a reset before the first was used) replaces the older one
+    tok2 = admin.post("/api/users/lily/password").json()["link"]["token"]
+    assert c.post("/api/setup/check", headers=SH, json={"token": tok}).status_code == 400
+    # an expired link
+    a = Auth(tmp_path / "auth.json")
+    a._commit(lambda: a.users["lily"]["setup"].update(expires=int(time.time()) - 1))
+    assert c.post("/api/setup/check", headers=SH, json={"token": tok2}).status_code == 400
+    row = next(u for u in admin.get("/api/users").json()["users"] if u["name"] == "lily")
+    assert row["pending"] is True and row["link_expires"] < time.time()               # the page says: make a new one
+
+    # a guest who opens a link becomes that account (any session the browser had is replaced)
+    tok3 = admin.post("/api/users/lily/password").json()["link"]["token"]
+    app.state.auth.set_guest(True)
+    g = TestClient(app)
+    assert g.post("/api/guest", headers=GH).status_code == 200
+    jan, _ = ids(app.state.store)
+    assert g.put("/api/reading", json={"mag_id": jan, "page": 1}).status_code == 200
+    assert g.post("/api/setup", headers=SH, json={"token": tok3, "password": "secret-123"}).json()["user"]["name"] == "lily"
+    assert g.get("/api/me").json()["user"]["name"] == "lily"
+    assert "setup" not in Auth(tmp_path / "auth.json").users["lily"]
+    assert g.get("/api/reading").json()["pages"][jan]["page"] == 1           # the guest's place came along
+
+    # an admin who sets their password with a link is not recorded (数据 never counts admins)
+    tok5 = admin.post("/api/users", json={"name": "boss2", "role": "admin"}).json()["link"]["token"]
+    assert TestClient(app).post("/api/setup", headers=SH, json={"token": tok5, "password": "secret-123"}).status_code == 200
+    users_logged = {json.loads(x)["user"] for x in (tmp_path / "access.jsonl").read_text(encoding="utf-8").splitlines()}
+    assert "lily" in users_logged and "boss2" not in users_logged
+
+    # an account removed before its link was used
+    tok4 = admin.post("/api/users", json={"name": "gone"}).json()["link"]["token"]
+    admin.delete("/api/users/gone")
+    assert c.post("/api/setup", headers=SH, json={"token": tok4, "password": "secret-123"}).status_code == 400
+
+    # flooding: every check and every try counts, per IP
+    app.state.limiter.rules["setup_try_ip"] = [(2, 3600)]
+    app.state.limiter._hits.clear()
+    other = TestClient(app, client=("198.51.100.9", 5000))
+    codes = [other.post("/api/setup/check", headers=SH, json={"token": "y" * 32}).status_code for _ in range(3)]
+    assert codes == [400, 400, 429]
+
+
+def test_owner_changes_their_password(twolib, tmp_path):
+    """Logged in, knowing the old password: other devices are logged out, this one stays in. Not on an account
+    that is handed around, not for guests; a wrong old password counts like a failed login."""
+    app, _ = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader"), ("t", "reader")])
+    Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)    # the public trial account
+    Auth(tmp_path / "auth.json").set_shared("t", True)   # its password is posted publicly
+    amy, amy_phone, t, anon = TestClient(app), TestClient(app), TestClient(app), TestClient(app)
+    login(amy, "amy"), login(amy_phone, "amy"), login(t, "t")
+    PH = {"x-maglens": "password"}
+    change = lambda c, old, new, h=PH: c.post("/api/me/password", headers=h, json={"old": old, "new": new})
+
+    assert change(anon, "pw-amy", "brand-new-9").status_code == 401
+    assert change(amy, "pw-amy", "brand-new-9", {}).status_code == 403                  # not from our page
+    assert change(amy, "pw-amy", "brand-new-9", {**PH, "origin": "https://evil.example"}).status_code == 403
+    assert change(t, "pw-t", "brand-new-9").status_code == 403                          # many people share it
+    r = change(amy, "wrong-one", "brand-new-9")
+    assert r.status_code == 401 and r.json()["detail"] == "当前密码不对"
+    assert change(amy, "pw-amy", "qwerty123").status_code == 400                        # too common
+    assert change(amy, "pw-amy", "pw-amy").status_code == 400
+    assert change(amy, "pw-amy", "brand-new-9").status_code == 200
+    assert amy.get("/api/library").status_code == 200                                  # still in here
+    assert amy_phone.get("/api/library").status_code == 401                             # the other device is out
+    assert TestClient(app).post("/api/login", json={"name": "amy", "password": "pw-amy"}).status_code == 401
+    assert TestClient(app).post("/api/login", json={"name": "amy", "password": "brand-new-9"}).status_code == 200
+
+    app.state.auth.set_guest(True)
+    g = TestClient(app)
+    g.post("/api/guest", headers=GH)
+    assert change(g, "x", "brand-new-9").status_code == 403
+    # someone who signed up with a code: their own account even as a trial reader
+    code = TestClient(app)
+    login(code, "boss")
+    k = code.post("/api/invites", json={"max": 1, "days": 1}).json()["new"]
+    lily = TestClient(app)
+    assert lily.post("/api/register", headers=RH, json={"code": k, "name": "lily", "password": "secret-123"}).status_code == 200
+    assert change(lily, "secret-123", "another-456").status_code == 200
+
+    # wrong old passwords add up with failed logins from the same IP
+    app.state.limiter.rules["login_fail_ip"] = [(3, 900)]
+    app.state.limiter._hits.clear()
+    assert [change(amy, "nope-nope", "brand-new-8").status_code for _ in range(3)] == [401, 401, 401]
+    assert change(amy, "brand-new-9", "brand-new-8").status_code == 429
+
+
+def test_login_limits_per_account_across_addresses(libdir, tmp_path):
+    """Many addresses can't take turns guessing one account, but one address (or a few) can't lock it either.
+    A locked account stops only new devices: its sessions keep working and a browser it logged in on with its
+    current password still gets in, while that browser's wrong guesses still count against its IP. The public
+    trial account is never locked. Logging in right doesn't wipe an IP's mistakes, made-up names take no memory."""
+    app, _ = make_app(libdir, tmp_path, users=[("amy", "reader"), ("bob", "reader"), ("t", "reader")])
+    Auth(tmp_path / "auth.json").set_mags("t", None, trial=True)
+    Auth(tmp_path / "auth.json").set_shared("t", True)   # its password is posted publicly
+    app.state.limiter.rules.update({"login_fail_ip": [(3, 900)], "login_fail_pair": [(2, 3600)],
+                                    "login_fail_account": [(4, 3600)]})
+    try_ = lambda ip, name, pw: TestClient(app, client=(ip, 5000)).post(
+        "/api/login", json={"name": name, "password": pw}).status_code
+    me, laptop = TestClient(app, client=("198.51.100.1", 5000)), TestClient(app, client=("198.51.100.2", 5000))
+    login(me, "amy"), login(laptop, "amy")
+    assert "maglens_known" in laptop.cookies and "amy" not in laptop.cookies["maglens_known"]   # tags, not names
+    laptop.post("/api/logout")
+    assert [try_("203.0.113.1", "amy", "x") for _ in range(3)] == [401, 401, 401]
+    assert try_("203.0.113.9", "amy", "pw-amy") == 200                       # one address can't lock it
+    assert [try_("203.0.113.2", "amy", "x") for _ in range(2)] == [401, 401]
+    r = TestClient(app, client=("203.0.113.10", 5000)).post("/api/login", json={"name": "amy", "password": "pw-amy"})
+    assert r.status_code == 429 and "这个账号" in r.json()["detail"] and int(r.headers["retry-after"]) > 0
+    assert me.get("/api/library").status_code == 200                         # a live session keeps reading
+    assert laptop.post("/api/login", json={"name": "amy", "password": "pw-amy"}).status_code == 200  # a known device
+    forged = TestClient(app, client=("203.0.113.11", 5000))
+    forged.cookies.set("maglens_known", laptop.cookies["maglens_known"][:-2] + "AA")
+    assert forged.post("/api/login", json={"name": "amy", "password": "pw-amy"}).status_code == 429
+    # a known device's wrong guesses still count against its IP, even with the account's count full
+    assert [laptop.post("/api/login", json={"name": "amy", "password": "x"}).status_code for _ in range(4)] == [401] * 3 + [429]
+    assert laptop.post("/api/login", json={"name": "amy", "password": "pw-amy"}).status_code == 429
+    assert try_("203.0.113.12", "bob", "pw-bob") == 200                      # another account is not affected
+    # a new password forgets the browsers that knew the old one
+    assert me.post("/api/me/password", headers={"x-maglens": "password"},       # from the logged-in browser
+                   json={"old": "pw-amy", "new": "brand-new-9"}).status_code == 200
+    me.post("/api/logout")
+    assert me.post("/api/login", json={"name": "amy", "password": "brand-new-9"}).status_code == 200  # (re-tagged)
+    other = TestClient(app, client=("198.51.100.4", 5000))
+    other.cookies.set("maglens_known", laptop.cookies["maglens_known"])        # knew only the old password
+    assert other.post("/api/login", json={"name": "amy", "password": "brand-new-9"}).status_code == 429
+    # the public trial account: its password is posted, so guessing it is no threat and it is never locked
+    for ip in ("203.0.113.20", "203.0.113.21", "203.0.113.22"):
+        assert [try_(ip, "t", "x") for _ in range(2)] == [401, 401]
+    assert try_("203.0.113.23", "t", "pw-t") == 200
+    # an IP's mistakes stay counted after it logs in right
+    assert [try_("203.0.113.30", "bob", "x"), try_("203.0.113.30", "bob", "x")] == [401, 401]
+    assert try_("203.0.113.30", "bob", "pw-bob") == 200
+    assert try_("203.0.113.30", "bob", "x") == 401
+    assert try_("203.0.113.30", "bob", "pw-bob") == 429
+    # names that can't be accounts: refused like any wrong password, but never kept per account
+    for i, name in enumerate(("x" * 100_000, "a b", "nobody")):
+        assert try_(f"203.0.113.{40 + i}", name, "x") == 401
+    kept = {k[1][0] for k in app.state.limiter._hits if k[0] in ("login_fail_account", "login_fail_pair")}
+    assert kept == {"amy", "bob", "nobody"}                                  # (not t: shared, not counted)
+
+
+def test_a_failed_login_costs_the_same_whatever_the_name(tmp_path, monkeypatch):
+    """One scrypt for a wrong password, an unknown name, or an account still waiting for its link: the time a
+    failed login takes says nothing about whether the name exists."""
+    from maglens import auth as auth_mod
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("amy", "pw-amy-123", "reader")
+    a.add_pending("lily", "reader")
+    a.check_login("warm", "up")                                   # the stand-in hash is made once
+    calls = []
+    real = auth_mod._scrypt
+    monkeypatch.setattr(auth_mod, "_scrypt", lambda *x: calls.append(1) or real(*x))
+    for name, pw in (("amy", "wrong"), ("nobody", "wrong"), ("lily", "wrong"), ("lily", "")):
+        calls.clear()
+        assert a.check_login(name, pw) is None
+        assert len(calls) == 1, name
+    assert a.check_login("amy", "pw-amy-123") == {"name": "amy", "role": "reader"}
+
+
+def test_no_password_hash_or_link_leaves_the_server(twolib, tmp_path):
+    """Whatever the admin's page or anyone else gets: no hash, no stored link hash."""
+    app, _ = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    admin, amy = TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    admin.post("/api/users", json={"name": "lily"})
+    k = admin.post("/api/invites", json={"max": 3, "days": 1}).json()["new"]
+    new = TestClient(app)
+    answers = [new.post("/api/register", headers=RH, json={"code": k, "name": "mia", "password": "secret-123"}).text,
+               admin.get("/api/users").text, admin.get("/api/users/activity").text, admin.get("/api/me").text,
+               amy.get("/api/me").text, admin.post("/api/login", json={"name": "boss", "password": "pw-boss"}).text,
+               admin.get("/api/access/summary?hours=24").text, admin.get("/api/analytics").text]
+    stored = Auth(tmp_path / "auth.json")
+    secrets_ = [u["hash"] for u in stored.users.values()] + [u["setup"]["hash"] for u in stored.users.values() if "setup" in u]
+    for text in answers:
+        assert "scrypt" not in text and '"hash"' not in text and '"setup"' not in text
+        assert not any(s in text for s in secrets_)
+
+
+def test_admin_pages_only_for_the_admin(libdir, tmp_path):
+    """用户 / 数据 are pages of their own: readers and guests don't get them or their script (sent to the shelf),
+    logged-out visitors go to the login page. Any letter case."""
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    app.state.auth.set_guest(True)
+    g = TestClient(app)
+    g.post("/api/guest", headers=GH)
+    for path in ("/admin.html", "/admin.js", "/admin.css", "/ADMIN.HTML", "/Admin.js", "http://testserver//admin.html",
+                 "/admin.html/", "http://testserver///admin.js", "/admin.css//"):   # the static files serve all of these
+        for c in (amy, g):
+            r = c.get(path, follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"] == "/", (path, r.status_code)
+            assert "noindex" in r.headers["x-robots-tag"]
+        r = anon.get(path, follow_redirects=False)
+        back = "#next=admin" if "html" in path.lower() else ""                # login.js goes back to the page
+        assert r.status_code == 303 and r.headers["location"] == "/login.html" + back, (path, r.headers["location"])
+        assert amy.head(path, follow_redirects=False).status_code == 303
+    for path in ("/admin.html", "/admin.js", "/admin.css"):
+        r = admin.get(path)
+        assert r.status_code == 200 and "noindex" in r.headers["x-robots-tag"], path
+        assert "frame-ancestors 'none'" in r.headers["content-security-policy"]
+    index = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    app_js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    for gone in ('id="users"', 'id="acdlg"', 'id="inv-list"', "/api/users", "/api/invites", "/api/access/summary",
+                 "/api/analytics"):
+        assert gone not in index and gone not in app_js, gone   # the reader's page carries no admin tools
+
+
+def test_a_codes_accounts_change_scope_together(twolib, tmp_path):
+    """「先暂时给全部」 is over: everyone who came with a code, and whoever still comes, becomes a trial reader
+    in one go (and back). Admins and other accounts stay as they are."""
+    app, store = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader")], translate=("1月", "2月"))
+    admin, amy = TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    k = admin.post("/api/invites", json={"max": 5, "days": 7, "trial": False}).json()["new"]
+    other = admin.post("/api/invites", json={"max": 5, "days": 7, "trial": False}).json()["new"]
+    sign = lambda name, code, ip="testclient": TestClient(app, client=(ip, 50000)).post(
+        "/api/register", headers=RH, json={"code": code, "name": name, "password": "secret-123"})
+    lily, mia, zoe = TestClient(app), sign("mia", k), sign("zoe", other)
+    assert lily.post("/api/register", headers=RH, json={"code": k, "name": "lily", "password": "secret-123"}).status_code == 200
+    assert mia.status_code == 200 and zoe.status_code == 200
+    admin.post("/api/users/mia/role", json={"role": "admin"})                   # made an admin since: stays one
+    shelf = lambda c: {m["id"] for m in c.get("/api/library").json()["magazines"]}
+    everything = shelf(amy)
+    assert shelf(lily) == everything
+
+    assert amy.post(f"/api/invites/{k}/scope", json={"trial": True}).status_code == 403
+    assert admin.post("/api/invites/NOPE1234/scope", json={"trial": True}).status_code == 404
+    assert admin.post(f"/api/invites/{k}/scope", json={"trial": "yes"}).status_code == 422
+    kim = TestClient(app, client=("198.51.100.41", 50000))                   # (3 sign-ups a day per network)
+    assert kim.post("/api/register", headers=RH, json={"code": k, "name": "kim", "password": "secret-123"}).status_code == 200
+    jan_only = next(m["id"] for m in store.magazines() if m["title"] == "SAMPLE 2026年1月号")
+    r = admin.post("/api/users/kim/mags", json={"mags": [jan_only]})            # changed by hand: left alone
+    assert r.status_code == 200, r.text
+    r = admin.post(f"/api/invites/{k.lower()}/scope", json={"trial": True})
+    assert r.status_code == 200 and r.json()["changed"] == ["lily"] and r.json()["kept"] == ["kim"]
+    assert shelf(kim) == {jan_only}
+    by = {u["name"]: u for u in r.json()["users"]}
+    assert by["lily"].get("trial") is True and by["mia"]["role"] == "admin" and "trial" not in by["zoe"]
+    assert "trial" not in by["amy"] and next(i for i in r.json()["invites"] if i["code"] == k)["trial"] is True
+    assert shelf(lily) < everything                                           # the live session follows
+    assert sign("nina", k, "198.51.100.40").status_code == 200   # (3 sign-ups a day per network) and Auth(tmp_path / "auth.json").users["nina"].get("trial") is True
+    r = admin.post(f"/api/invites/{k}/scope", json={"trial": False})
+    assert r.json()["changed"] == ["lily", "nina"] and r.json()["kept"] == ["kim"] and shelf(lily) == everything
+
+
+def test_account_activity_for_the_admin(libdir, tmp_path):
+    """用户 page: last seen, pages this week, and when they signed up (from the access log); no guests."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    jan, _ = ids(store)
+    admin, amy = TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    for n in (0, 1, 1):
+        assert amy.get(f"/api/mag/{jan}/page/{n}").status_code == 200
+    k = admin.post("/api/invites", json={"max": 2, "days": 1}).json()["new"]
+    assert TestClient(app).post("/api/register", headers=RH,
+                                json={"code": k, "name": "lily", "password": "secret-123"}).status_code == 200
+    old = (datetime.now(timezone.utc) - timedelta(days=9)).isoformat(timespec="seconds")
+    with (tmp_path / "access.jsonl").open("a", encoding="utf-8") as f:   # long ago: seen, but not this week
+        f.write(json.dumps({"time": old, "user": "amy", "ip": "x", "mag_id": jan, "page": 2, "event": "view"}) + "\n")
+        f.write(json.dumps({"time": old, "user": "游客·0123456789ab", "ip": "x", "mag_id": jan, "page": 2, "event": "view"}) + "\n")
+        f.write("not json\n")
+    a = admin.get("/api/users/activity").json()["users"]
+    assert set(a) == {"amy", "lily"}
+    assert a["amy"]["views"] == 3 and a["amy"]["last_seen"] > old and a["amy"]["joined"] is None
+    assert a["lily"]["joined"] is not None and a["lily"]["views"] == 0
+    s = admin.get("/api/access/summary?hours=24").json()["signups"]
+    assert s["total"] == 1 and sum(s["days"].values()) == 1
+
+
+def test_account_edits_with_an_unreadable_auth_file_are_503(libdir, tmp_path, monkeypatch):
+    from maglens.auth import AuthFileError
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    admin = TestClient(app)
+    login(admin, "boss")
+    k = admin.post("/api/invites", json={"max": 2, "days": 1}).json()["new"]
+
+    def broken(*_a, **_k):
+        raise AuthFileError("auth.json 读取失败，没有保存：先修好它")
+    monkeypatch.setattr(app.state.auth, "_commit", broken)   # it broke between the handler's check and the save
+    for r in (admin.post("/api/users", json={"name": "lily"}), admin.post("/api/users/amy/password"),
+              admin.post(f"/api/invites/{k}/scope", json={"trial": False})):
+        assert r.status_code == 503 and "auth.json" in r.json()["detail"]
+
+
+def test_weak_passwords():
+    from maglens.auth import weak_password
+    for pw in ("short", "12345678", "87654321", "abcdefgh", "aaaaaaaa", "abababab", "Password1", "QWERTY123",
+               "woaini1314", "1q2w3e4r"):
+        assert weak_password(pw), pw
+    assert weak_password("lily-2026", "Lily") and weak_password("xlilyx99", "lily")
+    for pw in ("secret-123", "correct horse", "猫猫和狗狗都爱读杂志", "my-ab-9x"):
+        assert weak_password(pw, "lily") is None, pw
+    assert weak_password("ab-12345", "ab") is None             # a very short name isn't looked for
+
+
+def test_setup_and_created_in_auth_json(tmp_path):
+    f = tmp_path / "auth.json"
+    a = Auth(f)
+    a.set_user("boss", "pw-boss-123", "admin")
+    tok = a.add_pending("lily", "reader", trial=True)
+    b = Auth(f)                                                   # read back
+    assert b.users["lily"]["created"] > 0 and b.users["lily"]["setup"]["expires"] > time.time()
+    assert b.setup_account(tok)["name"] == "lily" and b.check_login("lily", "") is None
+    raw = json.loads(f.read_text(encoding="utf-8"))
+    for bad in ({"hash": 1, "expires": 1}, {"hash": "x"}, "x", {"hash": "x", "expires": True}):
+        u = next(u for u in raw["users"] if u["name"] == "lily")
+        u["setup"] = bad
+        f.write_text(json.dumps(raw), encoding="utf-8")
+        with pytest.raises(ValueError):
+            Auth(f)
+    u["setup"], u["created"] = {"hash": "x", "expires": 1}, "yesterday"
+    f.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError):
+        Auth(f)
+
+
+def test_login_tries_sent_together_are_all_counted(libdir, tmp_path, monkeypatch):
+    """A burst sent at once can't slip past the failure count by more than the tries allowed in flight; a burst of
+    right passwords (many people behind one carrier address) is never refused, and right ones never add up."""
+    from concurrent.futures import ThreadPoolExecutor
+    from maglens import auth as auth_mod
+    app, _ = make_app(libdir, tmp_path, users=[("amy", "reader"), ("t", "reader")])
+    Auth(tmp_path / "auth.json").set_shared("t", True)
+    app.state.limiter.rules.update({"login_fail_ip": [(3, 900)]})
+    app.state.login_in_flight = 4
+    real = auth_mod._scrypt
+    monkeypatch.setattr(auth_mod, "_scrypt", lambda *a: (time.sleep(0.15), real(*a))[1])   # make them overlap
+    post = lambda name, pw: TestClient(app).post("/api/login", json={"name": name, "password": pw}).status_code
+    with ThreadPoolExecutor(12) as ex:
+        codes = list(ex.map(lambda _: post("amy", "nope"), range(12)))
+    assert 1 <= codes.count(401) <= 3 + 4 and codes.count(401) + codes.count(429) == 12
+    app.state.limiter._hits.clear()
+    with ThreadPoolExecutor(4) as ex:                                       # the public trial, all at once
+        assert list(ex.map(lambda _: post("t", "pw-t"), range(4))) == [200] * 4
+    for _ in range(5):
+        login(TestClient(app), "amy")
+    assert [post("amy", "nope") for _ in range(4)] == [401, 401, 401, 429]
+
+
+def test_names_made_of_dots_are_refused(libdir, tmp_path):
+    """"." and ".." would become other paths in /api/users/<name>/…, so the 用户 page couldn't manage them."""
+    from maglens.auth import name_ok
+    assert not name_ok(".") and not name_ok("..") and not name_ok("...") and name_ok("a.b") and name_ok(".a")
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin")])
+    admin = TestClient(app)
+    login(admin, "boss")
+    assert admin.post("/api/users", json={"name": ".."}).status_code == 400
+    k = admin.post("/api/invites", json={"max": 2, "days": 1}).json()["new"]
+    r = TestClient(app).post("/api/register", headers=RH, json={"code": k, "name": ".", "password": "secret-123"})
+    assert r.status_code == 400
+
+
+def test_a_reset_link_keeps_the_accounts_own_reading_place(libdir, tmp_path):
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    jan, _ = ids(store)
+    admin, amy = TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    assert amy.put("/api/reading", json={"mag_id": jan, "page": 2}).status_code == 200
+    tok = admin.post("/api/users/amy/password").json()["link"]["token"]
+    app.state.auth.set_guest(True)
+    g = TestClient(app)
+    g.post("/api/guest", headers=GH)
+    assert g.put("/api/reading", json={"mag_id": jan, "page": 0}).status_code == 200
+    assert g.post("/api/setup", headers=SH, json={"token": tok, "password": "secret-123"}).status_code == 200
+    assert g.get("/api/reading").json()["pages"][jan]["page"] == 2      # hers, not the guest's
+
+
+def test_activity_of_a_reused_name_and_where_the_log_starts(libdir, tmp_path):
+    """A new account with a removed one's name doesn't inherit its lines; the summary says when the log starts
+    if that is inside the range asked for."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("mia", "reader")])
+    jan, _ = ids(store)
+    admin, anon = TestClient(app), TestClient(app)
+    login(admin, "boss")
+    old = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(timespec="seconds")
+    with (tmp_path / "access.jsonl").open("a", encoding="utf-8") as f:
+        for _ in range(5):
+            f.write(json.dumps({"time": old, "user": "mia", "ip": "x", "mag_id": jan, "page": 0, "event": "view"}) + "\n")
+    a = Auth(tmp_path / "auth.json")
+    assert "mia" not in admin.get("/api/users/activity").json()["users"]   # made just now: those lines aren't hers
+    a._commit(lambda: a.users["mia"].pop("created"))                       # an account from before it was kept
+    assert admin.get("/api/users/activity").json()["users"]["mia"]["views"] == 5
+    admin.delete("/api/users/mia")
+    admin.post("/api/users", json={"name": "mia"})
+    assert "mia" not in admin.get("/api/users/activity").json()["users"]
+    since = admin.get("/api/access/summary?hours=720").json()["since"]
+    assert since == old
+    assert admin.get("/api/access/summary?hours=24").json()["since"] is None    # the log reaches back further
+    # logged out: neither of the new admin endpoints
+    assert anon.get("/api/users/activity").status_code == 401
+    k = admin.post("/api/invites", json={"max": 2, "days": 1}).json()["new"]
+    assert anon.post(f"/api/invites/{k}/scope", json={"trial": True}).status_code == 401
+
+
+def test_shared_accounts_are_marked_by_the_admin(twolib, tmp_path):
+    """Handed around (password posted) is what the admin says, not a guess from the scope: a 试读 account made for
+    one friend is that friend's own. Accounts from before the flag keep the old rule."""
+    app, _ = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    row = lambda r, n: next(u for u in r.json()["users"] if u["name"] == n)
+    r = add_account(app, admin, "xm", "xm-secret-9", trial=True)               # a friend on the trial: their own
+    assert "shared" not in row(r, "xm")
+    xm = TestClient(app)
+    assert xm.post("/api/login", json={"name": "xm", "password": "xm-secret-9"}).status_code == 200
+    assert xm.post("/api/me/password", headers={"x-maglens": "password"},
+                   json={"old": "xm-secret-9", "new": "xm-other-77"}).status_code == 200
+    r = admin.post("/api/users", json={"name": "pub", "trial": True, "shared": True})
+    assert row(r, "pub")["shared"] is True
+    assert amy.post("/api/users/xm/shared", json={"shared": True}).status_code == 403
+    assert anon.post("/api/users/xm/shared", json={"shared": True}).status_code == 401
+    assert admin.post("/api/users/xm/shared", json={"shared": "yes"}).status_code == 422
+    assert admin.post("/api/users/boss/shared", json={"shared": True}).status_code == 400   # an admin: never
+    assert row(admin.post("/api/users/xm/shared", json={"shared": True}), "xm")["shared"] is True
+    assert xm.get("/api/me").json()["user"]["shared"] is True                  # the live session follows
+    k = admin.post("/api/invites", json={"max": 2, "days": 1}).json()["new"]
+    assert TestClient(app).post("/api/register", headers=RH,
+                                json={"code": k, "name": "lily", "password": "secret-123"}).status_code == 200
+    assert admin.post("/api/users/lily/shared", json={"shared": True}).status_code == 400   # signed up: their own
+    # an account from before the flag (no "created"): admin-made and limited = handed around, as it was
+    a = Auth(tmp_path / "auth.json")
+    a.set_mags("amy", None, trial=True)
+    assert "shared" not in Auth.public(a.users["amy"])
+    a._commit(lambda: a.users["amy"].pop("created"))
+    assert Auth.public(Auth(tmp_path / "auth.json").users["amy"])["shared"] is True
+    a.set_shared("amy", False)                                                  # and the admin can say otherwise
+    assert "shared" not in Auth.public(Auth(tmp_path / "auth.json").users["amy"])
+    # an old code saved without "trial" is a trial code, and the 用户 page is told so
+    raw = json.loads((tmp_path / "auth.json").read_text(encoding="utf-8"))
+    raw["invites"][0].pop("trial")
+    (tmp_path / "auth.json").write_text(json.dumps(raw), encoding="utf-8")
+    assert next(i for i in admin.get("/api/users").json()["invites"] if i["code"] == k)["trial"] is True
+
+
+def test_set_password_page_tries_dont_use_up_the_budget(libdir, tmp_path):
+    """Opening a link and trying passwords the strength check refuses cost nothing; only links that don't work
+    count (against guessing)."""
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin")])
+    admin = TestClient(app)
+    login(admin, "boss")
+    app.state.limiter.rules["setup_try_ip"] = [(2, 3600)]
+    tok = admin.post("/api/users", json={"name": "lily"}).json()["link"]["token"]
+    c = TestClient(app)
+    for _ in range(5):
+        assert c.post("/api/setup/check", headers=SH, json={"token": tok}).status_code == 200
+        assert c.post("/api/setup", headers=SH, json={"token": tok, "password": "12345678"}).status_code == 400
+    assert [c.post("/api/setup/check", headers=SH, json={"token": "z" * 32}).status_code for _ in range(3)] == [400, 400, 429]
+
+
+def test_an_expired_known_cookie_is_not_renewed(tmp_path, monkeypatch):
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("amy", "pw-amy-123", "reader"), a.set_user("bob", "pw-bob-123", "reader")
+    old = a.make_known(None, "amy")
+    assert a.known_here(old, "amy")
+    later = time.time() + 400 * 86400
+    monkeypatch.setattr(time, "time", lambda: later)
+    renewed = a.make_known(old, "bob")                     # a login to another account, after the cookie ran out
+    assert a.known_here(renewed, "bob") and not a.known_here(renewed, "amy")
+
+
+def test_fifth_review_edge_cases(twolib, tmp_path):
+    """A by-hand change survives a code's batch changes both ways; lone surrogates are a 400, not a 500; a
+    shared flag doesn't come back after a round trip through admin; a shared account's strangers don't count
+    against whoever owns it later; making an account is no row in 数据 → 账号; an old account keeps what it was
+    when its scope changes."""
+    app, store = make_app(twolib, tmp_path, users=[("boss", "admin"), ("amy", "reader")], translate=("1月", "2月"))
+    admin = TestClient(app)
+    login(admin, "boss")
+    k = admin.post("/api/invites", json={"max": 5, "days": 7, "trial": True}).json()["new"]
+    for i, n in enumerate(("u1", "u2")):
+        assert TestClient(app, client=(f"198.51.100.{60 + i}", 5000)).post(
+            "/api/register", headers=RH, json={"code": k, "name": n, "password": "secret-123"}).status_code == 200
+    admin.post("/api/users/u2/mags", json={"mags": None})                     # u2: every issue, by hand
+    r = admin.post(f"/api/invites/{k}/scope", json={"trial": False}).json()
+    assert (r["changed"], r["kept"]) == (["u1"], ["u2"])
+    r = admin.post(f"/api/invites/{k}/scope", json={"trial": True}).json()
+    assert (r["changed"], r["kept"]) == (["u1"], ["u2"])                      # still by hand: not taken back
+    assert "trial" not in Auth(tmp_path / "auth.json").users["u2"]
+    assert next(u for u in r["users"] if u["name"] == "u2")["by_hand"] is True
+
+    # lone surrogates (sent as JSON escapes: the client itself can't encode them)
+    tok = admin.post("/api/users", json={"name": "lily"}).json()["link"]["token"]
+    raw = lambda c, url, body, h: c.post(url, content=body, headers={**h, "content-type": "application/json"})
+    assert raw(TestClient(app), "/api/setup/check", '{"token": "\\ud800' + "a" * 30 + '"}', SH).status_code == 400
+    r = raw(TestClient(app), "/api/setup", '{"token": "%s", "password": "\\ud800Xq9!zzLm"}' % tok, SH)
+    assert r.status_code == 400 and "字符" in r.json()["detail"]
+    amy = TestClient(app)
+    login(amy, "amy")
+    assert raw(amy, "/api/me/password", '{"old": "pw-amy", "new": "\\ud800Xq9!zzLm"}', {"x-maglens": "password"}).status_code == 400
+    assert raw(TestClient(app), "/api/login", '{"name": "amy", "password": "\\ud800"}', {}).status_code == 401
+
+    # 公用 doesn't come back after admin and back
+    admin.post("/api/users", json={"name": "pub", "trial": True, "shared": True})
+    admin.post("/api/users/pub/role", json={"role": "admin"})
+    r = admin.post("/api/users/pub/role", json={"role": "reader"})
+    assert "shared" not in next(u for u in r.json()["users"] if u["name"] == "pub")
+
+    # wrong guesses on a shared account aren't counted against the account
+    app.state.limiter.rules.update({"login_fail_pair": [(5, 3600)], "login_fail_account": [(2, 3600)]})
+    add_account(app, admin, "t", "shared-door-7", trial=True, shared=True)
+    for i in range(4):
+        assert TestClient(app, client=(f"203.0.113.{70 + i}", 5000)).post(
+            "/api/login", json={"name": "t", "password": "x"}).status_code == 401
+    admin.post("/api/users/t/shared", json={"shared": False})                # now one person's
+    assert TestClient(app, client=("203.0.113.90", 5000)).post(
+        "/api/login", json={"name": "t", "password": "shared-door-7"}).status_code == 200
+
+    # signing up / setting a password: counted as a sign-up, but no empty row under 账号
+    s = admin.get("/api/access/summary?hours=24").json()
+    assert s["signups"]["total"] == 2 and not ({"u1", "u2", "lily", "t"} & set(s["users"]))
+
+    # an account from before the flag keeps what it was when the admin changes its scope
+    a = Auth(tmp_path / "auth.json")
+    a._commit(lambda: a.users["amy"].pop("created"))                          # an old friend's account
+    admin.post("/api/users/amy/mags", json={"trial": True})
+    assert "shared" not in Auth.public(Auth(tmp_path / "auth.json").users["amy"])
+    assert amy.get("/api/reading").status_code == 200 and amy.get("/api/me").json()["user"].get("shared") is None
+
+
+def test_sixth_review_edge_cases(twolib, tmp_path):
+    """A role change from the CLI does what the 用户 page does; a shared account gets no guest's places from its
+    link; new accounts take only true / false for 试读 and 公用."""
+    app, store = make_app(twolib, tmp_path, users=[("boss", "admin")], translate=("1月", "2月"))
+    admin = TestClient(app)
+    login(admin, "boss")
+    a = Auth(tmp_path / "auth.json")
+    a.add_pending("pub", "reader", trial=True, shared=True)
+    a.set_user("pub", "pub-secret-9", "admin")                                 # the CLI: maglens.users add pub --role admin
+    assert "shared" not in a.users["pub"]
+    a.set_role("pub", "reader")
+    assert not Auth.is_shared(a.users["pub"])
+    k = a.create_invite(3, 1, trial=True)["code"]
+    a.redeem(k, "lily", "secret-123")
+    a.set_user("lily", "secret-456", "admin"), a.set_user("lily", "secret-789", "reader")
+    assert a.users["lily"]["by_hand"] is True and a.users["lily"]["invite"] == k
+    a.set_user("lily", "secret-000", "reader")                                 # a plain password reset: no change
+    assert a.set_invite_scope(k, False) == ([], ["lily"])
+
+    # a shared account's link opened in a guest window: nothing of the guest's goes into the shared record
+    tok = admin.post("/api/users", json={"name": "t", "trial": True, "shared": True}).json()["link"]["token"]
+    app.state.auth.set_guest(True)
+    g = TestClient(app)
+    g.post("/api/guest", headers=GH)
+    jan = next(m["id"] for m in store.magazines() if m["title"] == "SAMPLE 2026年1月号")
+    g.put("/api/reading", json={"mag_id": jan, "page": 1})
+    assert g.post("/api/setup", headers=SH, json={"token": tok, "password": "shared-door-7"}).status_code == 200
+    assert app.state.reading.get("t") == {}
+
+    for body in ({"name": "x1", "shared": "on"}, {"name": "x2", "shared": 1}, {"name": "x3", "trial": "yes"}):
+        assert admin.post("/api/users", json=body).status_code == 422, body
+
+
+def test_account_changes_only_from_the_admin_page(libdir, tmp_path):
+    """Account changes (some take no body) need the header admin.js sends, from our own origin: a form on any
+    other page can't reset or delete an account even while the admin is logged in."""
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    boss = TestClient(app)
+    assert boss.post("/api/login", json={"name": "boss", "password": "pw-boss"}).status_code == 200
+    for h in ({}, {"x-maglens": "guest"}, {"x-maglens": "admin", "sec-fetch-site": "cross-site"},
+              {"x-maglens": "admin", "origin": "https://evil.example"}):
+        assert boss.post("/api/users/amy/password", headers=h).status_code == 403, h
+        assert boss.delete("/api/users/amy", headers=h).status_code == 403, h
+        assert boss.post("/api/users", headers=h, json={"name": "x"}).status_code == 403, h
+        assert boss.post("/api/guest/settings", headers=h, json={"enabled": True}).status_code == 403, h
+        assert boss.post("/api/invites", headers=h, json={"max": 1, "days": 1}).status_code == 403, h
+    ok = {"x-maglens": "admin", "origin": "http://testserver"}
+    assert boss.get("/api/users").status_code == 200                       # reading needs nothing more
+    assert boss.post("/api/invites", headers=ok, json={"max": 1, "days": 1}).status_code == 200
+    assert boss.post("/api/users/amy/password", headers=ok).status_code == 200
+
+
+def test_typos_on_a_shared_account_have_their_own_count(libdir, tmp_path):
+    """Many people behind one carrier address mistyping the public trial password don't lock that address out of
+    other accounts, and the shared account's typos have a looser count of their own."""
+    app, _ = make_app(libdir, tmp_path, users=[("amy", "reader"), ("t", "reader")])
+    Auth(tmp_path / "auth.json").set_shared("t", True)
+    app.state.limiter.rules.update({"login_fail_ip": [(3, 900)], "login_fail_shared_ip": [(5, 900)]})
+    post = lambda name, pw: TestClient(app).post("/api/login", json={"name": name, "password": pw}).status_code
+    assert [post("t", "typo") for _ in range(5)] == [401] * 5
+    assert post("t", "typo") == 429 and post("t", "pw-t") == 429           # bounded all the same
+    assert post("amy", "pw-amy") == 200                                    # but other accounts aren't touched
+    assert [post("amy", "x") for _ in range(4)] == [401, 401, 401, 429]
+
+
+def test_an_admin_changes_their_own_password(libdir, tmp_path):
+    """Admins change theirs in 我的账号 too (the 用户 page won't reset your own): other devices out, this one in."""
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin")])
+    boss, laptop = TestClient(app), TestClient(app)
+    login(boss, "boss"), login(laptop, "boss")
+    r = boss.post("/api/me/password", headers={"x-maglens": "password"}, json={"old": "pw-boss", "new": "harbor-light-9"})
+    assert r.status_code == 200
+    assert boss.get("/api/users").status_code == 200 and laptop.get("/api/users").status_code == 401
+    assert TestClient(app).post("/api/login", json={"name": "boss", "password": "harbor-light-9"}).status_code == 200
+
+
+def test_a_codes_batch_change_to_what_it_gives_already_changes_nothing(twolib, tmp_path):
+    app, _ = make_app(twolib, tmp_path, users=[("boss", "admin")])
+    admin = TestClient(app)
+    login(admin, "boss")
+    k = admin.post("/api/invites", json={"max": 3, "days": 1, "trial": False}).json()["new"]
+    assert TestClient(app).post("/api/register", headers=RH,
+                                json={"code": k, "name": "lily", "password": "secret-123"}).status_code == 200
+    r = admin.post(f"/api/invites/{k}/scope", json={"trial": False}).json()        # another tab, a double click
+    assert (r["changed"], r["kept"], r["same"]) == ([], ["lily"], True)
+    r = admin.post(f"/api/invites/{k}/scope", json={"trial": True}).json()
+    assert (r["changed"], r["same"]) == (["lily"], False)

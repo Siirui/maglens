@@ -8,7 +8,8 @@
 2. **服务器永不调用模型。** 线上跑 `run.py --manual`；任何会花钱的接口必须加进 `server.py` 的 `ADMIN_ONLY`，并且 `page_data` 只有 admin 才会触发 `jobs.ensure`。
 3. **服务器上不放 PDF、本机路径、花费。** 只同步 `maglens.publish` 导出的 WebP + 精简数据库。`sync.sh`/`setup.sh` 都排除了 `*.pdf`，改动时保持这一点。
 4. **默认需要登录，禁止搜索引擎收录**（`X-Robots-Tag`、`robots.txt`、`noindex`）。杂志和译文的版权属于出版方：新功能面向私下阅读，任何公开访问（游客页、分享链接、推广）都要先和用户确认范围。
-5. **读者看不到管理信息**：花费、进度、模型名、页面类型标签、只有编号的块都要对 reader 隐藏（前端 `.admin-only` + 后端不返回）。
+5. **读者看不到管理信息**：花费、进度、模型名、页面类型标签、只有编号的块都要对 reader 隐藏（前端 `.admin-only` + 后端不返回）。管理功能放在 `admin.html`（`ADMIN_ONLY` 挡住，读者拿不到页面和脚本），不要再往 `app.js` 里加。
+6. **密码只有本人知道。** 管理员在网页上不设、不看任何人的密码：新账号和重置都发一次性链接（`login.html#setup=…`），本人自己设；接口和页面都不能返回密码哈希或链接哈希。
 
 ## 目录
 ```
@@ -26,7 +27,8 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
   reflow.py         把换栏时被切断的段落接回去（cli_runner --reflow 问模型，这里校验并写进页面）
   spreads.py        找出哪些相邻两页是跨页（对开、且有图跨过订口）和装订方向：看导出的页面图，哪两页对开靠 boxfix 存下的页码判断；离线、不调用模型，需要 numpy（只在本机）
-web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html
+web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html；
+                    admin.html + admin.js + admin.css（管理员的「用户」「数据」页，服务器只发给管理员）
 deploy/             Caddyfile、systemd 服务、setup.sh（仅 Ubuntu）、sync.sh
 tests/              test_access.py（权限）、test_pipeline.py（流程）；fake_claude / fake_client 回放响应
 docs/               DEVLOG.md（开发记录）、DEPLOY.md、LOCAL_RUN.md
@@ -68,7 +70,7 @@ deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （�
 ## 多个会话并行时
 - 每个会话用独立的 git worktree 和分支（`feat/<主题>`），做完开 PR 或让用户合并。
 - 按文件分工，避免两个会话同时改同一个文件：
-  - 后端权限/账号：`maglens/server.py`、`maglens/auth.py`、`maglens/users.py`、`web/login.html`、`tests/test_access.py`
+  - 后端权限/账号：`maglens/server.py`、`maglens/auth.py`、`maglens/users.py`、`web/login.html`、`web/admin.*`、`tests/test_access.py`
   - 阅读页前端：`web/app.js`、`web/style.css`、`web/index.html`（同一时间只给一个会话）
   - 部署/运维：`deploy/`、`docs/DEPLOY.md`
 - 只有一个会话可以跑 `publish` / `sync.sh`。

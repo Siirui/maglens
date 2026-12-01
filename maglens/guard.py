@@ -69,6 +69,14 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "register_ip": [(3, DAY)],
     "register_try_ip": [(20, HOUR)],
     "feedback_guests_ip": [(20, HOUR)],  # all guests on one IP: fresh guest cookies don't buy more
+    # wrong passwords (login, and the old password when changing it): per IP, and per account from all IPs
+    # together, so a botnet can't take turns on one account. Only failures are counted.
+    "login_fail_ip": [(10, 15 * MINUTE)],
+    "login_fail_shared_ip": [(60, 15 * MINUTE)],  # typos on an account whose password is posted (see server)
+    "login_fail_pair": [(5, HOUR)],      # how many one IP adds to an account's count: locking one takes 6+ IPs
+    "login_fail_account": [(30, HOUR)],
+    # opening / using a set-your-password link (tokens are 192 random bits: this is only against floods)
+    "setup_try_ip": [(30, HOUR)],
 }
 PRUNE_EVERY = 60.0  # seconds between sweeps that drop keys with no hit inside their longest window
 # A client hammering after its 429 isn't counted (see RateLimiter), so without this every refused
@@ -77,7 +85,9 @@ NOTE_EVERY = 10.0
 TOO_FAST = "看得太快了，休息一下再继续"
 
 ACCESS_MAX_BYTES = 20 * 1024 * 1024  # rotate access.jsonl -> access.jsonl.1 past this size
-SUMMARY_DEFAULT_HOURS, SUMMARY_MAX_HOURS, SUMMARY_RECENT_LIMITED = 24, 168, 20
+SUMMARY_DEFAULT_HOURS, SUMMARY_MAX_HOURS, SUMMARY_RECENT_LIMITED = 24, 24 * 30, 20
+ACTIVE_DAYS = 7  # 用户 page: pages read in the last this many days
+BEIJING = timedelta(hours=8)  # readers are in China: days are Beijing days (as in analytics.py)
 
 
 def client_key(ip: str) -> str:
@@ -242,8 +252,11 @@ GUESTS = GUEST_PREFIX
 def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> dict:
     """Totals over the last `hours` of access-log entries: per account (`users`), all guests together
     (`guests`, plus how many different guests and how many came in), per issue (`mags`: page views and
-    how many people read it), and the most recent 429s."""
+    how many people read it), the most recent 429s, and sign-ups with an invite code (`signups`: in all, and per
+    Beijing day)."""
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
+    signup_days: dict[str, int] = {}
+    oldest = None
     users: dict[str, dict] = {}
     pages: dict[str, set] = {}
     ips: dict[str, set] = {}
@@ -258,7 +271,15 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             user, event = str(e["user"]), str(e["event"])
         except (KeyError, TypeError, ValueError):
             continue
-        if t.tzinfo is None or t < cutoff:
+        if t.tzinfo is None:
+            continue
+        oldest = t if oldest is None or t < oldest else oldest
+        if t < cutoff:
+            continue
+        if event == "register":
+            day = (t.astimezone(timezone.utc) + BEIJING).date().isoformat()
+            signup_days[day] = signup_days.get(day, 0) + 1
+        if event in ("register", "setup"):  # making an account isn't reading: no row of its own in 账号
             continue
         guest = user.startswith(GUEST_PREFIX)
         row = GUESTS if guest else user
@@ -290,4 +311,37 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
     guests["ips"] = len(ips.get(GUESTS, ()))  # also when they only came in, so no row was made
     limited.sort(key=lambda x: x[0], reverse=True)
     return {"hours": hours, "users": users, "guests": {**guests, "people": len(people), "arrived": arrived},
-            "mags": mags, "recent_limited": [e for _, e in limited[:SUMMARY_RECENT_LIMITED]]}
+            "mags": mags, "recent_limited": [e for _, e in limited[:SUMMARY_RECENT_LIMITED]],
+            "signups": {"total": sum(signup_days.values()), "days": signup_days},
+            # the log starts inside the range (a new server, or older lines rotated away): totals cover less
+            "since": oldest.isoformat(timespec="seconds") if oldest and oldest > cutoff else None}
+
+
+def activity(entries: list[dict], names: dict[str, float], now: datetime | None = None) -> dict[str, dict]:
+    """Per account in `names` (name -> when it was made, 0 if not known; lines from before then belong to an
+    earlier account of the same name and are left out; guests are not accounts): when it was last seen (any
+    logged request), how many
+    pages it read in the last ACTIVE_DAYS days, and when it signed up with an invite code (the earliest
+    "register" line: for accounts from before auth.json kept a creation time; a "setup" line is not a sign-up,
+    it may be a reset). Only accounts the log mentions are in the result."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=ACTIVE_DAYS)
+    out: dict[str, dict] = {}
+    for e in entries:
+        user = e.get("user")
+        if not isinstance(user, str) or user not in names:
+            continue
+        try:
+            t = datetime.fromisoformat(e["time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if t.tzinfo is None or t.timestamp() < names[user]:
+            continue
+        a = out.setdefault(user, {"last_seen": None, "views": 0, "joined": None})
+        if a["last_seen"] is None or t > datetime.fromisoformat(a["last_seen"]):
+            a["last_seen"] = t.isoformat(timespec="seconds")
+        event = e.get("event")
+        if event == "view" and t >= cutoff:
+            a["views"] += 1
+        elif event == "register" and (a["joined"] is None or t < datetime.fromisoformat(a["joined"])):
+            a["joined"] = t.isoformat(timespec="seconds")
+    return out
