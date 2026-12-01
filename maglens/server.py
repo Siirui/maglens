@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from collections import Counter
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -190,7 +191,12 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     jobs = Jobs(cfg, store, engine)
     auth = Auth(cfg.data_dir / "auth.json")
     library.scan_all(cfg, store)
-    app = FastAPI(title="MagLens")
+    @asynccontextmanager
+    async def lifespan(_app):  # on start: count the shelf's readers in the background, so the first shelves
+        start_heat()           # after a deploy already get the order everyone gets afterwards
+        yield
+
+    app = FastAPI(title="MagLens", lifespan=lifespan)
     app.state.store, app.state.jobs, app.state.auth = store, jobs, auth
 
     @app.exception_handler(AuthFileError)
@@ -878,12 +884,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         mags = store.magazines()
         cards = visible_mags(request, mags)
         user = request.state.user or {}
-        if not is_admin(request) and user.get("mags") is not None:
-            return cards, {}, sorted({m["series"] for m in cards})  # limited to named issues: just those, as before
-        # finished issues per series: the shelf leads with the magazines we translate most, the same order for
-        # every account (a trial account reads a few issues of each but still starts with POPEYE). Only the
-        # order goes out: translation progress stays hidden from readers.
         ready = Counter(m["series"] for m in mags if available(m))
+        if not is_admin(request) and user.get("mags") is not None:  # limited to named issues: just those
+            names = {m["series"] for m in cards}
+            return cards, {}, series_order(names, ready, Counter(m["series"] for m in cards))
         shown = {m["id"] for m in cards}
         rest = [(m, available(m)) for m in mags if m["id"] not in shown]
         rest += [(m, False) for m in store.catalog({m["id"] for m in mags})]
@@ -905,8 +909,53 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 k[key] = k.get(key, 0) + 1
         size = Counter(m["series"] for m in cards)
         size.update({s: sum(k.values()) for s, k in more.items()})
-        order = sorted(size, key=lambda s: (-ready[s], -size[s], s))
-        return cards, more, order
+        return cards, more, series_order(set(size), ready, size)
+
+    # The shelf's order, the same for every account: config [shelf] first (POPEYE, FUDGE), then the rest by how
+    # many people read them lately (access log, refreshed in the background at most once an hour, so no shelf
+    # load waits for the log), then the most translated. Only the order goes out: no counts, no progress.
+    heat = {"at": None, "series": {}, "busy": False}
+    heat_lock = threading.Lock()
+    app.state.heat_inline = False  # tests: count right away instead of in the background
+    HEAT_EVERY = 3600
+
+    def series_order(names: set[str], ready: Counter, size: Counter) -> list[str]:
+        first = [s for s in cfg.shelf_first if s in names]
+        readers = series_heat()
+        return first + sorted(names - set(first), key=lambda s: (-readers.get(s, 0), -ready[s], -size[s], s))
+
+    def series_heat() -> dict[str, int]:
+        with heat_lock:
+            stale = heat["at"] is None or time.monotonic() - heat["at"] > HEAT_EVERY
+            start = stale and not heat["busy"]
+            if start:
+                heat["busy"] = True
+        if start:
+            if app.state.heat_inline:
+                count_heat()
+            else:
+                try:
+                    threading.Thread(target=count_heat, daemon=True).start()
+                except RuntimeError as e:  # can't start a thread right now: try again on a later shelf load
+                    print(f"shelf order: {e}", file=sys.stderr)
+                    with heat_lock:
+                        heat["busy"] = False
+        return heat["series"]
+
+    def start_heat():
+        series_heat()
+
+    def count_heat():
+        try:
+            of = {m["id"]: m["series"] for m in store.magazines()}
+            counted = guard.series_readers(access_log.newest_first(include_old=True), of, cfg.shelf_days)
+        except Exception as e:  # noqa: BLE001 - best effort: the shelf keeps its last order
+            print(f"shelf order: could not count readers: {e}", file=sys.stderr)
+            counted = None
+        with heat_lock:
+            if counted is not None:
+                heat["series"] = counted
+            heat["at"], heat["busy"] = time.monotonic(), False
 
     @app.get("/api/library")
     def get_library(request: Request):

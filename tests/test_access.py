@@ -2716,3 +2716,104 @@ def test_cli_says_when_auth_json_cant_be_read(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as e:
         users.main(["--data-dir", str(tmp_path), "invite-expiry", "BETA2026", "--forever"])
     assert "auth.json" in str(e.value.code)                                   # a message, not a traceback
+
+
+@pytest.fixture(scope="module")
+def shelflib(tmp_path_factory):
+    """Four magazines: BRUTUS (two issues), POPEYE, FUDGE, LIGHTNING."""
+    d = tmp_path_factory.mktemp("shelflib")
+    for name in ("BRUTUS 2026年1月号", "BRUTUS 2026年2月号", "POPEYE 2026年1月号", "FUDGE 2026年1月号", "LIGHTNING 2026年1月号"):
+        build_pdf([page1()], d / f"{name}.pdf", [True])
+    return d
+
+
+def test_shelf_order_puts_popeye_and_fudge_first_then_the_most_read(shelflib, tmp_path):
+    """config [shelf] first (POPEYE, FUDGE), then by how many people read each magazine lately, then the most
+    translated. The same order for every account; only names go out, no counts."""
+    cfg = load_config(library_dir=shelflib, data_dir=tmp_path, manual=True)
+    cfg.shelf_first = ["popeye", "fudge"]
+    a = Auth(tmp_path / "auth.json")
+    for n, r in (("boss", "admin"), ("amy", "reader"), ("t", "reader"), ("one", "reader")):
+        a.set_user(n, "pw-" + n, r)
+    a.set_mags("t", None, trial=True)
+    app = create_app(cfg, extract.ManualEngine(cfg))
+    app.state.heat_inline = True
+    store = app.state.store
+    for m in store.magazines():
+        store.save_page(m["id"], 0, {"page_kind": "article", "page_summary": "s", "blocks": [], "meta": {}, "new_terms": []},
+                        0.0, "x", "v1")
+    by = {m["title"]: m["id"] for m in store.magazines()}
+    a.set_mags("one", [by["BRUTUS 2026年1月号"], by["POPEYE 2026年1月号"], by["LIGHTNING 2026年1月号"]])
+    now = datetime.now(timezone.utc)
+    # written in time order, as the server appends them
+    lines = [(by["BRUTUS 2026年2月号"], u, now - timedelta(days=40)) for u in ("x", "y", "z", "w")]   # too long ago
+    lines += [(by["LIGHTNING 2026年1月号"], u, now) for u in ("amy", "游客·000000000001", "游客·000000000002")]
+    lines += [(by["BRUTUS 2026年1月号"], "amy", now)] * 5                        # many pages, one person
+    with (tmp_path / "access.jsonl").open("a", encoding="utf-8") as f:
+        for mag, user, t in lines:
+            f.write(json.dumps({"time": t.isoformat(timespec="seconds"), "user": user, "ip": "x", "mag_id": mag,
+                                "page": 0, "event": "view"}) + "\n")
+    order = lambda name: (c := TestClient(app), login(c, name), c.get("/api/library").json()["order"])[2]
+    assert order("amy") == ["popeye", "fudge", "lightning", "brutus"]          # lightning: 3 people; brutus: 1
+    assert order("boss") == order("t") == order("amy")                         # the same for every account
+    assert order("one") == ["popeye", "lightning", "brutus"]                   # only what it may open, same order
+    body = TestClient(app).get("/api/library")
+    assert body.status_code == 401
+
+
+def test_shelf_order_without_any_reading_yet(shelflib, tmp_path):
+    cfg = load_config(library_dir=shelflib, data_dir=tmp_path, manual=True)
+    cfg.shelf_first = ["popeye", "fudge", "nope"]                               # a name with no magazine: skipped
+    Auth(tmp_path / "auth.json").set_user("amy", "pw-amy", "reader")
+    app = create_app(cfg, extract.ManualEngine(cfg))
+    app.state.heat_inline = True
+    store = app.state.store
+    for m in store.magazines():
+        store.save_page(m["id"], 0, {"page_kind": "article", "page_summary": "s", "blocks": [], "meta": {}, "new_terms": []},
+                        0.0, "x", "v1")
+    c = TestClient(app)
+    login(c, "amy")
+    assert c.get("/api/library").json()["order"] == ["popeye", "fudge", "brutus", "lightning"]   # then most translated
+
+
+def test_series_readers_counts_people():
+    now = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    t = lambda d: (now - timedelta(days=d)).isoformat()
+    e = [{"time": t(1), "user": "amy", "mag_id": "a1", "event": "view"},
+         {"time": t(1), "user": "amy", "mag_id": "a2", "event": "view"},        # another issue, same person
+         {"time": t(2), "user": "游客·1", "mag_id": "a1", "event": "view"},
+         {"time": t(2), "user": "bob", "mag_id": "a1", "event": "limited:img"},  # not a view
+         {"time": t(31), "user": "cat", "mag_id": "a1", "event": "view"},        # too long ago
+         {"time": t(1), "user": "dan", "mag_id": "gone", "event": "view"},      # an issue no longer here
+         {"time": "bad", "user": "eve", "mag_id": "b1", "event": "view"}, {"user": "x"},
+         {"time": t(40), "user": "old", "mag_id": "b1", "event": "view"},       # well past the cutoff: stop here
+         {"time": t(1), "user": "never-read", "mag_id": "b1", "event": "view"}]  # (the log is newest first)
+    assert guard.series_readers(e, {"a1": "popeye", "a2": "popeye", "b1": "brutus"}, 30, now) == {"popeye": 2}
+
+
+def test_series_readers_reads_the_log_lazily(tmp_path):
+    """The shelf's count stops once it is past the window: the older part of a big log is never parsed."""
+    log = guard.JsonlFile(tmp_path / "access.jsonl")
+    now = datetime.now(timezone.utc)
+    for d in (60, 50, 2, 1):
+        log.append({"time": (now - timedelta(days=d)).isoformat(), "user": f"u{d}", "mag_id": "a", "event": "view"})
+    seen = []
+    lazy = (seen.append(e) or e for e in log.newest_first())
+    assert guard.series_readers(lazy, {"a": "popeye"}, 30) == {"popeye": 2}
+    assert len(seen) == 3                                                         # u1, u2, then u50: stop
+    assert [e["user"] for e in log.entries()] == ["u1", "u2", "u50", "u60"]      # entries() as before
+
+
+def test_shelf_config(tmp_path):
+    p = tmp_path / "c.toml"
+    p.write_text('[shelf]\nfirst = ["POPEYE ", "Fudge"]\ndays = 14\n', encoding="utf-8")
+    cfg = load_config(p, data_dir=tmp_path)
+    assert (cfg.shelf_first, cfg.shelf_days) == (["popeye", "fudge"], 14)
+    p.write_text('[shelf]\nfirst = ["popeye", "fudge", "POPEYE"]\n', encoding="utf-8")
+    assert load_config(p, data_dir=tmp_path).shelf_first == ["popeye", "fudge"]   # each once, as first written
+    for bad in ('[shelf]\nfirst = "popeye"\n', '[shelf]\nfirst = [1]\n', '[shelf]\ndays = 0\n', '[shelf]\ndays = true\n',
+                '[shelf]\ndays = 10000000000\n'):
+        p.write_text(bad, encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_config(p, data_dir=tmp_path)
+    assert load_config(ROOT / "config.toml", data_dir=tmp_path).shelf_first == ["popeye", "fudge"]   # as shipped

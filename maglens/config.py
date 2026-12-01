@@ -27,6 +27,10 @@ class Config:
     trial_issues: int = 1
     trial_series: dict = field(default_factory=dict)  # series -> count (0: not in the trial), overrides trial_issues
     signup: bool = False  # sign-up with an invite code (/api/register): on = the admin can make codes; off unless config says so
+    # the shelf: these series first, in this order (lowercase, as the shelf groups them); the rest by how many
+    # people read them in the last shelf_days days (from the access log)
+    shelf_first: list = field(default_factory=list)
+    shelf_days: int = 30
     mock: bool = False
     manual: bool = False  # don't process pages; results are written to the DB by hand
     extra: dict = field(default_factory=dict)
@@ -52,8 +56,14 @@ def load_config(path: Path | None = None, **overrides) -> Config:
     raw: dict = {}
     if path.exists():
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    lib, mdl, tr, ex, rd, tl, su = (raw.get(k, {}) for k in
-                                    ("library", "model", "translate", "extract", "reader", "trial", "signup"))
+    lib, mdl, tr, ex, rd, tl, su, sh = (raw.get(k, {}) for k in
+                                        ("library", "model", "translate", "extract", "reader", "trial", "signup", "shelf"))
+    first = sh.get("first", [])
+    if not isinstance(first, list) or not all(isinstance(x, str) for x in first):
+        raise ValueError(f"config.toml 的 [shelf] first 要写成系列名的列表，比如 [\"popeye\", \"fudge\"]，现在是 {first!r}")
+    days = sh.get("days", 30)
+    if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
+        raise ValueError(f"config.toml 的 [shelf] days 要写成 1–365 的整数，现在是 {days!r}")
     cfg = Config(
         library_dir=Path(lib.get("dir", "~/Magazines/2026")).expanduser(),
         data_dir=Path(lib.get("data_dir", "~/.maglens")).expanduser(),
@@ -71,6 +81,8 @@ def load_config(path: Path | None = None, **overrides) -> Config:
         trial_issues=_count("[trial] issues", tl.get("issues", 1)),
         trial_series={str(k).lower(): _count(f"[trial.series] {k}", v) for k, v in (tl.get("series") or {}).items()},
         signup=bool(su.get("enabled", False)),
+        shelf_first=list(dict.fromkeys(x.strip().lower() for x in first)),  # each once, in the order written
+        shelf_days=days,
     )
     for k, v in overrides.items():
         if v is None:

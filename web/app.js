@@ -227,7 +227,7 @@ async function showShelf() {
 
   // one row per series, with a sticker index on top so every magazine is visible at a glance. Issues this
   // account can't open come as a count per series (lib.more) and close the row as one "还有 N 期" card.
-  // series in the server's order (lib.order: most translated first, the same for every account)
+  // series in the server's order (lib.order: config [shelf] first, then the most read; the same for every account)
   const groups = new Map();
   for (const m of lib.magazines) (groups.get(m.series) || groups.set(m.series, []).get(m.series)).push(m);
   // lib.more: {series: {closed, todo}}, issues translated but not for this account / not online yet
@@ -939,7 +939,7 @@ async function openFeedback() {
   }
 }
 
-// the server's series order (lib.order: most translated first, the same for every account)
+// the server's series order (lib.order: config [shelf] first -- POPEYE, FUDGE -- then the most read; the same for everyone)
 const seriesRank = lib => s => { const i = (lib.order || []).indexOf(s); return i < 0 ? 1e9 : i; };
 
 // ---------------------------------------------------------------- reader behaviour (maglens/analytics.py)

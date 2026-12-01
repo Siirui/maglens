@@ -218,14 +218,21 @@ class JsonlFile:
         """Readable entries, newest first (at most `newest` of them); truncated or hand-edited
         lines are skipped. Reads without the lock so a big read never stalls appends: a line
         being written at that moment is incomplete and simply skipped."""
-        texts = []
+        out = []
+        for entry in self.newest_first(include_old):
+            out.append(entry)
+            if newest is not None and len(out) >= newest:
+                break
+        return out
+
+    def newest_first(self, include_old: bool = False):
+        """The same entries as entries(), one at a time: a caller that stops early (once it is past the time it
+        wants) never parses the rest."""
         for p in [self.path] + ([self.old] if include_old else []):
             try:
-                texts.append(p.read_text(encoding="utf-8"))
+                text = p.read_text(encoding="utf-8")
             except FileNotFoundError:
-                pass
-        out = []
-        for text in texts:
+                continue
             # split on \n only: splitlines() would also break on U+2028 / U+0085 inside a text,
             # which json.dumps(ensure_ascii=False) leaves unescaped
             for line in reversed(text.split("\n")):
@@ -234,10 +241,7 @@ class JsonlFile:
                 except ValueError:
                     continue
                 if isinstance(entry, dict):
-                    out.append(entry)
-                    if newest is not None and len(out) >= newest:
-                        return out
-        return out
+                    yield entry
 
 
 def utc_now(ms: bool = False) -> str:
@@ -315,6 +319,31 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             "signups": {"total": sum(signup_days.values()), "days": signup_days},
             # the log starts inside the range (a new server, or older lines rotated away): totals cover less
             "since": oldest.isoformat(timespec="seconds") if oldest and oldest > cutoff else None}
+
+
+def series_readers(entries, series_of: dict[str, str], days: int, now: datetime | None = None) -> dict[str, int]:
+    """How many different people read each series (any page of any of its issues) in the last `days` days: an
+    account is one person, so is each guest session (someone who comes back as a guest in another browser counts
+    again). For ordering the shelf: who came, not how many pages they turned. `entries`: newest first (the log's
+    order); counting stops a day past the cutoff, so the rest of a big log is never parsed."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=days)
+    stop = cutoff - timedelta(days=1)  # lines are written in time order; a day's slack for clocks and rotation
+    people: dict[str, set] = {}
+    for e in entries:
+        try:
+            t = datetime.fromisoformat(e["time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if t.tzinfo is None:
+            continue
+        if t < stop:
+            break
+        if t < cutoff or e.get("event") != "view":
+            continue
+        series, user = series_of.get(e.get("mag_id")), e.get("user")
+        if series is not None and isinstance(user, str):
+            people.setdefault(series, set()).add(user)
+    return {s: len(p) for s, p in people.items()}
 
 
 def activity(entries: list[dict], names: dict[str, float], now: datetime | None = None) -> dict[str, dict]:
