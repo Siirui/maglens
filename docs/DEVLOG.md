@@ -9,7 +9,7 @@
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：6 个系列 65 期全部翻完（2026-11-18），10,388 页里翻好 10,387 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 13 期 2,301 页；BRUTUS 17 期 2,041 页；2nd 5 期 985 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 11 期 2,700 页 |
 | 翻译花费 | Haiku，数据库里各页花费合计按标价约 $108，实际计入 Claude 订阅额度 |
 | 部署包 | `~/.maglens/dist`（65 期全部可读，4.9GB WebP + 精简数据库；日潮速报 2 期），已同步到线上（2026-11-24：按页码定对开、放宽后的 943 个跨页）；日潮速报 2 期：2026-11-21、2026-11-27（11-27 同步上线：这一周的一期，35 篇；2026-11-19 一期按用户要求下线）；两期都重新配过图（第 50 条） |
-| 线上 | 服务器地址等私密信息在本机的 `docs/PRIVATE.md`（已加入 .gitignore，仓库是公开的）。**https://maglens.net**（2026-11-12 上线）：阿里云吉隆坡轻量通用型，Alibaba Cloud Linux 4，`ssh admin@<服务器IP>`，同步用 `deploy/sync.sh admin@<服务器IP>`。详见 [DEPLOY.md](DEPLOY.md) 开头 |
+| 线上 | 2026-12-01 起是管理页 + 一次性设密码链接 + 邀请码不限期的版本（第 53、54 条）。服务器地址等私密信息在本机的 `docs/PRIVATE.md`（已加入 .gitignore，仓库是公开的）。**https://maglens.net**（2026-11-12 上线）：阿里云吉隆坡轻量通用型，Alibaba Cloud Linux 4，`ssh admin@<服务器IP>`，同步用 `deploy/sync.sh admin@<服务器IP>`。详见 [DEPLOY.md](DEPLOY.md) 开头 |
 | 本机服务 | `python run.py --manual`（只读，不调用模型）→ http://127.0.0.1:8765/ |
 
 **需要备份的是本机**：`~/Magazines/2026` 和 `~/.maglens/maglens.sqlite3`。服务器上的东西都能从本机重新导出，唯一的例外是服务器上的 `auth.json`（账号）。
@@ -360,8 +360,10 @@ deploy/sync.sh ubuntu@服务器IP
 
 ## 下一步
 
-**2026-12-01：<邀请码> 改成不限期（第 54 条）**
-- 同步前在服务器上备份 `auth.json`；同步代码（含第 53、54 条）后，在服务器上运行 `maglens.users invite-expiry <邀请码> --forever`（名额 50 不变），用 `maglens.users list` 核对。（顺序其实无所谓：不限期存成 2100 年的日期，旧代码也读得懂。）
+**2026-12-01：第 53、54 条已上线，<邀请码> 已改成不限期**
+- 上线前在服务器上留了 `auth.json.bak-20261201`（和 `auth.json` 同目录、同权限，校验和一致）；`deploy/sync.sh` 同步后服务 active，线上 8 个改动文件和本机校验和一致，`auth.json` 没被同步动过，服务日志没有报错。未登录检查：`/admin.html`（含 `/admin.html/`）跳登录页 `#next=admin`，`/admin.js` 跳登录页，`/api/users`、`/api/users/activity`、`POST /api/users` 都是 401，`/api/setup/check` 不带头 403、乱填的链接 400，`noindex` 在，注册入口照常开着。没用管理员账号在线上看过新页面（我不登录别人的账号），没在真机、微信和小红书内置浏览器里试。
+- 然后在服务器上运行 `maglens.users invite-expiry <邀请码> --forever`：改之前「可用 · 8 / 50 人 · 到 2026-12-14 16:04 · 全部杂志」，改之后「可用 · 8 / 50 人 · 不限期 · 全部杂志」，名额和已注册的 8 个人不变。
+- 用户这边：在「用户」页看一下新页面；以前由管理员发了密码的朋友可以提醒他们在「我的」里自己改一次密码。
 
 **2026-11-30：「用户」「数据」管理页 + 一次性设密码链接（第 53 条）**
 - 合并后用 `deploy/sync.sh` 上线。线上 `auth.json` 不用迁移：老账号的密码照常能用，新字段（`created`、`setup`）只在以后新建 / 重置时写进去。
