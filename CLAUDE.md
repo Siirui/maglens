@@ -26,6 +26,7 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   publish.py        导出部署包 dist/（WebP 三档 360/1600/2400 + 精简库）
   boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
   reflow.py         把换栏时被切断的段落接回去（cli_runner --reflow 问模型，这里校验并写进页面）
+  tags.py           每期的中文主题和标签（固定词表），书架左边按主题找杂志；cli_runner --tags 用 claude -p 离线生成，服务器只读
   spreads.py        找出哪些相邻两页是跨页（对开、且有图跨过订口）和装订方向：看导出的页面图，哪两页对开靠 boxfix 存下的页码判断；离线、不调用模型，需要 numpy（只在本机）
 web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html；
                     admin.html + admin.js + admin.css（管理员的「用户」「数据」页，服务器只发给管理员）
@@ -46,6 +47,7 @@ python tests/make_sample.py x.pdf          # 生成 3 页测试杂志
 python -m maglens.boxfix                   # 校正新翻页面的文字框（导出时也会自动做）
 python -m maglens.cli_runner --reflow && python -m maglens.reflow   # 旧数据里被切断的段落：先问模型，再写进页面（新翻的页自动做）
 python -m maglens.spreads                  # 找跨页（导出时也会自动做；--redo 重找）
+python -m maglens.cli_runner --tags        # 给还没有主题和标签的期补上（新翻完的期自动做）；python -m maglens.tags 查看、--set 手改
 python -m maglens.publish --out ~/.maglens/dist
 deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （真实地址见 docs/PRIVATE.md）
 ```

@@ -78,6 +78,17 @@ def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ())
         sp = src.spreads(m["id"])
         if sp:
             db.execute("INSERT INTO spreads (mag_id,data) VALUES (?,?)", (m["id"], json.dumps(sp)))
+    tagged = src.issue_tags()  # the shelf's theme line and tags (maglens.tags), for the issues that go online
+    untagged = [m["title"].strip() for m in mags if m["id"] not in tagged]
+    if untagged:
+        print(f"提醒：{len(untagged)} 期还没有主题和标签（书架上只显示期号）：{'、'.join(untagged[:5])}"
+              + ("……" if len(untagged) > 5 else "") + "。运行 python -m maglens.cli_runner --tags 补上")
+    for m in mags:
+        if m["id"] in tagged:
+            t = tagged[m["id"]]
+            db.execute("INSERT INTO issue_tags (mag_id,theme,tags,source,version,updated) VALUES (?,?,?,?,?,?)",
+                       (m["id"], t["theme"], json.dumps(t["tags"], ensure_ascii=False), t["source"], t["version"],
+                        time.time()))
     for m in catalog:
         db.execute("INSERT OR REPLACE INTO catalog (id,title,series,pages) VALUES (?,?,?,?)",
                    (m["id"], m["title"].strip(), m["series"], m["pages"]))

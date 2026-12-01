@@ -2817,3 +2817,25 @@ def test_shelf_config(tmp_path):
         with pytest.raises(ValueError):
             load_config(p, data_dir=tmp_path)
     assert load_config(ROOT / "config.toml", data_dir=tmp_path).shelf_first == ["popeye", "fudge"]   # as shipped
+
+
+def test_library_topics_for_each_kind_of_reader(libdir, tmp_path):
+    """/api/library: each card it may open carries its theme line and tags (maglens.tags), with the topic list and
+    the magazines' one-line introductions; readers and admins alike, nothing for the logged out. No source or
+    version of the tags goes out (those are for maglens.tags)."""
+    from maglens import tags
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader"), ("one", "reader")],
+                          translate=("1月", "2月"))
+    app.state.jobs.cfg.shelf_about = {"sample": "一本样例杂志"}
+    jan, feb = ids(store)
+    store.set_issue_tags(jan, "古着大发现", ["古着", "牛仔"], "hand", tags.VERSION)
+    Auth(tmp_path / "auth.json").set_mags("one", [feb])
+    for name, sees in (("boss", True), ("amy", True), ("one", False)):
+        c = TestClient(app)
+        login(c, name)
+        lib = c.get("/api/library").json()
+        card = next((m for m in lib["magazines"] if m["id"] == jan), None)
+        assert (card is not None and card.get("theme") == "古着大发现" and card["tags"] == ["古着", "牛仔"]) is sees, name
+        assert lib["topics"] == [list(g) for g in tags.GROUPS] and lib["about"] == {"sample": "一本样例杂志"}
+        assert '"source"' not in json.dumps(lib) and '"version"' not in json.dumps(lib)
+    assert TestClient(app).get("/api/library").status_code == 401

@@ -33,6 +33,11 @@ CREATE TABLE IF NOT EXISTS catalog (
 CREATE TABLE IF NOT EXISTS spreads (
   mag_id TEXT PRIMARY KEY, data TEXT
 );
+-- What an issue is about, for the shelf (maglens.tags): a theme line and tags (a JSON list) from a fixed list.
+-- source: "model" (cli_runner --tags) or "hand" (never asked again); version: maglens.tags.VERSION.
+CREATE TABLE IF NOT EXISTS issue_tags (
+  mag_id TEXT PRIMARY KEY, theme TEXT, tags TEXT, source TEXT, version INTEGER, updated REAL
+);
 """
 
 
@@ -170,6 +175,19 @@ class Store:
     def set_spreads(self, mag_id: str, data: dict):
         self._q("INSERT OR REPLACE INTO spreads (mag_id, data) VALUES (?,?)",
                 (mag_id, json.dumps(data, ensure_ascii=False)), commit=True)
+
+    def issue_tags(self) -> dict[str, dict]:
+        """mag_id -> {theme, tags, source, version}."""
+        return {r["mag_id"]: {"theme": r["theme"], "tags": json.loads(r["tags"] or "[]"), "source": r["source"],
+                              "version": r["version"] or 0}
+                for r in self._q("SELECT * FROM issue_tags")}
+
+    def set_issue_tags(self, mag_id: str, theme: str, tags: list[str], source: str, version: int):
+        self._q("INSERT OR REPLACE INTO issue_tags (mag_id, theme, tags, source, version, updated) VALUES (?,?,?,?,?,?)",
+                (mag_id, theme, json.dumps(tags, ensure_ascii=False), source, version, time.time()), commit=True)
+
+    def clear_issue_tags(self, mag_id: str):
+        self._q("DELETE FROM issue_tags WHERE mag_id=?", (mag_id,), commit=True)
 
     def total_cost(self) -> float:
         r = self._q("SELECT COALESCE(SUM(cost),0) AS c FROM pages", one=True)

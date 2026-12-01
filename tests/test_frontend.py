@@ -318,3 +318,13 @@ def test_login_page_sets_a_password_from_a_link():
     out = run("bad")
     assert (out[1], out[2], out[3], out[4]) == ("", False, "登录", False) and out[5].startswith("这个链接用不了了")
     assert out[0] == [] and out[8][-1][0] == "/api/login"
+
+
+def test_shelf_has_topics():
+    """The shelf's left side (wide screens) and its topic chips (narrow ones), #/t/<topic>, the theme line."""
+    index, app, css = (WEB / "index.html").read_text(), APP.read_text(), (WEB / "style.css").read_text()
+    assert '<aside id="side" aria-label="书架分区"></aside>' in index
+    assert "const shelfTopic = ()" in app and "#\\/t\\/" in app and 'track("topic")' in app
+    assert '<div class="th">' in app and "series-about" in app
+    for rule in ("#side:not(:empty)", ".topic-grid", ".topic-chip", ".card .th"):
+        assert rule in css, rule

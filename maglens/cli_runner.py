@@ -14,6 +14,9 @@ concurrently. Progress is written to the shared SQLite DB (the web UI picks it u
     PAUSED    <title> p<n>: <reason> | <what happens next>
     ALL_DONE  done=<d>/<pages> cost=$<c>
 
+`--tags` asks, for every finished issue without them, for a theme line and a few tags for the shelf
+(maglens.tags): one call per issue, from what is already translated; nothing is read from the pages again.
+
 `--reflow` goes over the pages already translated instead: where running text was cut at the end of a
 column (see reflow.py) it asks, in a small call without images, how the paragraphs really go. The answers
 are kept in <data_dir>/reflow/ (REFLOW_START / REFLOW_DONE lines, progress in <data_dir>/reflow.json);
@@ -35,7 +38,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import library, prompts, reflow, render
+from . import library, prompts, reflow, render, tags
 from .config import load_config
 from .extract import coverage, finish_page, text_layer_usable
 from .store import Store
@@ -103,7 +106,9 @@ class Runner:
                       "concurrency": concurrency, "started": self.started}
         self.schema = json.dumps(prompts.PAGE_SCHEMA, ensure_ascii=False)
         self.reflow_schema = json.dumps(reflow.SCHEMA, ensure_ascii=False)
+        self.tags_schema = json.dumps(tags.SCHEMA, ensure_ascii=False)
         self.gone: set = set()      # `--reflow`: the pages dealt with in this run
+        self.tagged = 0             # issues given a theme line and tags (not pages: kept out of run_done)
 
     # ------------------------------------------------------------------ status
     def emit(self, line: str):
@@ -351,12 +356,64 @@ class Runner:
             mins, secs = divmod(int(time.time() - t0), 60)
             self.emit(f"MAG_DONE  {mag['title']} | done={done}/{mag['pages']} errors={len(errors)} "
                       f"cost=${self.run_cost - cost0:.2f} time={mins}:{secs:02d}")
+            self.tag_if_finished(mag)
         total = sum(1 for m in order for s in self.store.page_statuses(m["id"]).values() if s == "done")
         pages = sum(m["pages"] for m in order)
         self.write_status(state="stopped" if self.stop else "done", current=None, resume_at=None,
                           pause_reason=None, remaining_pages=self.remaining(order))
         self.emit(f"ALL_DONE  done={total}/{pages} cost=${self.run_cost:.2f}")
 
+
+    def tag_if_finished(self, mag: dict):
+        """A freshly finished issue gets its theme line and tags for the shelf right away (one more call), so a
+        new issue never shows up untagged. Best effort: a failure here leaves it to the next `--tags` run."""
+        full = next((m for m in self.store.magazines() if m["id"] == mag["id"]), None)
+        if self.stop or not full or not tags.todo(self.store, [full]):
+            return
+        errors: list = []
+        try:
+            self.page_worker(full, 0, errors, lambda m, _n: self.tag_issue(m))
+        except Exception as e:  # noqa: BLE001 - never worth stopping a translation run
+            errors.append(e)
+        if errors:  # (page_worker has tried three times)
+            self.emit(f"TAGS_FAIL {mag['title']} | no theme / tags yet: python -m maglens.cli_runner --tags")
+
+    def tag_issue(self, mag: dict):
+        """`--tags`: ask about one issue and keep the answer (a wrong one is asked again, as a failed page is)."""
+        work_root = self.cfg.data_dir / "cli_work"
+        work_root.mkdir(parents=True, exist_ok=True)
+        workdir = Path(tempfile.mkdtemp(prefix="tags_", dir=work_root))
+        try:
+            res = self.call_claude(workdir, tags.ask_text(mag, tags.material(self.store, mag)),
+                                   system=tags.SYSTEM, schema=self.tags_schema, tools="")
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        cost = float(res.get("total_cost_usd") or 0)
+        with self.lock:
+            self.run_cost += cost
+        ok = tags.check(res.get("structured_output"))
+        if not ok:  # the model answered (the call got through): a pause before it is over
+            err = PageError(f"tags not usable: {json.dumps(res.get('structured_output'), ensure_ascii=False)[:200]}")
+            err.answered = True
+            raise err
+        self.store.set_issue_tags(mag["id"], ok[0], ok[1], "model", tags.VERSION)
+        with self.lock:
+            self.tagged += 1
+        self.emit(f"TAGS      {mag['title'].strip()} | {ok[0]} | {'、'.join(ok[1])}")
+
+    def tag_all(self, order: list[dict]):
+        """`--tags`: every finished issue without a theme line and tags yet (maglens.tags.todo)."""
+        self.status_file = self.cfg.data_dir / "tags.json"    # not the translation's progress bar
+        full = {m["id"]: m for m in self.store.magazines()}  # with how many pages are done (finished issues only)
+        todo = tags.todo(self.store, [full[m["id"]] for m in order if m["id"] in full])
+        errors: list = []
+        self.write_status(state="running", remaining_pages=len(todo))
+        self.emit(f"TAGS_START issues={len(todo)}")
+        with ThreadPoolExecutor(self.concurrency) as pool:
+            for f in [pool.submit(self.page_worker, m, 0, errors, lambda m, _n: self.tag_issue(m)) for m in todo]:
+                f.result()
+        self.write_status(state="stopped" if self.stop else "done", remaining_pages=len(todo) - self.tagged)
+        self.emit(f"ALL_DONE  tagged={self.tagged}/{len(todo)} errors={len(errors)} cost=${self.run_cost:.2f}")
 
     def rejoin_all(self, order: list[dict]):
         """`--reflow`: ask about every finished page whose running text may have been cut."""
@@ -408,11 +465,13 @@ def main(argv=None):
     ap.add_argument("--only", nargs="*", help="只跑标题包含这些字样的杂志")
     ap.add_argument("--reflow", action="store_true",
                     help="不翻新页：检查已翻好的页里换栏时被切断的段落，把模型的回答存下来（之后用 python -m maglens.reflow 写进页面）")
+    ap.add_argument("--tags", action="store_true",
+                    help="不翻新页：给还没有主题和标签的已翻完的期各问一次（书架左边按标签找杂志；python -m maglens.tags 查看、手改）")
     ap.add_argument("--claude", default=shutil.which("claude") or "claude")
     a = ap.parse_args(argv)
 
     cfg = load_config(library_dir=a.dir, data_dir=a.data_dir, model=a.model)
-    store = Store(cfg.db_path, recover=not a.reflow)    # --reflow may run beside a translation batch
+    store = Store(cfg.db_path, recover=not (a.reflow or a.tags))    # these may run beside a translation batch
     mags = library.scan_all(cfg, store)
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
@@ -433,6 +492,8 @@ def main(argv=None):
 
     if a.reflow:
         return runner.rejoin_all(order)
+    if a.tags:
+        return runner.tag_all(order)
     runner.emit("ORDER     " + " > ".join(m["title"].strip() for m in order))
     runner.run(order)
 

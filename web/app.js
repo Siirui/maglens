@@ -101,7 +101,7 @@ async function route() {
   if (m) return openReader(m[1], m[2] ? +m[2] - 1 : await resumePage(m[1]));
   const n = location.hash.match(/^#\/news(?:\/(\d{4}-\d{2}-\d{2}))?/);
   if (n) return openNews(n[1] || null);
-  showShelf();
+  showShelf(true);   // #/ (every magazine) or #/t/<topic> (the issues with that tag)
 }
 
 // ---------------------------------------------------------------- reading sync
@@ -179,20 +179,24 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 window.addEventListener("pagehide", () => flushPos(true));
 
 // ---------------------------------------------------------------- shelf
-async function showShelf() {
+async function showShelf(byLink = false) {
+  // from one topic to another (a link: #/ <-> #/t/...) the shelf is already up: same data, not a new visit.
+  // Anything else that draws it again (rescan, ...) fetches afresh.
+  const moving = byLink && !$("#shelf").hidden && SH.data;
   $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = true; $("#shelf").hidden = false;
   $("#bar").classList.remove("reading");
   setTopNav("shelf");
   flushPos();  // coming back from the reader: save where it stopped right away
   dwellEnd();
-  const [lib, server, newsList] = await Promise.all([
+  const [lib, server, newsList] = moving ? SH.data : await Promise.all([
     api("/api/library"),
     loadServerPos(),
     api("/api/news").catch(() => ({ issues: [] })),
   ]);
+  SH.data = [lib, server, newsList];
   setUser(lib.user, lib.auth);
   renderShelfNewsBanner(newsList?.issues || []);
-  track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
+  if (!moving) track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
   inappHint();
   lib.magazines.sort(byIssue);
   const ready = lib.magazines.filter(m => m.available).length;
@@ -249,26 +253,79 @@ async function showShelf() {
       <div class="s">${why}</div>
     </div>`;
   };
-  $("#grid").innerHTML = series.length ? `
+  // topics (maglens.tags): each issue's tags. The shelf's left side (wide screens) lists the magazines and the
+  // topics by group, like the signs on a bookshelf; narrow screens keep the magazine stickers and get a row of
+  // topic chips under them. #/t/<topic> shows every issue with that tag, across magazines.
+  const openNow = lib.magazines.filter(canOpen);
+  const tagN = new Map();
+  for (const m of openNow) for (const t of m.tags || []) tagN.set(t, (tagN.get(t) || 0) + 1);
+  const topics = (lib.topics || []).map(([g, ts]) => [g, ts.filter(t => tagN.get(t))]).filter(([, ts]) => ts.length);
+  const topic = shelfTopic();
+  const topicLink = (t, cls) => `<a class="${cls}${t === topic ? " on" : ""}" href="#/t/${encodeURIComponent(t)}"
+    ${t === topic ? `aria-current="page"` : ""}>${esc(t)}<span class="n">${tagN.get(t)}</span></a>`;
+  $("#side").innerHTML = series.length ? `
+    <a class="side-all${topic ? "" : " on"}" href="#/"${topic ? "" : ` aria-current="page"`}>全部<span class="n">${openNow.length}</span></a>
+    <div class="side-k">杂志</div>
+    ${series.map((mags, i) => `<a class="side-mag" href="#/" data-to="ser-${i}">${esc(seriesName(mags[0]))}<span class="n">${mags.filter(canOpen).length || "—"}</span></a>`).join("")}
+    ${topics.length ? `<div class="side-k">主题</div>` + topics.map(([g, ts]) =>
+      `<div class="side-g">${esc(g)}</div>${ts.map(t => topicLink(t, "side-t")).join("")}`).join("") : ""}` : "";
+  const topicRow = topics.length ? `<div class="topic-nav" aria-label="按主题找">
+      <div class="mags-k">按主题找</div>
+      <div class="topics">${topic ? `<a class="topic-chip" href="#/">全部</a>` : ""}${topics.flatMap(([, ts]) => ts).map(t => topicLink(t, "topic-chip")).join("")}</div>
+    </div>` : "";
+  if (topic) {   // one topic: its issues, the magazines in the shelf's order, newest first within each
+    const hits = openNow.filter(m => (m.tags || []).includes(topic)).sort((a, b) => rank(a.series) - rank(b.series) || byIssue(a, b));
+    $("#grid").innerHTML = topicRow + `<section class="topic-view">
+      <div class="series-head topic-head">
+        <h2>${esc(topic)}</h2>
+        ${hits.length ? `<span class="sub">${hits.length} 期 · ${new Set(hits.map(m => m.series)).size} 种杂志</span>` : ""}
+        <a class="topic-back" href="#/">← 全部杂志</a>
+      </div>
+      ${hits.length ? `<div class="topic-grid">${hits.map(card).join("")}</div>`
+        : `<div class="empty">没有这个主题的杂志。<a href="#/">看全部杂志</a></div>`}
+    </section>`;
+  } else $("#grid").innerHTML = series.length ? `
     <nav class="mags" aria-label="杂志目录">
       <div class="mags-k">${series.length} 种杂志</div>
       <div class="chips">${series.map((mags, i) => `<button type="button" class="chip${mags.some(canOpen) ? "" : " soon"}"
         data-to="ser-${i}">${esc(seriesName(mags[0]))}<span class="n">${count(mags)}</span></button>`).join("")}</div>
-    </nav>` + series.map((mags, i) => `
+    </nav>` + topicRow + series.map((mags, i) => `
     <section class="series" id="ser-${i}">
       <div class="series-head">
         <h2>${esc(seriesName(mags[0]))}</h2>
         <span class="sub">${total(mags)} 期</span>
       </div>
+      ${lib.about?.[mags[0].series] ? `<p class="series-about">${esc(lib.about[mags[0].series])}</p>` : ""}
       <div class="issues">${mags.map(card).join("")}${moreCard(mags)}</div>
     </section>`).join("") : `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
   for (const c of document.querySelectorAll("#grid .card.more.lock")) {
     c.onclick = openUnlock;
     c.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openUnlock(); } };
   }
-  for (const b of document.querySelectorAll("#grid .chip"))
-    b.onclick = () => { track("chip"); document.getElementById(b.dataset.to)?.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  // a magazine's sticker (or its name on the left): its row. From a topic, back to every magazine first.
+  const toSeries = (id, how) => {
+    track(how);
+    if (shelfTopic()) { SH.scrollTo = id; location.hash = "#/"; return; }
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  for (const b of document.querySelectorAll("#grid .chip")) b.onclick = () => toSeries(b.dataset.to, "chip");
+  for (const a of document.querySelectorAll("#side .side-mag")) a.onclick = e => { e.preventDefault(); toSeries(a.dataset.to, "chip"); };
+  for (const a of document.querySelectorAll("#side .side-t, #grid .topic-chip")) a.onclick = () => { if (a.getAttribute("href") !== "#/") track("topic"); };
+  if (SH.scrollTo && !topic) {
+    document.getElementById(SH.scrollTo)?.scrollIntoView({ block: "start" });
+    SH.scrollTo = null;
+  } else if (topic && SH.topic !== topic) {   // a new topic: its title in view (not when the shelf just refreshes)
+    const top = $("#grid").getBoundingClientRect().top - $("#shelf").getBoundingClientRect().top + $("#shelf").scrollTop;
+    if ($("#shelf").scrollTop > top - 16) $("#shelf").scrollTo({ top: Math.max(0, top - 16) });
+  }
+  SH.topic = topic;
+  if (topic) $("#side .side-t.on")?.scrollIntoView({ block: "nearest" });
+  $("#grid .topic-chip.on")?.scrollIntoView({ block: "nearest", inline: "center" });
 }
+// #/t/<topic>: the shelf shows only that topic's issues
+const shelfTopic = () => { const t = location.hash.match(/^#\/t\/(.+)$/); try { return t ? decodeURIComponent(t[1]) : null; } catch { return null; } };
+// scrollTo: a magazine's row to bring into view once the shelf is drawn; data: what the shelf was drawn from
+const SH = { scrollTo: null, topic: null, data: null };
 
 // placeholders are known by name only (no pages here): a magazine with nothing translated yet
 const canOpen = m => m.available || (isAdmin() && !m.placeholder);
@@ -282,6 +339,7 @@ function card(m) {
       ${open ? `<img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">`
         : `<div class="ph">COMING SOON</div>`}
       <div class="t">${esc(issueName(m))}</div>
+      ${m.theme ? `<div class="th">${esc(m.theme)}</div>` : ""}
       <div class="s">${m.placeholder ? `${esc(seriesName(m))} · 即将上线` : cardLine(m)}</div>
       ${isAdmin() && !m.available && !m.placeholder ? `<div class="prog"><i style="width:${(100 * m.done / m.pages).toFixed(1)}%"></i></div>` : ""}
     </${open ? "a" : "div"}>`;

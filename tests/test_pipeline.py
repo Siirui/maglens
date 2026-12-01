@@ -166,7 +166,9 @@ def test_runner_translates_all_pages(tmp_path, pdf, capsys):
     out = capsys.readouterr().out
     assert "MAG_DONE" in out and "done=3/3" in out and "ALL_DONE" in out
     status = json.loads((tmp_path / "runner.json").read_text())
-    assert status["state"] == "done" and status["run_done"] == 2
+    assert status["state"] == "done" and status["run_done"] == 2        # pages: the tags are not one
+    # a finished issue gets its theme line and tags for the shelf right away (maglens.tags)
+    assert store.issue_tags()["x"]["theme"] == "古着大发现" and "TAGS      " in out
 
 
 @pytest.mark.parametrize("mode", ["limit", "limit_unflagged", "limit_then_notice"])

@@ -4,6 +4,14 @@ import json, os, sys
 from pathlib import Path
 
 mode = os.environ.get("FAKE_CLAUDE_MODE", "ok")
+if '"theme"' in sys.argv[sys.argv.index("--json-schema") + 1]:        # an issue's theme line and tags (--tags)
+    assert sys.argv[sys.argv.index("--tools") + 1] == "" and "--allowedTools" not in sys.argv, "no tools needed"
+    how = os.environ.get("FAKE_CLAUDE_TAGS", "ok")
+    answer = {"ok": {"theme": "古着大发现", "tags": ["美式休闲", "古着"]},
+              "bad": {"theme": "古着大发现", "tags": ["没有这个标签"]}}[how]
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.001,
+                      "structured_output": answer}, ensure_ascii=False))
+    sys.exit(0)
 if "paragraphs" in sys.argv[sys.argv.index("--json-schema") + 1]:      # the second look at cut paragraphs
     assert sys.argv[sys.argv.index("--tools") + 1] == "" and "--allowedTools" not in sys.argv, "no tools needed"
     assert not list(Path(".").iterdir()), "no images needed"

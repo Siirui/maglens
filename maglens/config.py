@@ -31,6 +31,7 @@ class Config:
     # people read them in the last shelf_days days (from the access log)
     shelf_first: list = field(default_factory=list)
     shelf_days: int = 30
+    shelf_about: dict = field(default_factory=dict)  # series -> one line under its name on the shelf
     mock: bool = False
     manual: bool = False  # don't process pages; results are written to the DB by hand
     extra: dict = field(default_factory=dict)
@@ -61,6 +62,9 @@ def load_config(path: Path | None = None, **overrides) -> Config:
     first = sh.get("first", [])
     if not isinstance(first, list) or not all(isinstance(x, str) for x in first):
         raise ValueError(f"config.toml 的 [shelf] first 要写成系列名的列表，比如 [\"popeye\", \"fudge\"]，现在是 {first!r}")
+    about = sh.get("about", {})
+    if not isinstance(about, dict) or not all(isinstance(v, str) for v in about.values()):
+        raise ValueError("config.toml 的 [shelf.about] 要写成 系列名 = \"一句介绍\"")
     days = sh.get("days", 30)
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 365:
         raise ValueError(f"config.toml 的 [shelf] days 要写成 1–365 的整数，现在是 {days!r}")
@@ -83,6 +87,7 @@ def load_config(path: Path | None = None, **overrides) -> Config:
         signup=bool(su.get("enabled", False)),
         shelf_first=list(dict.fromkeys(x.strip().lower() for x in first)),  # each once, in the order written
         shelf_days=days,
+        shelf_about={str(k).strip().lower(): v.strip() for k, v in about.items() if v.strip()},
     )
     for k, v in overrides.items():
         if v is None:

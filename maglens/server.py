@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool, StrictInt
 
-from . import analytics, guard, library, news, render
+from . import analytics, guard, library, news, render, tags
 from .reading import GuestReading, ReadingState
 from .auth import (BAD_NAME, COOKIE, INVITE_MAX, KNOWN_COOKIE, KNOWN_DAYS, ROLES, SESSION_DAYS, SETUP_DAYS, Auth,
                    AuthFileError, InviteError, hash_password, name_ok, verify_password, weak_password)
@@ -960,7 +960,14 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.get("/api/library")
     def get_library(request: Request):
         cards, more, order = shelf(request)
-        base = {"magazines": cards, "more": more, "order": order, "user": request.state.user, "auth": auth.enabled}
+        # what each issue is about (maglens.tags): a theme line on its card, tags for the shelf's topic list
+        tagged = store.issue_tags()
+        for c in cards:
+            t = tagged.get(c["id"])
+            if t and not c.get("placeholder"):
+                c["theme"], c["tags"] = t["theme"], list(t["tags"])
+        base = {"magazines": cards, "more": more, "order": order, "user": request.state.user, "auth": auth.enabled,
+                "topics": tags.GROUPS, "about": {s: cfg.shelf_about[s] for s in order if s in cfg.shelf_about}}
         if not is_admin(request):
             return base
         return {**base, "dir": str(cfg.library_dir), "mock": type(engine).__name__ == "MockEngine",

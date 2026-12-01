@@ -521,7 +521,7 @@ function behaviour(b) {
     <p class="bh-line">字号：${split(b.settings.fs, { 0: "小", 1: "中", 2: "大", 3: "特大" })} · 主屏幕 App：${split(b.settings.app, { true: "是", false: "否" })}</p>
     <p class="bh-line">翻页：滑动 ${num(b.turns.swipe)} · 按钮 ${num(b.turns.button)} · 键盘 ${num(b.turns.key)} 次</p>
     <p class="bh-line">用过的人：换模式 ${num(u.mode)} · 点读开关 ${num(u.tap)} · 字号 ${num(u.fs)} · 打开目录 ${num(u.toc_open)}（跳转 ${num(u.toc_jump)}） ·
-      书架贴纸 ${num(u.chip)} · 读完后「接着看」${num(u.end_next)} · 写了「想看」${num(u.wish)} · 点了「解锁全部」${num(u.unlock)} · 接着去注册 ${num(u.unlock_join)} · 关掉「在浏览器打开」提示 ${num(u.inapp_close)}</p></section>`;
+      书架贴纸 ${num(u.chip)} · 按主题找 ${num(u.topic)} · 读完后「接着看」${num(u.end_next)} · 写了「想看」${num(u.wish)} · 点了「解锁全部」${num(u.unlock)} · 接着去注册 ${num(u.unlock_join)} · 关掉「在浏览器打开」提示 ${num(u.inapp_close)}</p></section>`;
 }
 // page views per issue and per account, guests added up, the latest 429s
 function access(s) {
