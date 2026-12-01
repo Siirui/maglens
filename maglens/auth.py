@@ -77,35 +77,11 @@ _N, _R, _P = 2 ** 14, 8, 1
 # scrypt takes 16 MiB and tens of ms per call: at most this many at once, however many logins arrive together,
 # so a burst of login attempts can't run the server out of memory (the others wait their turn)
 _HASH_SLOTS = threading.BoundedSemaphore(4)
-# passwords people pick first, at least MIN_PASSWORD long (the shorter ones are refused anyway); see weak_password
-COMMON_PASSWORDS = frozenset("""
-12345678 123456789 1234567890 0123456789 87654321 987654321 9876543210 11111111 00000000 88888888 66666666 99999999
-12341234 12121212 11223344 12344321 123123123 147258369 159357456 147852369 123456aa 123456ab 123456abc
-password password1 password123 passw0rd p@ssw0rd iloveyou iloveyou1 qwertyui qwerty123 qwer1234 qwertyuiop
-asdfghjk asdfghjkl zxcvbnm1 zxcvbnm123 1qaz2wsx 1q2w3e4r 1q2w3e4r5t q1w2e3r4 qazwsxedc 1qazxsw2 qweasdzxc
-abcd1234 abc12345 abc123456 a1234567 a12345678 a123456789 aa123456 aa12345678 qq123456 qq5201314 admin123
-admin1234 administrator woaini1314 woaini520 wo5201314 5201314520 52013145 13145200 1314520520 iloveu1314
-woaini123 woaini12 aini1314 zhang123 wang1234 li123456 abcdefgh abcdefg1 a1b2c3d4 a1s2d3f4 welcome1 sunshine
-princess football baseball superman starwars whatever trustno1 letmein1 dragon123 monkey123 maglens maglens1
-maglens123 popeye123 popeye2026 brutus123
-""".split())
-
-
 def weak_password(pw: str, name: str = "") -> str | None:
-    """Why this password is too easy to guess (a message for the person picking it), or None.
-    Only checked when a password is set: the ones people already have keep working."""
+    """Why this password can't be used (a message for the person picking it), or None. Only a minimum length
+    (the user, 2026-12-01: 「对密码规则不用限制太严」). Checked when a password is set, everywhere."""
     if len(pw) < MIN_PASSWORD:
         return f"密码至少 {MIN_PASSWORD} 位"
-    low = pw.casefold()
-    if len(set(low)) <= 2:
-        return "密码太简单了：不要只用一两个字符"
-    steps = {ord(b) - ord(a) for a, b in zip(low, low[1:])}
-    if steps in ({1}, {-1}):
-        return "密码太简单了：不要用连着的数字或字母"
-    if low in COMMON_PASSWORDS:
-        return "这个密码太常见了，换一个"
-    if name and len(name) >= 3 and name_key(name) in name_key(pw):
-        return "密码里不要有用户名"
     return None
 
 

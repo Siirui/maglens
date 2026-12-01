@@ -1092,8 +1092,8 @@ def test_admin_manages_accounts_from_web(libdir, tmp_path):
     assert newbie.post("/api/login", json={"name": "小明", "password": "from-the-admin-1"}).status_code == 401
     # the link: whose account it is (they log in with that name), then the password, once
     assert newbie.post("/api/setup/check", headers=SH, json={"token": link["token"]}).json() == {"name": "小明"}
-    bad = newbie.post("/api/setup", headers=SH, json={"token": link["token"], "password": "12345678"})
-    assert bad.status_code == 400 and "简单" in bad.json()["detail"]                 # too easy to guess
+    bad = newbie.post("/api/setup", headers=SH, json={"token": link["token"], "password": "short"})
+    assert bad.status_code == 400 and "8 位" in bad.json()["detail"]                 # too short
     r = newbie.post("/api/setup", headers=SH, json={"token": link["token"], "password": "secret-123"})
     assert r.status_code == 200 and r.json()["user"]["name"] == "小明"
     assert newbie.get("/api/library").status_code == 200                            # logged in by it
@@ -2021,7 +2021,7 @@ def test_set_password_links(libdir, tmp_path):
     for t in (None, 5, "", "x" * 19, "x" * 65, tok[:-1] + ("A" if tok[-1] != "A" else "B")):
         assert c.post("/api/setup/check", headers=SH, json={"token": t}).status_code == 400, t
     assert c.post("/api/setup", headers=SH, json={"token": tok}).status_code == 400   # no password
-    assert c.post("/api/setup", headers=SH, json={"token": tok, "password": "lily-2026-x"}).status_code == 400  # has the name
+    assert c.post("/api/setup", headers=SH, json={"token": tok, "password": "1234567"}).status_code == 400  # 7: too short
 
     # a newer link (a reset before the first was used) replaces the older one
     tok2 = admin.post("/api/users/lily/password").json()["link"]["token"]
@@ -2081,7 +2081,7 @@ def test_owner_changes_their_password(twolib, tmp_path):
     assert change(t, "pw-t", "brand-new-9").status_code == 403                          # many people share it
     r = change(amy, "wrong-one", "brand-new-9")
     assert r.status_code == 401 and r.json()["detail"] == "当前密码不对"
-    assert change(amy, "pw-amy", "qwerty123").status_code == 400                        # too common
+    assert change(amy, "pw-amy", "short").status_code == 400                            # too short
     assert change(amy, "pw-amy", "pw-amy").status_code == 400
     assert change(amy, "pw-amy", "brand-new-9").status_code == 200
     assert amy.get("/api/library").status_code == 200                                  # still in here
@@ -2306,15 +2306,13 @@ def test_account_edits_with_an_unreadable_auth_file_are_503(libdir, tmp_path, mo
         assert r.status_code == 503 and "auth.json" in r.json()["detail"]
 
 
-def test_weak_passwords():
+def test_password_rule_is_only_a_minimum_length():
+    """The user (2026-12-01): 「对密码规则不用限制太严」 -- at least 8 characters, nothing more."""
     from maglens.auth import weak_password
-    for pw in ("short", "12345678", "87654321", "abcdefgh", "aaaaaaaa", "abababab", "Password1", "QWERTY123",
-               "woaini1314", "1q2w3e4r"):
-        assert weak_password(pw), pw
-    assert weak_password("lily-2026", "Lily") and weak_password("xlilyx99", "lily")
-    for pw in ("secret-123", "correct horse", "猫猫和狗狗都爱读杂志", "my-ab-9x"):
+    for pw in ("", "short", "1234567", "猫猫和狗狗都爱读"[:7]):
+        assert weak_password(pw) == "密码至少 8 位", pw
+    for pw in ("12345678", "woaini1314", "lily-2026", "aaaaaaaa", "猫猫和狗狗都爱读"):
         assert weak_password(pw, "lily") is None, pw
-    assert weak_password("ab-12345", "ab") is None             # a very short name isn't looked for
 
 
 def test_setup_and_created_in_auth_json(tmp_path):
@@ -2467,7 +2465,7 @@ def test_set_password_page_tries_dont_use_up_the_budget(libdir, tmp_path):
     c = TestClient(app)
     for _ in range(5):
         assert c.post("/api/setup/check", headers=SH, json={"token": tok}).status_code == 200
-        assert c.post("/api/setup", headers=SH, json={"token": tok, "password": "12345678"}).status_code == 400
+        assert c.post("/api/setup", headers=SH, json={"token": tok, "password": "short"}).status_code == 400
     assert [c.post("/api/setup/check", headers=SH, json={"token": "z" * 32}).status_code for _ in range(3)] == [400, 400, 429]
 
 
