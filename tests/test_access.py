@@ -2312,7 +2312,7 @@ def test_password_rule_is_only_a_minimum_length():
     for pw in ("", "short", "1234567", "猫猫和狗狗都爱读"[:7]):
         assert weak_password(pw) == "密码至少 8 位", pw
     for pw in ("12345678", "woaini1314", "lily-2026", "aaaaaaaa", "猫猫和狗狗都爱读"):
-        assert weak_password(pw, "lily") is None, pw
+        assert weak_password(pw) is None, pw
 
 
 def test_setup_and_created_in_auth_json(tmp_path):
@@ -2626,3 +2626,93 @@ def test_a_codes_batch_change_to_what_it_gives_already_changes_nothing(twolib, t
     assert (r["changed"], r["kept"], r["same"]) == ([], ["lily"], True)
     r = admin.post(f"/api/invites/{k}/scope", json={"trial": True}).json()
     assert (r["changed"], r["same"]) == (["lily"], False)
+
+
+def test_invite_codes_with_no_end_date(libdir, tmp_path, monkeypatch):
+    """A code can be made, or changed later, to have no end date: it then works until its places are used or it
+    is stopped. Its places and who signed up stay as they were. Also from the CLI."""
+    from maglens import users
+    app, _ = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    admin, amy, anon = TestClient(app), TestClient(app), TestClient(app)
+    login(admin, "boss"), login(amy, "amy")
+    k = admin.post("/api/invites", json={"max": 50, "days": 14, "trial": False, "code": "BETA2026"}).json()["new"]
+    sign = lambda name, ip: TestClient(app, client=(ip, 5000)).post(
+        "/api/register", headers=RH, json={"code": k, "name": name, "password": "secret-123"}).status_code
+    assert sign("lily", "198.51.100.80") == 200
+    inv = lambda r: next(i for i in r.json()["invites"] if i["code"] == k)
+
+    assert amy.post(f"/api/invites/{k}/expiry", json={"days": None}).status_code == 403
+    assert anon.post(f"/api/invites/{k}/expiry", json={"days": None}).status_code == 401
+    assert admin.post("/api/invites/NOPE1234/expiry", json={"days": None}).status_code == 404
+    for bad in ({"days": 0}, {"days": 366}):
+        assert admin.post(f"/api/invites/{k}/expiry", json=bad).status_code == 400, bad
+    for bad in ({"days": "30"}, {}, {"days": 1.5}):
+        assert admin.post(f"/api/invites/{k}/expiry", json=bad).status_code == 422, bad
+    r = admin.post(f"/api/invites/{k}/expiry", json={"days": None})
+    assert r.status_code == 200 and inv(r)["expires"] is None and inv(r)["max"] == 50 and inv(r)["used"] == ["lily"]
+    assert inv(r)["state"] == "可用" and inv(r)["trial"] is False
+
+    later = time.time() + 3 * 365 * 86400                                       # years later: still open
+    monkeypatch.setattr(time, "time", lambda: later)
+    assert app.state.auth.invite_open(app.state.auth.invites[k]) and TestClient(app).get("/api/me").json()["signup"] is True
+    monkeypatch.undo()
+    assert sign("mia", "198.51.100.81") == 200
+
+    r = admin.post(f"/api/invites/{k}/expiry", json={"days": 30})               # and back to a date
+    assert 29 * 86400 < inv(r)["expires"] - time.time() <= 30 * 86400
+    r = admin.post("/api/invites", json={"max": 5, "days": None})               # made with no end date
+    assert r.status_code == 200 and inv_of(r, r.json()["new"])["expires"] is None
+    assert admin.post("/api/invites", json={"max": 5, "days": 0}).status_code == 400
+    for bad in (True, "30", 1.5):                                                # true / false / numbers only
+        assert admin.post("/api/invites", json={"max": 5, "days": bad}).status_code == 422, bad
+
+    # the CLI (on the server: maglens.users invite-expiry BETA2026 --forever)
+    cfg_dir = ["--data-dir", str(tmp_path)]
+    users.main(cfg_dir + ["invite-expiry", "beta2026", "--forever"])
+    assert Auth.invite_no_end(Auth(tmp_path / "auth.json").invites[k])
+    users.main(cfg_dir + ["invite-expiry", k, "--days", "7"])
+    e = Auth(tmp_path / "auth.json").invites[k]
+    assert not Auth.invite_no_end(e) and 6 * 86400 < e["expires"] - time.time() <= 7 * 86400
+    with pytest.raises(SystemExit):
+        users.main(cfg_dir + ["invite-expiry", "NOPE1234", "--forever"])
+    assert Auth(tmp_path / "auth.json").invites[k]["max"] == 50
+
+
+def inv_of(r, code):
+    return next(i for i in r.json()["invites"] if i["code"] == code)
+
+
+def test_invite_with_no_end_date_in_auth_json(tmp_path):
+    """Stored as a date far off (2100), not null: code from before reads it as a plain date, so going back to an
+    older version never breaks auth.json."""
+    from maglens.auth import NO_END
+    f = tmp_path / "auth.json"
+    a = Auth(f)
+    a.set_user("boss", "pw-boss-123", "admin")
+    a.create_invite(3, None, code="FOREVER1")
+    raw = json.loads(f.read_text(encoding="utf-8"))
+    assert raw["invites"][0]["expires"] == NO_END and isinstance(NO_END, int) and NO_END > time.time() + 70 * 365 * 86400
+    assert Auth(f).invite_open(Auth(f).invites["FOREVER1"])
+    raw["invites"][0]["expires"] = None                                         # null was never a format: refused
+    f.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError):
+        Auth(f)
+    del raw["invites"][0]["expires"]                                             # missing: refused too
+    f.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError):
+        Auth(f)
+
+
+def test_cli_says_when_auth_json_cant_be_read(tmp_path, monkeypatch):
+    from maglens import users
+    from maglens.auth import AuthFileError
+    a = Auth(tmp_path / "auth.json")
+    a.set_user("boss", "pw-boss-123", "admin")
+    a.create_invite(50, 14, code="BETA2026")
+
+    def broken(self, change):
+        raise AuthFileError("auth.json 读取失败，没有保存：先修好它")
+    monkeypatch.setattr(Auth, "_commit", broken)
+    with pytest.raises(SystemExit) as e:
+        users.main(["--data-dir", str(tmp_path), "invite-expiry", "BETA2026", "--forever"])
+    assert "auth.json" in str(e.value.code)                                   # a message, not a traceback

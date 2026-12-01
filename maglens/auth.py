@@ -15,7 +15,9 @@ old guest sessions stay dead: see `guest_epoch`) lets anyone in without an accou
 browser gets its own signed guest session ("游客·" + 12 hex digits, not stored here) with trial-account rights.
 Turning it off ends every guest session at once.
 
-`"invites"`: invite codes made on the 用户 page (how many may sign up with each, until when, a note, who did).
+`"invites"`: invite codes made on the 用户 page (how many may sign up with each, until when (`"expires"`; a code
+with no end date has NO_END, a time far off, so code from before that idea reads it as a plain date and a
+rollback is safe), a note, who did).
 Signing up with one makes a reader with trial rights, or, with a code made with `"trial": false`, a reader
 who may open every issue; the admin can change either afterwards. The account keeps the code it came by
 (`"invite"`): it is one person's own, unlike a trial account the admin made to hand around.
@@ -72,12 +74,13 @@ INVITE_LEN = 8
 INVITE_CODE = re.compile(r"[A-Z0-9]{4,16}")  # a code the admin makes up (as norm_code leaves it): short enough to type from a note
 BAD_CODE = "邀请码 4–16 位，只能用英文字母和数字"
 SETUP_DAYS = 7  # a set-your-password link works this long, once
+NO_END = 4102444800  # 2100-01-01 UTC: an invite code's "expires" when it has no end date (see invite_no_end)
 NO_PASSWORD = "!"  # a "hash" starting with this matches no password: the account waits for its setup link
 _N, _R, _P = 2 ** 14, 8, 1
 # scrypt takes 16 MiB and tens of ms per call: at most this many at once, however many logins arrive together,
 # so a burst of login attempts can't run the server out of memory (the others wait their turn)
 _HASH_SLOTS = threading.BoundedSemaphore(4)
-def weak_password(pw: str, name: str = "") -> str | None:
+def weak_password(pw: str) -> str | None:
     """Why this password can't be used (a message for the person picking it), or None. Only a minimum length
     (the user, 2026-12-01: 「对密码规则不用限制太严」). Checked when a password is set, everywhere."""
     if len(pw) < MIN_PASSWORD:
@@ -549,8 +552,9 @@ class Auth:
 
     # invites -------------------------------------------------------------
 
-    def create_invite(self, max_uses: int, days: int, note: str = "", trial: bool = True, code: str = "") -> dict:
-        """A new code. `trial`: who signs up with it is a trial reader (False: may open every issue).
+    def create_invite(self, max_uses: int, days: int | None, note: str = "", trial: bool = True, code: str = "") -> dict:
+        """A new code, valid `days` days (None: with no end date, until its places are used or it is stopped).
+        `trial`: who signs up with it is a trial reader (False: may open every issue).
         `code`: one the admin made up instead of a random one. Raises InviteError when that one cannot be
         used (the message is for the admin), KeyError when it is there already."""
         want = norm_code(code)
@@ -565,9 +569,21 @@ class Auth:
                 code = "".join(secrets.choice(INVITE_ALPHABET) for _ in range(INVITE_LEN))
             now = int(time.time())
             inv = {"code": code, "note": note.strip()[:INVITE_NOTE], "max": int(max_uses), "used": [],
-                   "expires": now + int(days) * 86400, "disabled": False, "created": now, "trial": bool(trial)}
+                   "expires": NO_END if days is None else now + int(days) * 86400, "disabled": False, "created": now,
+                   "trial": bool(trial)}
             self.invites[code] = inv
             return dict(inv)
+        return self._commit(change)
+
+    def set_invite_expiry(self, code: str, days: int | None) -> bool:
+        """Valid `days` more days from now, or with no end date (None); its places stay as they are. False if
+        there is no such code."""
+        def change():
+            inv = self.find_invite(code)
+            if not inv:
+                return False
+            inv["expires"] = NO_END if days is None else int(time.time()) + int(days) * 86400
+            return True
         return self._commit(change)
 
     def set_invite_disabled(self, code: str, disabled: bool) -> bool:
@@ -618,6 +634,11 @@ class Auth:
         return ("已停用" if inv["disabled"] else "已用完" if len(inv["used"]) >= inv["max"]
                 else "已过期" if now >= inv["expires"] else "可用")
 
+    @staticmethod
+    def invite_no_end(inv: dict) -> bool:
+        """A code with no end date (made or changed that way): open until its places are used or it is stopped."""
+        return inv["expires"] >= NO_END
+
     def check_signup(self, code: str, name: str) -> dict:
         """Would this sign-up work right now? Raises InviteError. Cheap: run it before hashing a password."""
         if not name_ok(name):
@@ -638,7 +659,7 @@ class Auth:
         made that way. Raises InviteError (message for the person).
         Pass `pw_hash` (from hash_password, done outside any lock) to keep the slow part out of the caller's lock."""
         if pw_hash is None:
-            if why := weak_password(password or "", name):  # same rule as the API, for any caller
+            if why := weak_password(password or ""):  # same rule as the API, for any caller
                 raise InviteError(why)
             self.check_signup(code, name)  # wrong codes and taken names never cost a password hash
             pw_hash = hash_password(password)

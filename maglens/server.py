@@ -20,7 +20,7 @@ from typing import Any
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, StrictInt
 
 from . import analytics, guard, library, news, render
 from .reading import GuestReading, ReadingState
@@ -107,7 +107,7 @@ _PROMO = re.compile(r"我读网|wodu|阿静杂志|资源站|资源库|站长|推
 class NewInvite(BaseModel):
     """Body of POST /api/invites."""
     max: int = 10      # how many may sign up with it
-    days: int = 14     # valid for
+    days: StrictInt | None = 14  # valid for; null: no end date (until the places are used, or it is stopped)
     note: str = ""     # e.g. 「小红书第一篇」
     trial: StrictBool = True   # who signs up is a trial reader; false: may open every issue
     code: str = ""     # a code of the admin's own (4-16 letters and digits) instead of a random one
@@ -128,6 +128,10 @@ class InviteSwitch(BaseModel):
 
 class InviteScope(BaseModel):
     trial: StrictBool
+
+
+class InviteExpiry(BaseModel):
+    days: StrictInt | None   # more days from now; null: no end date
 
 
 class SharedSwitch(BaseModel):
@@ -439,8 +443,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.post("/api/setup")
     def setup_password(request: Request, token: Any = Body(None), password: Any = Body(None)):
         from_login_page(request, "setup")
-        u = setup_target(request, token)
-        check_password(password, u["name"])
+        setup_target(request, token)  # a link that works (or 400 / 429)
+        check_password(password)
         pw_hash = hash_password(password)  # slow: outside the lock
         try:
             user = auth.use_setup(token, pw_hash)
@@ -483,7 +487,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if not isinstance(old, str) or not isinstance(new, str):
             raise HTTPException(400, "请填写当前密码和新密码")
         name = user["name"]
-        check_password(new, name)
+        check_password(new)
         if new == old:
             raise HTTPException(400, "新密码和当前密码一样")
         held = take_try(request, name, known=True)  # logged in on this browser: its IP's count still applies
@@ -569,7 +573,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(409, "已经登录了，先退出再注册新账号")
         ip = guard.client_key(client_ip(request))
         name = name.strip()
-        check_password(password, name)  # typos in the form don't count as attempts below
+        check_password(password)  # typos in the form don't count as attempts below
         if not name_ok(name):
             raise HTTPException(400, BAD_NAME)
         if over := app.state.limiter.hit([("register_try_ip", (ip,))]):  # every real try: codes can't be guessed
@@ -615,8 +619,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.post("/api/invites")
     def invites_add(request: Request, body: NewInvite):
         accounts(request)
-        if not (1 <= body.max <= INVITE_MAX and 1 <= body.days <= 365):
-            raise HTTPException(400, f"名额 1–{INVITE_MAX} 个，有效期 1–365 天")
+        if not (1 <= body.max <= INVITE_MAX and (body.days is None or 1 <= body.days <= 365)):
+            raise HTTPException(400, f"名额 1–{INVITE_MAX} 个，有效期 1–365 天（或者不限期）")
         try:
             new = auth.create_invite(body.max, body.days, body.note, body.trial, body.code)
         except InviteError as e:  # a code of the admin's own that can't be one
@@ -629,6 +633,16 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def invites_switch(code: str, request: Request, body: InviteSwitch):
         accounts(request)
         if not auth.set_invite_disabled(code, body.disabled):
+            raise HTTPException(404, "没有这个邀请码")
+        return account_list()
+
+    @app.post("/api/invites/{code}/expiry")
+    def invites_expiry(code: str, request: Request, body: InviteExpiry):
+        """Valid N more days from now, or with no end date (days: null). Its places and who signed up stay."""
+        accounts(request)
+        if body.days is not None and not 1 <= body.days <= 365:
+            raise HTTPException(400, "有效期 1–365 天（或者不限期）")
+        if not auth.set_invite_expiry(code, body.days):
             raise HTTPException(404, "没有这个邀请码")
         return account_list()
 
@@ -677,7 +691,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     def account_list():
         now = time.time()
-        invites = [{**i, "used": list(i["used"]), "open": Auth.invite_open(i, now), "state": Auth.invite_state(i, now)}
+        invites = [{**i, "used": list(i["used"]), "open": Auth.invite_open(i, now), "state": Auth.invite_state(i, now),
+                    "expires": None if Auth.invite_no_end(i) else i["expires"]}  # the page shows null as 不限期
                    for i in reversed(sorted(auth.invites.values(), key=lambda i: i["created"]))]  # newest first, also in one second
         if not cfg.signup:
             invites = []  # no sign-up page: nothing to manage
@@ -703,14 +718,14 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "请选择要开放的杂志")
         return sorted(set(mags))
 
-    def check_password(pw, name: str = ""):
+    def check_password(pw):
         if not isinstance(pw, str):
             raise HTTPException(400, "请填写密码")
         try:
             pw.encode()
         except UnicodeEncodeError:  # a lone surrogate (JSON allows "\ud800"): can't be hashed
             raise HTTPException(400, "密码里有不能用的字符")
-        if why := weak_password(pw, name):
+        if why := weak_password(pw):
             raise HTTPException(400, why)
 
     def existing(name: str) -> dict:

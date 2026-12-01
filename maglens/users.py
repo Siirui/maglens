@@ -7,6 +7,8 @@
     python -m maglens.users scope trial 387f45a7acf6    # reader may only open these issue ids
     python -m maglens.users scope trial                 # every issue again
     python -m maglens.users shared trial on              # password posted publicly (the 小红书 trial account)
+    python -m maglens.users invite-expiry BETA2026 --forever  # an existing code with no end date (places stay)
+    python -m maglens.users invite-expiry BETA2026 --days 30  # valid 30 more days from now
     python -m maglens.users list
 """
 from __future__ import annotations
@@ -15,15 +17,15 @@ import argparse
 import getpass
 import sys
 
-from .auth import BAD_NAME, ROLES, Auth, name_ok, weak_password
+from .auth import BAD_NAME, ROLES, Auth, AuthFileError, name_ok, weak_password
 from .config import load_config
 from .reading import ReadingState
 
 
-def _ask_password(name: str = "") -> str:
+def _ask_password() -> str:
     while True:
         pw = getpass.getpass("密码: ")
-        if why := weak_password(pw, name):
+        if why := weak_password(pw):
             print(why + "。")
             continue
         if pw != getpass.getpass("再输一次: "):
@@ -32,7 +34,21 @@ def _ask_password(name: str = "") -> str:
         return pw
 
 
+def _invite_line(inv: dict) -> str:
+    import time
+    until = "不限期" if Auth.invite_no_end(inv) else "到 " + time.strftime("%Y-%m-%d %H:%M", time.localtime(inv["expires"]))
+    return (f"{inv['code']}\t{Auth.invite_state(inv)}\t{len(inv['used'])} / {inv['max']} 人\t{until}\t"
+            + ("试读" if inv.get("trial", True) else "全部杂志") + (f"\t{inv['note']}" if inv.get("note") else ""))
+
+
 def main(argv=None):
+    try:
+        _main(argv)
+    except AuthFileError as e:  # auth.json unreadable right now: say so, no traceback, nothing saved
+        sys.exit(str(e))
+
+
+def _main(argv=None):
     ap = argparse.ArgumentParser(description="管理 MagLens 账号")
     ap.add_argument("--data-dir", help="数据目录（默认读 config.toml，部署时指向 dist 目录）")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -51,6 +67,12 @@ def main(argv=None):
     sh = sub.add_parser("shared", help="公用账号：on 密码会公开发出去（进度存在各自浏览器、不能改密码、输错不锁）/ off 一个人的")
     sh.add_argument("name")
     sh.add_argument("state", choices=["on", "off"])
+    iv = sub.add_parser("invite-expiry", help="只改已有邀请码的有效期（码在「用户」页里建）：--forever 不限期 / "
+                                              "--days N 从现在起再 N 天；名额不变")
+    iv.add_argument("code")
+    when = iv.add_mutually_exclusive_group(required=True)
+    when.add_argument("--forever", action="store_true", help="不限期：名额用完或者停用才失效")
+    when.add_argument("--days", type=int, help="从现在起再这么多天（1–365）")
     g = sub.add_parser("guest", help="游客访问：on 开（登录页出现「先随便看看」）/ off 关（所有游客立刻退出）")
     g.add_argument("state", choices=["on", "off"])
     args = ap.parse_args(argv)
@@ -63,14 +85,14 @@ def main(argv=None):
         mags, trial = (old.get("mags"), old.get("trial", False)) if reader else (None, False)
         if args.name not in auth.users and not name_ok(args.name):  # before asking for a password
             sys.exit(BAD_NAME)
-        auth.set_user(args.name, _ask_password(args.name), args.role, mags, trial)
+        auth.set_user(args.name, _ask_password(), args.role, mags, trial)
         print(f"已保存 {args.name}（{args.role}） → {auth.path}" + ("，仍然是试读账号" if trial else
               "" if mags is None else f"，仍然只能看：{' '.join(mags) or '（无）'}"))
     elif args.cmd == "passwd":
         if args.name not in auth.users:
             sys.exit(f"没有这个账号：{args.name}")
         u = auth.users[args.name]
-        auth.set_user(args.name, _ask_password(args.name), u["role"], u.get("mags"), u.get("trial", False))
+        auth.set_user(args.name, _ask_password(), u["role"], u.get("mags"), u.get("trial", False))
         print("密码已更新")
     elif args.cmd == "remove":
         if auth.remove_user(args.name):
@@ -86,6 +108,12 @@ def main(argv=None):
         except ValueError as e:
             sys.exit(str(e))
         print(f"{args.name} 现在是" + ("公用账号" if args.state == "on" else "一个人的账号"))
+    elif args.cmd == "invite-expiry":
+        if args.days is not None and not 1 <= args.days <= 365:
+            sys.exit("有效期 1–365 天，或者用 --forever")
+        if not auth.set_invite_expiry(args.code, None if args.forever else args.days):
+            sys.exit(f"没有这个邀请码：{args.code}")
+        print(_invite_line(auth.find_invite(args.code)))
     elif args.cmd == "guest":
         if not auth.users:
             sys.exit("还没有账号：先 add 一个管理员，游客模式才有意义")
@@ -115,6 +143,10 @@ def main(argv=None):
         for u in auth.users.values():
             scope = "试读（每种最新几期）" if u.get("trial") else "全部" if u.get("mags") is None else " ".join(u["mags"]) or "（无）"
             print(f"{u['name']}\t{u['role']}\t{scope}" + ("\t公用" if Auth.is_shared(u) else ""))
+        if auth.invites:
+            print("\n邀请码：")
+            for inv in sorted(auth.invites.values(), key=lambda i: i["created"]):
+                print("  " + _invite_line(inv))
         if cfg.db_path.exists():
             from .store import Store
             print("\n杂志 id：")

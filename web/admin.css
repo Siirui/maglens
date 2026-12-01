@@ -97,6 +97,12 @@ button.danger { background: var(--red); border-color: var(--hard); color: var(--
 .inv-row.off .inv-state { color: var(--ink3); background: transparent; border-color: var(--line); }
 .inv-note { color: var(--ink2); }
 .inv-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.inv-when { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding-top: 6px; font-size: 12.5px;
+  color: var(--ink2); }
+.inv-when input[type=number] { width: 72px; }
+.inv-when label { display: flex; align-items: center; gap: 4px; }
+.inv-when small { color: var(--ink3); }
+.inv-add input[type=checkbox], .inv-when input[type=checkbox] { width: 16px; height: 16px; accent-color: var(--red); }
 .inv-acts button { font-size: 12.5px; padding: 4px 10px; }
 .inv-none { padding: 18px 14px; font-size: 13px; color: var(--ink3); text-align: center; }
 .guest-sw { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; line-height: 1.6; cursor: pointer; }

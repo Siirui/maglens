@@ -62,7 +62,8 @@ window.addEventListener("hashchange", route);
 
 // ================================================================ 用户
 // U.act: per account, from the access log (slower, fetched once): last_seen, views (this week), joined
-const U = { list: [], act: {}, actOk: false, mags: [], invites: [], me: "", loaded: false, open: null, confirm: null, shown: 100 };
+const U = { list: [], act: {}, actOk: false, mags: [], invites: [], me: "", loaded: false, open: null, confirm: null, shown: 100,
+  editWhen: null, when: null };   // the invite code whose 改有效期 form is open, and what is typed in it
 const ROLE_ZH = { reader: "读者", admin: "管理员" };
 const PAGE = 100;   // rows drawn at a time
 
@@ -324,7 +325,7 @@ function drawInvites() {
     return `<div class="inv-row${i.open ? "" : " off"}" data-code="${esc(i.code)}">
       <code class="inv-code">${esc(i.code)}</code>
       <span class="inv-state">${esc(i.state)}</span>
-      <span>${i.used.length} / ${i.max} 人 · 到 ${esc(day(i.expires * 1000))} · ${i.trial ? "试读" : "全部杂志"}</span>
+      <span>${i.used.length} / ${i.max} 人 · ${i.expires == null ? "不限期" : `到 ${esc(day(i.expires * 1000))}`} · ${i.trial ? "试读" : "全部杂志"}</span>
       ${i.note ? `<span class="inv-note">${esc(i.note)}</span>` : ""}
       <span class="grow"></span>
       <span class="inv-acts">
@@ -332,21 +333,47 @@ function drawInvites() {
         <button type="button" data-act="link">复制链接</button>
         ${i.used.some(alive) ? `<button type="button" data-act="who">看这批人</button>` : ""}
         <button type="button" data-act="scope" class="${c ? "warn" : ""}">${c ? `确认：${people} 人和以后注册的都改成${to}` : `改成${to}`}</button>
+        <button type="button" data-act="when">改有效期</button>
         <button type="button" data-act="${i.disabled ? "enable" : "disable"}">${i.disabled ? "启用" : "停用"}</button>
       </span>
+      ${U.editWhen === i.code ? whenForm(i) : ""}
     </div>`;
   }).join("") : `<div class="inv-none">还没有邀请码。</div>`;
+}
+// a code's 改有效期 form: starts at what the code has now (days left, or 不限期); what the admin types is kept in
+// U.when, so redrawing the list (another action, a confirm) doesn't put it back
+function whenForm(i) {
+  const left = i.expires == null ? 14 : Math.min(365, Math.max(1, Math.ceil((i.expires * 1000 - Date.now()) / 864e5)));
+  const w = U.when || { days: left, forever: i.expires == null };
+  return `<span class="inv-when">从现在起 <input type="number" min="1" max="365" data-in="days" value="${esc(w.days)}"${w.forever ? " disabled" : ""}> 天
+    <label><input type="checkbox" data-in="forever"${w.forever ? " checked" : ""}> 不限期</label>
+    <button type="button" data-act="when-save" class="primary">保存</button><button type="button" data-act="when-cancel">取消</button>
+    <small>名额和已经注册的人都不变</small></span>`;
 }
 $("#inv-add").onclick = async () => {
   try {
     const j = await api("/api/invites", "POST", { max: parseInt($("#inv-max").value, 10) || 0,
-      days: parseInt($("#inv-days").value, 10) || 0, note: $("#inv-note").value,
+      days: $("#inv-forever").checked ? null : parseInt($("#inv-days").value, 10) || 0, note: $("#inv-note").value,
       trial: $("#inv-scope").value === "trial", code: $("#inv-code").value });
     setUsers(j);
     $("#inv-note").value = $("#inv-code").value = "";
     say($("#inv-msg"), `已生成邀请码 ${j.new}，现在就能用它注册`);
   } catch (err) { say($("#inv-msg"), err.message, true); }
 };
+// 不限期 greys the days box out; also at load (a browser may bring the tick back on reload without a change event)
+$("#inv-forever").onchange = () => { $("#inv-days").disabled = $("#inv-forever").checked; };
+$("#inv-forever").onchange();
+// a code's 改有效期 form: keep what is typed (U.when), grey the days out under 不限期, Enter saves
+$("#inv-list").addEventListener("input", e => {
+  const row = e.target.closest(".inv-row");
+  if (!e.target.dataset.in || !row) return;
+  U.when = { days: $("[data-in=days]", row).value, forever: $("[data-in=forever]", row).checked };
+  $("[data-in=days]", row).disabled = U.when.forever;
+});
+$("#inv-list").addEventListener("keydown", e => {
+  if (e.target.dataset.in !== "days" || e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
+  e.preventDefault(); $("[data-act=when-save]", e.target.closest(".inv-row")).click();
+});
 for (const id of ["#inv-max", "#inv-days", "#inv-code", "#inv-note"])
   $(id).onkeydown = e => {
     if (e.key !== "Enter" || e.isComposing || e.keyCode === 229) return;
@@ -360,6 +387,22 @@ $("#inv-list").onclick = async e => {
     const text = what === "code" ? code : inviteLink(code), label = what === "code" ? "邀请码" : "链接";
     try { await navigator.clipboard.writeText(text); say($("#inv-msg"), `已复制 ${code} 的${label}`); }
     catch { say($("#inv-msg"), `复制失败，${label}是：${text}`, true); }
+    return;
+  }
+  if (what === "when" || what === "when-cancel") {   // the small form under the row: N more days, or no end date
+    U.editWhen = what === "when" && U.editWhen !== code ? code : null; U.when = null; drawInvites();
+    return;
+  }
+  if (what === "when-save") {
+    const row = b.closest(".inv-row"), forever = $("[data-in=forever]", row).checked;
+    try {
+      setUsers(await api(`/api/invites/${encodeURIComponent(code)}/expiry`, "POST",
+        { days: forever ? null : parseInt($("[data-in=days]", row).value, 10) || 0 }));
+      U.editWhen = null; U.when = null; drawInvites();
+      const inv2 = U.invites.find(i => i.code === code);
+      say($("#inv-msg"), forever ? `${code} 现在不限期：名额用完或者停用才失效`
+        : inv2?.expires ? `${code} 现在到 ${day(inv2.expires * 1000)} 为止` : `${code} 的有效期改好了`);
+    } catch (err) { say($("#inv-msg"), err.message, true); }
     return;
   }
   if (what === "who") {
