@@ -490,6 +490,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     raw_dir = project_root / "out" / slug / "raw" / "nano_banana"
 
     out_dir = wardrobe_dir / slug
+    new_parent = not wardrobe_dir.exists()             # a failed first import leaves no empty wardrobe/ behind
     out_dir.mkdir(parents=True, exist_ok=True)
     before = load_episode(wardrobe_dir, slug)          # what readers see now: left alone if this import fails
     existed = {f.name for f in out_dir.iterdir()}      # a failed import takes away only files it made
@@ -529,7 +530,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         characters_out: list[dict[str, Any]] = []
         for cid_raw, cdata in ep_yaml["characters"].items():
             if not isinstance(cid_raw, str):   # 007: or yes: read as a number / true by yaml
-                warn(f"{cid_raw}：角色名要加引号写成文字（比如 '{cid_raw}'），这个角色先跳过")
+                warn(f"{cid_raw}：yaml 把这个角色名读成了数字或是非，照原样加上引号再导入，这个角色先跳过")
                 continue
             cid = cid_raw.strip().lower()
             if not valid_slug(cid):
@@ -547,6 +548,9 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             looks_out: list[dict[str, Any]] = []
             for n, look in enumerate(cdata["looks"], 1):
                 if not isinstance(look, dict):
+                    continue
+                if look.get("id") is not None and not isinstance(look["id"], str):
+                    warn(f"{cid} 的第 {n} 套造型：yaml 把 id 读成了数字或是非，照原样加上引号再导入，先跳过")
                     continue
                 lid_raw = str(look.get("id") or "").strip()
                 lid = lid_raw.lower()
@@ -638,9 +642,9 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         for f in [out_dir / n for n in kept_imgs - existed] + list(out_dir.glob("*.tmp")):
             with contextlib.suppress(OSError):
                 f.unlink(missing_ok=True)
-        if not before:
+        for d in ([out_dir] if not before else []) + ([wardrobe_dir] if new_parent else []):
             with contextlib.suppress(OSError):
-                out_dir.rmdir()   # only if nothing else is in it
+                d.rmdir()   # only if nothing else is in it
         raise
     tmp_meta.replace(out_dir / "episode.json")
 

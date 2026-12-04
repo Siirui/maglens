@@ -2247,7 +2247,9 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     good = (w_dir / "film1" / "episode.json").read_text(encoding="utf-8")
     (w_dir / "film1" / "episode.json").write_text('{"film": {}}', encoding="utf-8")
     (stickers / "figure_ann_day.png").rename(stickers / "moved.png")
-    (ep_dir / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look, encoding="utf-8")
+    Image.new("RGBA", (200, 300), (200, 10, 10, 255)).save(stickers / "cover.png")   # a picture not there yet
+    (ep_dir / "episode.yaml").write_text(head + "cover: cover\ncharacters:\n  ann:\n    name: Ann\n" + look,
+                                         encoding="utf-8")
     with pytest.raises(ValueError):
         wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
     assert sorted(f.name for f in (w_dir / "film1").iterdir()) == on_disk
@@ -2256,10 +2258,10 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
 
     # A character key yaml reads as a number is reported, not looked up under another name.
     warned.clear()
-    (ep_dir / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look + "  007:\n    name: Bond\n" + look,
-                                         encoding="utf-8")
+    (ep_dir / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look
+                                         + "      - id: 007\n  007:\n    name: Bond\n" + look, encoding="utf-8")
     wardrobe.import_episode(ep_dir, w_dir, warn=warned.append)
-    assert any("加引号" in w for w in warned)
+    assert sum("加上引号" in w for w in warned) == 2
 
     # A first import that does not pass leaves nothing behind.
     other = proj / "episodes" / "film2"
@@ -2268,6 +2270,9 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     with pytest.raises(ValueError):
         wardrobe.import_episode(other, w_dir, warn=lambda m: None)
     assert not (w_dir / "film2").exists()
+    with pytest.raises(ValueError):                    # into a data dir with no wardrobe yet: none is left
+        wardrobe.import_episode(other, tmp_path / "fresh" / "wardrobe", warn=lambda m: None)
+    assert not (tmp_path / "fresh" / "wardrobe").exists()
 
     # Export: the episode is copied; once it is taken away from the data dir, it leaves the export too.
     dist = tmp_path / "dist" / "wardrobe"
