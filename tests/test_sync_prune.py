@@ -343,3 +343,96 @@ def test_reimported_issue_keeps_its_old_pictures_until_a_later_sync(tmp_path):
     _a_day_passes(tmp_path)
     assert "删掉 1 个" in sync()
     assert pictures() == {third}
+
+
+# ------------------------------------------------------------------ film wardrobe
+WARDROBE = ("# >>> prune-wardrobe", "# <<< prune-wardrobe")
+
+
+def _wardrobe_prune(tmp_path: Path, fail: str = "", rc: int = 255) -> subprocess.CompletedProcess:
+    env = _stand_ins(tmp_path)
+    env.update(SSH_FAIL=fail, SSH_RC=str(rc))
+    return _bash(_part(*WARDROBE), env)
+
+
+def _episode(folder: Path, images: list[str], files: list[str] | None = None) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "episode.json").write_text(json.dumps({"slug": folder.name, "cover": images[0], "images": images}))
+    for name in images if files is None else files:
+        (folder / name).write_bytes(b"x")
+
+
+def _made_up_wardrobe(tmp_path: Path) -> tuple[Path, Path]:
+    server, dist = tmp_path / "server" / "wardrobe", tmp_path / "dist" / "wardrobe"
+    _episode(dist / "ouatih", ["fig_a1.webp"])
+    (dist / "half").mkdir(parents=True)                                       # an export folder without episode.json
+    _episode(server / "ouatih", ["fig_a1.webp", "still_b2.webp"],              # still named by the server's episode.json
+             ["fig_a1.webp", "still_b2.webp", "fig_old.webp", "odd name.webp", "note.txt"])
+    (server / "ouatih" / "sub").mkdir()
+    (server / "ouatih" / "sub" / "deep.webp").write_bytes(b"x")
+    _episode(server / "gone-ep", ["fig_x.webp"])                               # taken out of the export
+    _episode(server / "half", ["fig_h.webp"], ["fig_h.webp", "fig_h_old.webp"])
+    _episode(server / "Not_A_Slug", ["fig_n.webp"])                            # no name an import gives
+    (server / "stray.webp").write_bytes(b"x")
+    return server, dist
+
+
+def test_sync_prunes_wardrobe_episodes_and_pictures_the_export_no_longer_has(tmp_path):
+    server, _ = _made_up_wardrobe(tmp_path)
+    before = _files(server)
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "删掉 1 期、1 张图，另有 1 张先留着" in r.stdout, r.stdout
+    gone = {"ouatih/fig_old.webp", "gone-ep/episode.json", "gone-ep/fig_x.webp"}
+    assert _files(server) == before - gone
+    assert not (server / "gone-ep").exists()
+    # nothing more on the next sync; the picture the server's episode.json names is still left alone
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and "删掉 0 期、0 张图，另有 1 张先留着" in r.stdout, r.stdout + r.stderr
+    assert _files(server) == before - gone
+
+
+def test_sync_prunes_every_wardrobe_episode_when_the_export_has_none(tmp_path):
+    server, dist = _made_up_wardrobe(tmp_path)
+    shutil.rmtree(dist)
+    dist.mkdir()
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and "删掉 3 期、0 张图" in r.stdout, r.stdout + r.stderr
+    assert sorted(p.name for p in server.iterdir()) == ["Not_A_Slug", "stray.webp"]
+
+
+def test_sync_leaves_the_wardrobe_alone_without_an_export_folder(tmp_path):
+    server, dist = _made_up_wardrobe(tmp_path)
+    shutil.rmtree(dist)
+    before = _files(server)
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and r.stdout == "", r.stdout + r.stderr
+    assert _files(server) == before
+    # and a server that has no wardrobe yet is fine too
+    shutil.rmtree(server)
+    dist.mkdir()
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and "没有要清理的" in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("fail,rc,said", [("1", 255, "没读到线上电影衣橱的文件列表"), ("2", 255, "清理没做完"),
+                                          ("2", 1, "清理没做完（线上返回 1）")])
+def test_sync_wardrobe_prune_says_so_when_the_server_cannot_be_reached(tmp_path, fail, rc, said):
+    server, _ = _made_up_wardrobe(tmp_path)
+    before = _files(server)
+    r = _wardrobe_prune(tmp_path, fail, rc)
+    assert r.returncode == 0 and said in r.stdout, r.stdout + r.stderr
+    assert _files(server) == before
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can delete anyway")
+def test_sync_wardrobe_prune_says_what_it_could_not_delete(tmp_path):
+    server, _ = _made_up_wardrobe(tmp_path)
+    (server / "ouatih").chmod(0o555)
+    try:
+        r = _wardrobe_prune(tmp_path)
+    finally:
+        (server / "ouatih").chmod(0o755)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "删掉 1 期、0 张图" in r.stdout and "有 1 个没删成" in r.stdout, r.stdout
+    assert (server / "ouatih" / "fig_old.webp").exists() and not (server / "gone-ep").exists()

@@ -141,4 +141,68 @@ else
   echo "✗ 没读到线上的文件列表，这次不清理"
 fi
 # <<< prune-news
+
+# >>> prune-wardrobe  (tests/test_sync_prune.py runs this part on its own)
+# The upload never deletes, so an episode taken out of the export, and the pictures a re-import gave new names
+# (each name carries a hash of the picture), would stay on the server for good. The user agreed on 2026-12-04
+# that these go on every sync, at once: there is no day's wait as for the dispatch above, because an episode is
+# put back by importing it again from the hand-drawn workspace, which gives its pictures the same names.
+#   - an episode folder the export no longer has;
+#   - in an episode the export has (with its episode.json), a picture the export no longer has and the
+#     episode.json now on the server does not name (a failed upload cannot cost a picture in use).
+# Without a wardrobe/ folder in the export nothing is touched. Only names the importer can produce are looked at.
+if [ -d "$OUT/wardrobe" ]; then
+  echo "== 清理电影衣橱里不再用的期和图"
+  WD_LIST='cd "$1" 2>/dev/null || exit 0
+find . -mindepth 1 -maxdepth 1 -type d | sed "s|^\./|d |"
+find . -mindepth 2 -maxdepth 2 -type f | sed "s|^\./|f |"'
+  # "ep <slug>" / "img <slug>/<file>" per line: prints the path when removed, "!" + path when it could not be
+  WD_REMOTE='cd "$1" || exit 1
+gone() {
+  if [ -e "$1" ]; then echo "!$1"; else echo "$1"; fi
+}
+ep() {
+  rm -rf -- "$1" 2>/dev/null
+  gone "$1"
+}
+img() {
+  grep -qF "\"${1#*/}\"" "${1%%/*}/episode.json"
+  [ $? -eq 1 ] || return 0
+  rm -f -- "$1" 2>/dev/null
+  gone "$1"
+}'
+  WD_SLUG='[a-z0-9][a-z0-9_-]{0,47}'
+  if wd_listed=$(printf '%s\n' "$WD_LIST" | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/wardrobe"); then
+    wd_stale=$( {
+      printf '%s\n' "$wd_listed" | sed -n 's/^d //p' | { grep -E "^${WD_SLUG}\$" || true; } \
+        | while IFS= read -r s; do
+            if [ ! -d "$OUT/wardrobe/$s" ]; then printf 'ep %s\n' "$s"; fi
+          done
+      printf '%s\n' "$wd_listed" | sed -n 's/^f //p' \
+        | { grep -E "^${WD_SLUG}/[A-Za-z0-9_-]{1,64}\.(webp|jpg|jpeg|png)\$" || true; } \
+        | while IFS= read -r f; do
+            if [ -f "$OUT/wardrobe/${f%%/*}/episode.json" ] && [ ! -e "$OUT/wardrobe/$f" ]; then printf 'img %s\n' "$f"; fi
+          done
+    } )
+    if [ -z "$wd_stale" ]; then echo "没有要清理的"
+    else
+      if wd_removed=$({ printf '%s\n' "$WD_REMOTE"; printf '%s\n' "$wd_stale"; echo true; } \
+          | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/wardrobe"); then rc=0; else rc=$?; fi
+      eps=$(printf '%s\n' "$wd_removed" | { grep -cE "^${WD_SLUG}\$" || true; })
+      imgs=$(printf '%s\n' "$wd_removed" | { grep -cE "^${WD_SLUG}/" || true; })
+      bad=$(printf '%s\n' "$wd_removed" | grep -c '^!' || true)
+      if [ "$rc" -ne 0 ]; then echo "✗ 清理没做完（线上返回 ${rc}）：已删 $eps 期、$imgs 张图，剩下的下次同步再删"
+      else
+        kept=$(( $(printf '%s\n' "$wd_stale" | wc -l) - eps - imgs - bad ))
+        msg="删掉 $eps 期、$imgs 张图"
+        if [ "$kept" -gt 0 ]; then msg="${msg}，另有 $kept 张先留着（线上的 episode.json 还在用，下次同步再看）"; fi
+        if [ "$bad" -gt 0 ]; then msg="${msg}；✗ 有 $bad 个没删成（看看线上电影衣橱目录的权限）"; fi
+        echo "$msg"
+      fi
+    fi
+  else
+    echo "✗ 没读到线上电影衣橱的文件列表，这次不清理"
+  fi
+fi
+# <<< prune-wardrobe
 echo "完成。"
