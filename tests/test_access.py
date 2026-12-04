@@ -3177,9 +3177,15 @@ def test_wardrobe_withdraw_takes_an_episode_down_until_it_is_imported_again(tmp_
         wardrobe.withdraw_episode(w_dir, "../data")
     with pytest.raises(SystemExit):
         wardrobe.main(["--data-dir", str(tmp_path / "data"), "withdraw", "Bad Slug"])
+    # a data dir without wardrobe/ (a wrong --data-dir) is refused, and nothing is created there
+    with pytest.raises(ValueError):
+        wardrobe.withdraw_episode(tmp_path / "elsewhere" / "wardrobe", "film1")
+    assert not (tmp_path / "elsewhere").exists()
+    # a damaged note keeps what it can read
+    (w_dir / "withdrawn.txt").write_bytes(b"film1\n\xff\xfe junk\n")
+    assert wardrobe.withdrawn(w_dir) == {"film1"}
 
     wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
     assert wardrobe.withdrawn(w_dir) == set() and not (w_dir / "withdrawn.txt").exists()
     wardrobe.sync_wardrobe(w_dir, dist)
     assert (dist / "film1" / "episode.json").is_file() and not (dist / "withdrawn.txt").exists()
-

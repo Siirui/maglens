@@ -21,6 +21,7 @@ import functools
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 from datetime import datetime, timezone
@@ -359,8 +360,8 @@ WITHDRAWN = "withdrawn.txt"   # episodes taken down on purpose; deploy/sync.sh r
 
 def withdrawn(wardrobe_dir: Path) -> set[str]:
     """Slugs noted in <wardrobe_dir>/withdrawn.txt (one a line)."""
-    try:
-        lines = (wardrobe_dir / WITHDRAWN).read_text(encoding="utf-8").splitlines()
+    try:   # a damaged file (hand-edited in another encoding) loses only the lines that are not slugs
+        lines = (wardrobe_dir / WITHDRAWN).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return set()
     return {s.strip() for s in lines if valid_slug(s.strip())}
@@ -371,7 +372,7 @@ def _write_withdrawn(wardrobe_dir: Path, slugs: set[str]) -> None:
     if not slugs:
         path.unlink(missing_ok=True)
         return
-    tmp = path.with_name(WITHDRAWN + ".tmp")
+    tmp = path.with_name(f"{WITHDRAWN}.{os.getpid()}.tmp")
     tmp.write_text("".join(f"{s}\n" for s in sorted(slugs)), encoding="utf-8")
     tmp.replace(path)
 
@@ -380,10 +381,14 @@ def withdraw_episode(wardrobe_dir: Path, slug: str) -> bool:
     """Take an episode down on purpose: the note goes in first, then the imported copy is deleted. The next export
     carries the note, and deploy/sync.sh then removes the episode online too; an episode that merely went missing
     from the export (say it no longer passes the checks) is never removed there. Importing it again lifts the note.
+    Like the other offline tools, run one at a time (two at once can lose one of the notes).
     Returns whether there was an imported copy to delete."""
     if not valid_slug(slug):
         raise ValueError(f"期号 {slug!r} 不合规：只能用小写字母、数字、- 和 _")
-    wardrobe_dir.mkdir(parents=True, exist_ok=True)
+    if not wardrobe_dir.is_dir():
+        # creating it would make the next export take "no wardrobe/ folder" (leave the export alone) for
+        # "every episode is gone" and empty the export
+        raise ValueError(f"{wardrobe_dir} 不存在：数据目录对吗？（--data-dir）")
     _write_withdrawn(wardrobe_dir, withdrawn(wardrobe_dir) | {slug})
     ep_dir = wardrobe_dir / slug
     if not ep_dir.is_dir():
@@ -403,15 +408,20 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
     """
     if not src_dir.is_dir():
         if dst_dir.is_dir() and any(d.is_dir() for d in dst_dir.iterdir()):
-            print(f"电影衣橱：{src_dir} 不存在，导出包里的电影衣橱没动（要撤下某一期，用 python -m maglens.wardrobe withdraw <期>）")
+            print(f"电影衣橱：{src_dir} 不存在，导出包里的电影衣橱没动（数据目录对吗？）")
         return 0, 0
     valid_slugs = {e["slug"] for e in list_episodes(src_dir)}
+    noted = withdrawn(src_dir)
     if dst_dir.is_dir():
         for old in sorted(dst_dir.iterdir()):
             if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
-                print(f"电影衣橱：{old.name} 已经不在数据目录里（或导入的数据不完整），从导出包里删掉")
+                if old.name in noted:
+                    print(f"电影衣橱：{old.name} 已撤下，从导出包里删掉（同步时线上也会删）")
+                else:
+                    print(f"电影衣橱：{old.name} 已经不在数据目录里（或导入的数据通不过检查），从导出包里删掉；"
+                          f"线上那一期不会删，真要撤下用 python -m maglens.wardrobe withdraw {old.name}")
                 shutil.rmtree(old, ignore_errors=True)
-    gone = withdrawn(src_dir) - valid_slugs
+    gone = noted - valid_slugs
     if gone or (dst_dir / WITHDRAWN).exists():
         dst_dir.mkdir(parents=True, exist_ok=True)
         _write_withdrawn(dst_dir, gone)
