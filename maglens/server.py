@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, StrictBool, StrictInt
 
-from . import analytics, guard, library, news, render, tags
+from . import analytics, guard, library, news, render, tags, wardrobe
 from .reading import GuestReading, ReadingState
 from .auth import (BAD_NAME, COOKIE, INVITE_MAX, KNOWN_COOKIE, KNOWN_DAYS, ROLES, SESSION_DAYS, SETUP_DAYS, Auth,
                    AuthFileError, InviteError, hash_password, name_ok, verify_password, weak_password)
@@ -1307,6 +1307,34 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     def news_image(date: str, name: str, request: Request):
         throttle(request, f"news:{date}", 0, "thumb")
         path = news.image_path(news_dir, date, name)
+        if not path:
+            raise HTTPException(404, "图片不存在")
+        mtype = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}.get(
+            path.suffix.lower()
+        )
+        return FileResponse(path, media_type=mtype, headers={"Cache-Control": "private, max-age=86400"})
+
+    # ------------------------------------------------------------------ film wardrobe ("电影衣橱")
+    # Offline-generated illustrated film lookbooks under <data_dir>/wardrobe/<slug>/.
+    # Read-only on the server (never calls models); open to every logged-in reader, guest and admin.
+    wardrobe_dir = cfg.data_dir / "wardrobe"
+
+    @app.get("/api/wardrobe")
+    def wardrobe_index(request: Request):
+        return {"episodes": wardrobe.list_episodes(wardrobe_dir), "user": request.state.user, "auth": auth.enabled}
+
+    @app.get("/api/wardrobe/{slug}")
+    def wardrobe_episode(slug: str, request: Request):
+        throttle(request, f"wardrobe:{slug}", 0, "data")
+        ep = wardrobe.load_episode(wardrobe_dir, slug)
+        if not ep:
+            raise HTTPException(404, "没有这一期电影衣橱")
+        return ep
+
+    @app.get("/api/wardrobe/{slug}/img/{name}")
+    def wardrobe_image(slug: str, name: str, request: Request):
+        throttle(request, f"wardrobe:{slug}", 0, "thumb")
+        path = wardrobe.image_path(wardrobe_dir, slug, name)
         if not path:
             raise HTTPException(404, "图片不存在")
         mtype = {".webp": "image/webp", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}.get(

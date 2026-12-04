@@ -1,5 +1,6 @@
 """Cheap checks on web/app.js that need no browser (skipped when node is not installed)."""
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -328,3 +329,19 @@ def test_shelf_has_topics():
     assert '<div class="th">' in app and "series-about" in app
     for rule in ("#side:not(:empty)", ".topic-grid", ".topic-chip", ".card .th"):
         assert rule in css, rule
+
+
+def test_wardrobe_channel_wiring_and_csp():
+    """The film wardrobe channel (#/wardrobe): topnav tab, main section, interactive pin hooks, and CSP clean."""
+    index, app, css = (WEB / "index.html").read_text(), APP.read_text(), (WEB / "style.css").read_text()
+    assert 'href="#/wardrobe" data-tab="wardrobe">电影衣橱</a>' in index
+    assert '<main id="wardrobe" hidden>' in index
+    assert "onclick=" not in index
+    assert "openWardrobe(" in app and '"/api/wardrobe"' in app and "setWardrobeActive(" in app
+    # a character has looks: picked under the tabs, and each one is a card on the summary page
+    assert "data-wlook=" in app and "data-wgo=" in app and "ch.looks" in app
+    for rule in (".shelf-banners", ".wdisp", ".w-hero", ".w-stage", ".w-pin", ".w-bridge", ".w-looks", ".w-look.on",
+                 ".w-tab-short", "--w-tabs-h"):
+        assert rule in css, rule
+    # the active look must not fall back to the dark `button.on` look
+    assert re.search(r"\.w-look\.on \{[^}]*background:", css)

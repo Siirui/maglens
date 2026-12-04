@@ -2002,6 +2002,188 @@ def test_news_rate_limit(libdir, tmp_path):
         assert news._section_kind(heading)[0] == expected
 
 
+def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
+    """Film wardrobe (/api/wardrobe*): login required (reader, guest, admin may read), strict path checks,
+    noindex, no prompt/model/cost/local-path fields leaked, and synced cleanly by maglens.publish."""
+    from PIL import Image
+    from maglens import wardrobe
+
+    proj = tmp_path / "hand_drawn"
+    (proj / "episodes" / "ouatih").mkdir(parents=True)
+    stickers = proj / "out" / "ouatih" / "stickers"
+    stickers.mkdir(parents=True)
+    (proj / "out" / "ouatih" / "raw" / "nano_banana").mkdir(parents=True)
+    Image.new("RGBA", (600, 900), (180, 120, 70, 200)).save(stickers / "duo_rick_cliff.png")
+    Image.new("RGBA", (320, 900), (140, 80, 50, 255)).save(stickers / "figure_rick.png")
+    fig = Image.new("RGBA", (300, 1000), (0, 0, 0, 0))          # a figure whose torso is x 100..220 at chest height
+    fig.paste((90, 60, 40, 255), (100, 0, 220, 1000))
+    fig.save(stickers / "figure_rick_lancer.png")
+    Image.new("RGBA", (300, 320), (160, 90, 45, 255)).save(stickers / "rick_car_coat.png")
+    Image.new("RGB", (900, 600), (220, 190, 140)).save(proj / "out" / "ouatih" / "raw" / "nano_banana" / "scene_hills.png")
+    (proj / "episodes" / "ouatih" / "episode.yaml").write_text(
+        "episode_id: ouatih\n"
+        "issue_no: VOL.01\n"
+        "published_at: '2026-12-04'\n"
+        "film:\n"
+        "  zh: 好莱坞往事\n"
+        "  en: Once Upon a Time in Hollywood\n"
+        "  year: 2019\n"
+        "  costume_designer: Arianne Phillips\n"
+        "cover: duo_rick_cliff\n"
+        "hero_scene: hills\n"
+        "assets:\n"
+        "  scenes:\n"
+        "    - id: other\n"
+        "      caption: NOT THIS ONE\n"
+        "    - id: hills\n"
+        "      caption: HOLLYWOOD HILLS\n"
+        "mag_tags: [美式休闲, 牛仔, 非法标签]\n"
+        "characters:\n"
+        "  rick:\n"
+        "    name: Rick Dalton\n"
+        "    zh_role: 西部片明星\n"
+        "    clothing_ref: /secret/local/path.jpg\n"
+        "    person_desc: SECRET PERSON PROMPT\n"
+        "    looks:\n"
+        "      - id: musso\n"
+        "        figure: figure_rick\n"
+        "        label: 焦糖皮夹克\n"
+        "        when: 1969 年 2 月 8 日\n"
+        "        timecode: '0:12'\n"
+        "        outfit_desc: SECRET OUTFIT PROMPT\n"
+        "        palette: ['#8B4B2B', 'bad-color']\n"
+        "        annotations:\n"
+        "          - title: 焦糖色皮夹克\n"
+        "            tier: confirmed\n"
+        "            anchor: [0.7, 0.3]\n"
+        "            note: 四粒包皮扣。\n"
+        "            source: https://bamfstyle.com/demo/\n"
+        "            sticker: rick_car_coat\n"
+        "            sticker_prompt: SECRET STICKER PROMPT\n"
+        "          - title: 危险链接测试\n"
+        "            tier: unknown_tier\n"
+        "            source: javascript:alert(1)\n"
+        "            sticker: not_drawn_yet\n"
+        "        how_to_wear:\n"
+        "          tip: 短款皮夹克叠穿高领。\n"
+        "          keywords: [焦糖皮夹克]\n"
+        "      - id: lancer\n"
+        "        label: 橙色皮西装\n"
+        "        annotations:\n"
+        "          - title: 芥末黄高领\n"
+        "            region: chest\n"
+        "            side: left\n"
+        "      - id: airport\n"
+        "        label: 一身黑（还没画）\n"
+        "      - id: party\n"
+        "        draft: true\n"
+        "        figure: figure_rick\n"
+        "  cliff:\n"
+        "    name: Cliff Booth\n"
+        "    looks:\n"
+        "      - id: aloha\n"
+        "        label: 没有人物图\n",
+        encoding="utf-8",
+    )
+
+    data_dir = tmp_path / "data"
+    warnings: list[str] = []
+    imported = wardrobe.import_episode(proj / "episodes" / "ouatih", data_dir / "wardrobe", warn=warnings.append)
+    assert imported["slug"] == "ouatih" and imported["film"]["zh"] == "好莱坞往事"
+    assert imported["mag_tags"] == ["美式休闲", "牛仔"]
+    assert imported["scene"]["caption"] == "HOLLYWOOD HILLS"            # the hero scene named, not the first one
+    # A look without its figure, a draft and a character left with no look are skipped, and each is reported.
+    assert [c["id"] for c in imported["characters"]] == ["rick"]
+    looks = imported["characters"][0]["looks"]
+    assert [lk["id"] for lk in looks] == ["musso", "lancer"]
+    assert any("airport" in w for w in warnings) and any("party" in w for w in warnings)
+    assert any("cliff" in w for w in warnings) and any("not_drawn_yet" in w for w in warnings)
+    assert looks[0]["when"] == "1969 年 2 月 8 日" and looks[0]["timecode"] == "0:12"
+    # A pin given as a body region lands inside the figure's widest run at that height (torso x 100..220).
+    x, y = looks[1]["annotations"][0]["anchor"]
+    assert y == wardrobe.REGIONS["chest"] and abs(x - (100 + 120 * 0.3) / 300) < 0.01
+    cover_name = imported["cover"]
+    fig_name = looks[0]["figure"]
+    st_name = looks[0]["annotations"][0]["sticker"]
+    assert cover_name.endswith(".webp") and fig_name.endswith(".webp") and st_name.endswith(".webp")
+    assert looks[0]["annotations"][1]["sticker"] is None
+    # Transparent RGBA preserved in exported WebP
+    with Image.open(data_dir / "wardrobe" / "ouatih" / cover_name) as im:
+        assert im.mode == "RGBA" and im.size == (600, 900)
+    # Unsafe source URL stripped; invalid tier normalized; prompts never leave the workspace
+    assert looks[0]["annotations"][0]["source_label"] == "BAMF Style"
+    assert looks[0]["annotations"][1]["source"] == ""
+    assert looks[0]["annotations"][1]["tier"] == "confirmed"
+    stored = (data_dir / "wardrobe" / "ouatih" / "episode.json").read_text(encoding="utf-8")
+    assert "SECRET" not in stored and "/secret/" not in stored
+
+    # Inject sensitive/internal fields into episode.json to verify reader API strips them
+    raw_meta = json.loads((data_dir / "wardrobe" / "ouatih" / "episode.json").read_text(encoding="utf-8"))
+    raw_meta["model"] = "secret-model"
+    raw_meta["cost"] = 1.23
+    raw_meta["prompt"] = "secret-prompt"
+    raw_meta["characters"][0]["clothing_ref"] = "/Users/secret/x.jpg"
+    raw_meta["characters"][0]["looks"][0]["outfit_desc"] = "secret-prompt"
+    (data_dir / "wardrobe" / "ouatih" / "episode.json").write_text(json.dumps(raw_meta), encoding="utf-8")
+
+    app, _ = make_app(libdir, data_dir, users=[("boss", "admin"), ("amy", "reader")])
+    Auth(data_dir / "auth.json").set_guest(True)
+    anon, amy, boss, guest = (TestClient(app) for _ in range(4))
+    login(amy, "amy"), login(boss, "boss")
+    assert guest.post("/api/guest", headers={"X-MagLens": "guest"}).status_code == 200
+
+    for p in ("/api/wardrobe", "/api/wardrobe/ouatih", f"/api/wardrobe/ouatih/img/{cover_name}"):
+        assert anon.get(p).status_code == 401, p
+
+    for client in (amy, guest, boss):
+        r_list = client.get("/api/wardrobe")
+        assert r_list.status_code == 200 and "noindex" in r_list.headers["x-robots-tag"]
+        assert len(r_list.json()["episodes"]) == 1 and r_list.json()["episodes"][0]["slug"] == "ouatih"
+
+        r_ep = client.get("/api/wardrobe/ouatih")
+        assert r_ep.status_code == 200
+        body = r_ep.json()
+        assert "model" not in body and "cost" not in body and "prompt" not in body
+        assert "clothing_ref" not in body["characters"][0] and "outfit_desc" not in body["characters"][0]["looks"][0]
+        assert body["characters"][0]["looks"][0]["palette"] == ["#8B4B2B"]
+        listed = r_list.json()["episodes"][0]
+        assert listed["look_count"] == 2 and listed["item_count"] == 3
+
+        r_img = client.get(f"/api/wardrobe/ouatih/img/{cover_name}")
+        assert r_img.status_code == 200 and r_img.headers["content-type"] == "image/webp"
+        assert "private" in r_img.headers["cache-control"]
+
+    for bad in ("/api/wardrobe/nope", "/api/wardrobe/BAD!",
+                "/api/wardrobe/ouatih/img/episode.json", "/api/wardrobe/ouatih/img/nope.webp"):
+        assert amy.get(bad).status_code == 404, bad
+    assert wardrobe.valid_slug("ouatih") and not wardrobe.valid_slug("../ouatih")
+
+    dist = tmp_path / "dist"
+    publish.main(["--dir", str(libdir), "--data-dir", str(data_dir), "--out", str(dist)])
+    assert (dist / "wardrobe" / "ouatih" / "episode.json").is_file()
+    assert (dist / "wardrobe" / "ouatih" / cover_name).is_file()
+    dist_meta = json.loads((dist / "wardrobe" / "ouatih" / "episode.json").read_text(encoding="utf-8"))
+    assert "model" not in dist_meta and "prompt" not in dist_meta
+
+
+def test_wardrobe_rate_limit(libdir, tmp_path):
+    data_dir = tmp_path / "data"
+    d = data_dir / "wardrobe" / "ouatih"
+    d.mkdir(parents=True)
+    (d / "episode.json").write_text(json.dumps({
+        "slug": "ouatih", "issue_no": "VOL.01", "film": {"zh": "好莱坞往事"},
+        "characters": [{"id": "rick", "name": "Rick", "looks": [{"id": "musso", "annotations": [{"title": "夹克"}]}]}],
+    }), encoding="utf-8")
+    app, _ = make_app(libdir, data_dir, users=[("boss", "admin"), ("amy", "reader")])
+    app.state.limiter = guard.RateLimiter({**guard.RULES, "data": [(2, 60)], "data_account": [(10, 60)]})
+    amy, boss = TestClient(app), TestClient(app)
+    login(amy, "amy"), login(boss, "boss")
+    assert amy.get("/api/wardrobe/ouatih").status_code == 200
+    assert amy.get("/api/wardrobe/ouatih").status_code == 200
+    assert amy.get("/api/wardrobe/ouatih").status_code == 429
+    assert boss.get("/api/wardrobe/ouatih").status_code == 200
+
+
 # ---------------------------------------------------------------------------- passwords stay with their owner
 def test_set_password_links(libdir, tmp_path):
     """A one-time link sets the password: only from our own page, only once, only while it is new; a newer link

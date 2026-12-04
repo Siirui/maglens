@@ -1,0 +1,623 @@
+"""Film Wardrobe ("电影衣橱"): read-only illustrated lookbook store under <data_dir>/wardrobe/.
+
+Episodes are researched and drawn offline in a separate hand-drawn workspace (never on the server), imported
+here, and synced by `maglens.publish`:
+
+    <data_dir>/wardrobe/<slug>/
+      episode.json      sanitized film / character / look / garment data (no prompts, models, costs or paths)
+      *.webp            RGBA cutouts and RGB scene illustrations (long edge <= 1600px)
+
+A character has one or more looks (outfits). Each look has its own figure, numbered garments with sources,
+and a "how to wear it today" tip.
+
+    python -m maglens.wardrobe import <hand-drawn>/episodes/<slug>
+    python -m maglens.wardrobe list
+"""
+from __future__ import annotations
+
+import argparse
+import functools
+import hashlib
+import io
+import json
+import re
+import shutil
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+from PIL import Image, ImageOps
+
+from . import tags as mag_tags_mod
+from .config import load_config
+
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+IMG_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}\.(?:webp|jpg|jpeg|png)$")
+HTTP_RE = re.compile(r"^https?://", re.I)
+HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+VALID_TIERS = {"confirmed", "inferred", "style"}
+WEBP_MAX_EDGE = 1600
+WEBP_QUALITY = 86
+MAX_LOOKS = 8
+MAX_ITEMS = 8
+
+# Where a garment sits on a head-to-toe figure (fraction of the figure's height), for pins given as a body
+# region instead of exact coordinates. The x comes from the figure itself (see _region_anchor).
+REGIONS = {"face": 0.075, "neck": 0.16, "chest": 0.27, "waist": 0.45, "legs": 0.62, "feet": 0.94}
+SIDES = {"left": 0.3, "center": 0.5, "right": 0.7}
+
+
+def valid_slug(slug: str) -> bool:
+    return bool(isinstance(slug, str) and SLUG_RE.fullmatch(slug))
+
+
+def valid_image_name(name: str) -> bool:
+    return bool(isinstance(name, str) and IMG_RE.fullmatch(name))
+
+
+@functools.lru_cache(maxsize=None)
+def _size_at(path: str, stamp: int) -> tuple[int, int]:
+    try:
+        with Image.open(path) as im:
+            w, h = im.size
+            turned = im.format in ("JPEG", "MPO") and im.getexif().get(0x0112) in (5, 6, 7, 8)
+            return (h, w) if turned else (w, h)
+    except Exception:
+        return 0, 0
+
+
+def _img_info(ep_dir: Path, name: Any) -> tuple[str | None, list[int]]:
+    if not isinstance(name, str):
+        return None, [0, 0]
+    clean = name.strip()
+    if not valid_image_name(clean):
+        return None, [0, 0]
+    p = ep_dir / clean
+    try:
+        st = p.stat()
+    except OSError:
+        return None, [0, 0]
+    if not p.is_file():
+        return None, [0, 0]
+    return clean, list(_size_at(str(p), st.st_mtime_ns))
+
+
+def _text(raw: Any, limit: int) -> str:
+    return str(raw or "").strip()[:limit]
+
+
+def _clean_url(raw: Any) -> str:
+    url = str(raw or "").strip()
+    return url if url and HTTP_RE.match(url) else ""
+
+
+def _source_label(url: str, explicit: Any = "") -> str:
+    s = str(explicit or "").strip()
+    if s:
+        return s[:40]
+    if not url:
+        return ""
+    host = (urlparse(url).hostname or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    known = {
+        "bamfstyle.com": "BAMF Style",
+        "filmmakermagazine.com": "Filmmaker Magazine",
+        "wmagazine.com": "W Magazine",
+        "theartofcostume.com": "The Art of Costume",
+        "news.yahoo.com": "IndieWire / Yahoo",
+        "yahoo.com": "Yahoo",
+        "indiewire.com": "IndieWire",
+    }
+    if host in known:
+        return known[host]
+    return host.split(".")[0] if host else ""
+
+
+def _clean_anchor(raw: Any) -> list[float] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 2:
+        return None
+    try:
+        x = round(min(0.96, max(0.04, float(raw[0]))), 4)
+        y = round(min(0.96, max(0.04, float(raw[1]))), 4)
+    except (TypeError, ValueError):
+        return None
+    return [x, y]
+
+
+def _clean_palette(raw: Any) -> list[str]:
+    out: list[str] = []
+    for c in raw or []:
+        s = str(c or "").strip()
+        if HEX_RE.fullmatch(s):
+            out.append(s.upper())
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _clean_story(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    heading = _text(raw.get("heading"), 48)
+    lines = [_text(x, 120) for x in (raw.get("lines") or []) if str(x).strip()][:5]
+    return {"heading": heading, "lines": lines} if heading or lines else None
+
+
+def _clean_how_to_wear(raw: Any) -> dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    keywords = [_text(k, 32) for k in (raw.get("keywords") or []) if str(k).strip()][:6]
+    return {"tip": _text(raw.get("tip"), 280), "keywords": keywords}
+
+
+def _clean_annotation(raw: Any, ep_dir: Path) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    title = _text(raw.get("title"), 80)
+    if not title:
+        return None
+    tier = str(raw.get("tier") or "confirmed").strip().lower()
+    if tier not in VALID_TIERS:
+        tier = "confirmed"
+    src_url = _clean_url(raw.get("source"))
+    st_name, st_size = _img_info(ep_dir, raw.get("sticker"))
+    return {
+        "title": title,
+        "tier": tier,
+        "anchor": _clean_anchor(raw.get("anchor")),
+        "note": _text(raw.get("note"), 320),
+        "source": src_url,
+        "source_label": _source_label(src_url, raw.get("source_label")),
+        "sticker": st_name,
+        "sticker_size": st_size if st_name else None,
+    }
+
+
+def _clean_look(raw: Any, ep_dir: Path) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    lid = str(raw.get("id") or "").strip().lower()
+    if not valid_slug(lid):
+        return None
+    fig_name, fig_size = _img_info(ep_dir, raw.get("figure"))
+    annotations = [a for a in (_clean_annotation(x, ep_dir) for x in (raw.get("annotations") or [])) if a][:MAX_ITEMS]
+    if not (fig_name or annotations):
+        return None
+    return {
+        "id": lid,
+        "label": _text(raw.get("label"), 24),
+        "when": _text(raw.get("when"), 60),
+        "timecode": _text(raw.get("timecode"), 24),
+        "vibe": _text(raw.get("vibe"), 80),
+        "formula": _text(raw.get("formula"), 160),
+        "palette": _clean_palette(raw.get("palette")),
+        "figure": fig_name,
+        "figure_size": fig_size if fig_name else None,
+        "annotations": annotations,
+        "story_note": _clean_story(raw.get("story_note")),
+        "how_to_wear": _clean_how_to_wear(raw.get("how_to_wear")),
+    }
+
+
+def _clean_character(raw: Any, ep_dir: Path) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    cid = str(raw.get("id") or "").strip().lower()
+    name = _text(raw.get("name"), 60)
+    if not (valid_slug(cid) and name):
+        return None
+    looks, seen = [], set()
+    for x in raw.get("looks") or []:
+        look = _clean_look(x, ep_dir)
+        if look and look["id"] not in seen:
+            seen.add(look["id"])
+            looks.append(look)
+        if len(looks) >= MAX_LOOKS:
+            break
+    if not looks:
+        return None
+    return {"id": cid, "name": name, "zh_role": _text(raw.get("zh_role"), 60), "looks": looks}
+
+
+def load_episode(wardrobe_dir: Path, slug: str) -> dict[str, Any] | None:
+    """Load and sanitize one episode. Never exposes prompts, models, costs, or local paths."""
+    if not valid_slug(slug):
+        return None
+    ep_dir = wardrobe_dir / slug
+    meta_path = ep_dir / "episode.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+
+    film_raw = raw.get("film") if isinstance(raw.get("film"), dict) else {}
+    zh = _text(film_raw.get("zh"), 60)
+    if not zh:
+        return None
+    year = film_raw.get("year")
+    year_int = year if isinstance(year, int) and 1900 <= year <= 2100 else None
+
+    cover_name, cover_size = _img_info(ep_dir, raw.get("cover"))
+    scene_raw = raw.get("scene") if isinstance(raw.get("scene"), dict) else None
+    scene = None
+    if scene_raw:
+        sc_name, sc_size = _img_info(ep_dir, scene_raw.get("image"))
+        if sc_name:
+            scene = {"image": sc_name, "size": sc_size, "caption": _text(scene_raw.get("caption"), 80)}
+
+    characters, seen = [], set()
+    for c in raw.get("characters") or []:
+        cleaned = _clean_character(c, ep_dir)
+        if cleaned and cleaned["id"] not in seen:
+            seen.add(cleaned["id"])
+            characters.append(cleaned)
+    if not characters:
+        return None
+
+    valid_tags = set(mag_tags_mod.TAGS)
+    mag_tags = [str(t).strip() for t in (raw.get("mag_tags") or []) if str(t).strip() in valid_tags][:6]
+    highlights = [_text(h, 80) for h in (raw.get("highlights") or []) if str(h).strip()][:5]
+    palette = _clean_palette(raw.get("palette"))
+    if not palette:
+        for ch in characters:
+            for hx in ch["looks"][0]["palette"]:
+                if hx not in palette and len(palette) < 5:
+                    palette.append(hx)
+
+    return {
+        "slug": slug,
+        "issue_no": _text(raw.get("issue_no"), 24),
+        "published_at": _text(raw.get("published_at"), 32),
+        "film": {
+            "zh": zh,
+            "en": _text(film_raw.get("en"), 100),
+            "year": year_int,
+            "setting": _text(film_raw.get("setting"), 80),
+            "director": _text(film_raw.get("director"), 60),
+            "costume_designer": _text(film_raw.get("costume_designer"), 60),
+            "subtitle": _text(film_raw.get("subtitle"), 120),
+        },
+        "cover": cover_name,
+        "cover_size": cover_size if cover_name else None,
+        "scene": scene,
+        "highlights": highlights,
+        "palette": palette,
+        "mag_tags": mag_tags,
+        "characters": characters,
+    }
+
+
+def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
+    """Return lightweight index metadata for every valid episode, newest first."""
+    if not wardrobe_dir.is_dir():
+        return []
+    loaded: list[dict[str, Any]] = []
+    for child in wardrobe_dir.iterdir():
+        if not child.is_dir() or not valid_slug(child.name):
+            continue
+        ep = load_episode(wardrobe_dir, child.name)
+        if ep:
+            loaded.append(ep)
+    loaded.sort(key=lambda e: (e["published_at"], e["issue_no"], e["slug"]), reverse=True)
+    return [
+        {
+            "slug": ep["slug"],
+            "issue_no": ep["issue_no"],
+            "published_at": ep["published_at"],
+            "film": ep["film"],
+            "cover": ep["cover"],
+            "cover_size": ep["cover_size"],
+            "scene": ep["scene"],
+            "palette": ep["palette"],
+            "mag_tags": ep["mag_tags"],
+            "character_names": [c["name"] for c in ep["characters"]],
+            "character_count": len(ep["characters"]),
+            "look_count": sum(len(c["looks"]) for c in ep["characters"]),
+            "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
+        }
+        for ep in loaded
+    ]
+
+
+def image_path(wardrobe_dir: Path, slug: str, name: str) -> Path | None:
+    if not valid_slug(slug) or not valid_image_name(name):
+        return None
+    p = (wardrobe_dir / slug / name).resolve()
+    root = (wardrobe_dir / slug).resolve()
+    if p.parent != root or not p.is_file():
+        return None
+    return p
+
+
+def _referenced_images(ep: dict[str, Any]) -> set[str]:
+    refs: set[str] = set()
+    if ep.get("cover"):
+        refs.add(ep["cover"])
+    if ep.get("scene") and ep["scene"].get("image"):
+        refs.add(ep["scene"]["image"])
+    for ch in ep.get("characters") or []:
+        for look in ch.get("looks") or []:
+            if look.get("figure"):
+                refs.add(look["figure"])
+            for a in look.get("annotations") or []:
+                if a.get("sticker"):
+                    refs.add(a["sticker"])
+    return refs
+
+
+def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
+    """Incrementally copy sanitized episodes (episode.json + referenced WebPs) into dist/wardrobe/.
+
+    Returns (episode_count, image_files_copied).
+    """
+    if not src_dir.is_dir():
+        return 0, 0
+    valid_slugs = {e["slug"] for e in list_episodes(src_dir)}
+    if not valid_slugs:
+        return 0, 0
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for old in list(dst_dir.iterdir()):
+        if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
+            shutil.rmtree(old, ignore_errors=True)
+    copied_imgs = 0
+    for slug in sorted(valid_slugs):
+        s_dir, d_dir = src_dir / slug, dst_dir / slug
+        d_dir.mkdir(parents=True, exist_ok=True)
+        ep = load_episode(src_dir, slug)
+        if not ep:
+            continue
+        refs = _referenced_images(ep)
+        for img_name in sorted(refs):
+            sp, dp = s_dir / img_name, d_dir / img_name
+            if not dp.exists() or dp.stat().st_size != sp.stat().st_size:
+                tmp = dp.with_suffix(dp.suffix + ".tmp")
+                shutil.copy2(sp, tmp)
+                tmp.replace(dp)
+                copied_imgs += 1
+        for f in list(d_dir.iterdir()):
+            if f.is_file() and f.name != "episode.json" and f.name not in refs:
+                f.unlink(missing_ok=True)
+        tmp_meta = d_dir / "episode.json.tmp"
+        tmp_meta.write_text(json.dumps(ep, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp_meta.replace(d_dir / "episode.json")
+    return len(valid_slugs), copied_imgs
+
+
+# ------------------------------------------------------------------ offline importer (hand-drawn workspace)
+
+def _encode_webp(src: Path, prefix: str, out_dir: Path) -> str | None:
+    if not src.is_file():
+        return None
+    with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im)
+        has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+        im = im.convert("RGBA" if has_alpha else "RGB")
+        w, h = im.size
+        long_edge = max(w, h)
+        if long_edge > WEBP_MAX_EDGE:
+            scale = WEBP_MAX_EDGE / long_edge
+            im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "WEBP", quality=WEBP_QUALITY, method=4)
+        raw = buf.getvalue()
+    digest = hashlib.sha1(raw).hexdigest()[:10]
+    safe_prefix = re.sub(r"[^a-zA-Z0-9_-]+", "_", prefix).strip("_")[:32] or "img"
+    name = f"{safe_prefix}_{digest}.webp"
+    dest = out_dir / name
+    if not dest.exists() or dest.stat().st_size != len(raw):
+        tmp = dest.with_suffix(".webp.tmp")
+        tmp.write_bytes(raw)
+        tmp.replace(dest)
+    return name
+
+
+def _region_anchor(fig_path: Path, region: str, side: str = "center") -> list[float] | None:
+    """Place a pin on a body region of a cut-out figure: the y is a fixed share of the figure's height, the x
+    sits inside the widest solid run of pixels on that row (the torso, a leg, a boot), shifted by `side`."""
+    y_frac = REGIONS.get(str(region or "").strip().lower())
+    if y_frac is None:
+        return None
+    try:
+        with Image.open(fig_path) as im:
+            alpha = im.convert("RGBA").getchannel("A")
+    except OSError:
+        return None
+    w, h = alpha.size
+    row = list(alpha.crop((0, int(h * y_frac), w, int(h * y_frac) + 1)).tobytes())
+    best: tuple[int, int] | None = None
+    start = None
+    for x, v in enumerate(row + [0]):
+        if v > 128 and start is None:
+            start = x
+        elif v <= 128 and start is not None:
+            if best is None or x - start > best[1] - best[0]:
+                best = (start, x)
+            start = None
+    lo, hi = best or (0, w)
+    x = (lo + (hi - lo) * SIDES.get(str(side or "center").strip().lower(), 0.5)) / max(1, w)
+    return _clean_anchor([x, y_frac])
+
+
+def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None = None,
+                   warn: Callable[[str], None] = print) -> dict[str, Any]:
+    """Import an episode from a hand-drawn workspace (`episodes/<slug>/episode.yaml`) into `<wardrobe_dir>/<slug>/`.
+
+    Images come from `<workspace>/out/<slug>/stickers/<name>.png` (cut-outs) and `.../raw/nano_banana/` (scenes).
+    A look whose figure is missing, or that is marked `draft: true`, is skipped; a missing garment sticker only
+    leaves that garment without its picture. Each is reported through `warn`.
+    """
+    import yaml
+
+    src = source.expanduser().resolve()
+    yaml_path = src / "episode.yaml" if src.is_dir() else src
+    if not yaml_path.is_file():
+        raise FileNotFoundError(f"episode.yaml not found at {yaml_path}")
+    ep_yaml = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    if not isinstance(ep_yaml, dict):
+        raise ValueError("Invalid episode.yaml")
+
+    slug = (slug_override or str(ep_yaml.get("episode_id") or yaml_path.parent.name)).strip().lower()
+    if not valid_slug(slug):
+        raise ValueError(f"Invalid episode slug: {slug!r}")
+
+    project_root = yaml_path.parent.parent.parent      # <workspace>/episodes/<slug>/episode.yaml
+    stickers_dir = project_root / "out" / slug / "stickers"
+    raw_dir = project_root / "out" / slug / "raw" / "nano_banana"
+
+    out_dir = wardrobe_dir / slug
+    out_dir.mkdir(parents=True, exist_ok=True)
+    kept_imgs: set[str] = set()
+
+    def put_img(path: Path, prefix: str) -> str | None:
+        name = _encode_webp(path, prefix, out_dir)
+        if name:
+            kept_imgs.add(name)
+        return name
+
+    def sticker_png(name: Any) -> Path | None:
+        n = str(name or "").strip()
+        return stickers_dir / f"{n}.png" if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", n) else None
+
+    cover_name = None
+    if ep_yaml.get("cover"):
+        cover_png = sticker_png(ep_yaml["cover"])
+        cover_name = put_img(cover_png, "cover") if cover_png else None
+        if not cover_name:
+            warn(f"缺封面图：{cover_png}")
+
+    scene_obj = None
+    scenes = [s for s in ((ep_yaml.get("assets") or {}).get("scenes") or []) if isinstance(s, dict)]
+    hero = str(ep_yaml.get("hero_scene") or "").strip()
+    scene = next((s for s in scenes if str(s.get("id")) == hero), None) if hero else (scenes[0] if scenes else None)
+    if scene:
+        sc_id = str(scene.get("id") or "scene")
+        sc_img = put_img(raw_dir / f"scene_{sc_id}.png", f"scene_{sc_id}")
+        if sc_img:
+            scene_obj = {"image": sc_img, "caption": str(scene.get("caption") or "").strip()}
+        else:
+            warn(f"缺场景图：{raw_dir / f'scene_{sc_id}.png'}")
+
+    characters_out: list[dict[str, Any]] = []
+    for cid, cdata in (ep_yaml.get("characters") or {}).items():
+        if not isinstance(cdata, dict):
+            continue
+        looks_out: list[dict[str, Any]] = []
+        for look in cdata.get("looks") or []:
+            if not isinstance(look, dict):
+                continue
+            lid = str(look.get("id") or "").strip()
+            if look.get("draft"):
+                warn(f"{cid}/{lid}：草稿，这次不导入")
+                continue
+            fig_png = sticker_png(look.get("figure") or f"figure_{cid}_{lid}")
+            fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
+            if not fig_img:
+                warn(f"{cid}/{lid}：缺人物图 {fig_png}，这套造型先跳过")
+                continue
+            anns_out: list[dict[str, Any]] = []
+            for ann in look.get("annotations") or []:
+                if not isinstance(ann, dict):
+                    continue
+                st_img = None
+                if ann.get("sticker"):
+                    st_png = sticker_png(ann["sticker"])
+                    st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png else None
+                    if not st_img:
+                        warn(f"{cid}/{lid}：「{ann.get('title', '')}」缺单品图 {st_png}")
+                anchor = ann.get("anchor")
+                if anchor is None and ann.get("region"):
+                    anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
+                anns_out.append({
+                    "title": ann.get("title", ""),
+                    "tier": ann.get("tier", "confirmed"),
+                    "anchor": anchor,
+                    "note": ann.get("note", ""),
+                    "source": ann.get("source", ""),
+                    "source_label": ann.get("source_label", ""),
+                    "sticker": st_img,
+                })
+            looks_out.append({
+                "id": lid,
+                "label": look.get("label", ""),
+                "when": look.get("when", ""),
+                "timecode": look.get("timecode", ""),
+                "vibe": look.get("vibe", ""),
+                "formula": look.get("formula", ""),
+                "palette": look.get("palette", []),
+                "figure": fig_img,
+                "annotations": anns_out,
+                "story_note": look.get("story_note"),
+                "how_to_wear": look.get("how_to_wear", {}),
+            })
+        if looks_out:
+            characters_out.append({
+                "id": str(cid), "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""), "looks": looks_out,
+            })
+        else:
+            warn(f"{cid}：没有可导入的造型，这个角色先不出现")
+
+    film = ep_yaml.get("film") or {}
+    payload = {
+        "slug": slug,
+        "issue_no": str(ep_yaml.get("issue_no") or ""),
+        "published_at": str(ep_yaml.get("published_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d")),
+        "film": {k: film.get(k, "") for k in ("zh", "en", "setting", "director", "costume_designer", "subtitle")}
+        | {"year": film.get("year")},
+        "cover": cover_name,
+        "scene": scene_obj,
+        "highlights": ep_yaml.get("highlights") or [],
+        "mag_tags": ep_yaml.get("mag_tags") or [],
+        "characters": characters_out,
+    }
+    for key in ("highlights", "mag_tags"):
+        if not payload[key]:
+            warn(f"episode.yaml 没写 {key}")
+
+    tmp_meta = out_dir / "episode.json.tmp"
+    tmp_meta.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_meta.replace(out_dir / "episode.json")
+
+    for old in list(out_dir.iterdir()):
+        if old.is_file() and old.name != "episode.json" and old.name not in kept_imgs:
+            old.unlink(missing_ok=True)
+
+    loaded = load_episode(wardrobe_dir, slug)
+    if not loaded:
+        raise ValueError(f"Imported episode failed validation (no film title or no look with a figure): {slug}")
+    return loaded
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="电影衣橱（离线导入到 MagLens 数据目录）")
+    ap.add_argument("--data-dir", help="MagLens 数据目录（默认读 config.toml）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_imp = sub.add_parser("import", help="导入一期电影衣橱（目录或 episode.yaml）")
+    p_imp.add_argument("source", type=Path)
+    p_imp.add_argument("--slug", help="覆盖期号 slug")
+    sub.add_parser("list", help="列出已导入的电影衣橱专题")
+    a = ap.parse_args(argv)
+
+    cfg = load_config(data_dir=a.data_dir)
+    w_dir = cfg.data_dir / "wardrobe"
+    if a.cmd == "import":
+        ep = import_episode(a.source, w_dir, slug_override=a.slug, warn=lambda m: print(f"  ! {m}"))
+        looks = sum(len(c["looks"]) for c in ep["characters"])
+        imgs = len(_referenced_images(ep))
+        print(f"已导入电影衣橱：{ep['slug']} · 《{ep['film']['zh']}》（{len(ep['characters'])} 位角色，"
+              f"{looks} 套造型，{imgs} 张 WebP）→ {w_dir / ep['slug']}")
+    else:
+        eps = list_episodes(w_dir)
+        if not eps:
+            print("还没有导入电影衣橱专题。")
+        for ep in eps:
+            print(f"{ep['slug']:16s} {ep['issue_no']:8s} 《{ep['film']['zh']}》 "
+                  f"({ep['character_count']} 角色 · {ep['look_count']} 套 · {ep['item_count']} 件单品)")
+
+
+if __name__ == "__main__":
+    main()

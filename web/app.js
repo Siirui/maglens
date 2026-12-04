@@ -101,6 +101,8 @@ async function route() {
   if (m) return openReader(m[1], m[2] ? +m[2] - 1 : await resumePage(m[1]));
   const n = location.hash.match(/^#\/news(?:\/(\d{4}-\d{2}-\d{2}))?/);
   if (n) return openNews(n[1] || null);
+  const w = location.hash.match(/^#\/wardrobe(?:\/([a-z0-9][a-z0-9_-]*))?/);
+  if (w) return openWardrobe(w[1] || null);
   showShelf(true);   // #/ (every magazine) or #/t/<topic> (the issues with that tag)
 }
 
@@ -183,19 +185,20 @@ async function showShelf(byLink = false) {
   // from one topic to another (a link: #/ <-> #/t/...) the shelf is already up: same data, not a new visit.
   // Anything else that draws it again (rescan, ...) fetches afresh.
   const moving = byLink && !$("#shelf").hidden && SH.data;
-  $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = true; $("#shelf").hidden = false;
+  $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = true; $("#wardrobe").hidden = true; $("#shelf").hidden = false;
   $("#bar").classList.remove("reading");
   setTopNav("shelf");
   flushPos();  // coming back from the reader: save where it stopped right away
   dwellEnd();
-  const [lib, server, newsList] = moving ? SH.data : await Promise.all([
+  const [lib, server, newsList, wardrobeList] = moving ? SH.data : await Promise.all([
     api("/api/library"),
     loadServerPos(),
     api("/api/news").catch(() => ({ issues: [] })),
+    api("/api/wardrobe").catch(() => ({ episodes: [] })),
   ]);
-  SH.data = [lib, server, newsList];
+  SH.data = [lib, server, newsList, wardrobeList];
   setUser(lib.user, lib.auth);
-  renderShelfNewsBanner(newsList?.issues || []);
+  renderShelfBanners(newsList?.issues || [], wardrobeList?.episodes || []);
   if (!moving) track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
   inappHint();
   lib.magazines.sort(byIssue);
@@ -347,7 +350,7 @@ function card(m) {
 
 // ---------------------------------------------------------------- reader
 async function openReader(id, page) {
-  $("#shelf").hidden = true; $("#news").hidden = true; $("#reader").hidden = false; $("#tools").hidden = false;
+  $("#shelf").hidden = true; $("#news").hidden = true; $("#wardrobe").hidden = true; $("#reader").hidden = false; $("#tools").hidden = false;
   $("#bar").classList.add("reading");
   setTopNav("");
   if (!S.mag || S.mag.id !== id) {
@@ -1536,27 +1539,49 @@ const newsUpright = shape => shape < 1.15;
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const newsImgUrl = (date, name) => `/api/news/${encodeURIComponent(date)}/img/${encodeURIComponent(name)}`;
 
-function renderShelfNewsBanner(issues) {
+function renderShelfBanners(newsIssues, wardrobeEpisodes) {
   const el = $("#news-banner");
   if (!el) return;
-  if (!issues.length) { el.innerHTML = ""; return; }
-  const top = issues[0];
-  const lead = (top.trends || []).map(t => t.lead || t.text).filter(Boolean).slice(0, 2).join(" · ");
-  const cover = top.cover ? `<img alt="" src="${newsImgUrl(top.date, top.cover)}">` : "";
-  el.innerHTML = `<a class="ndisp" href="#/news/${esc(top.date)}">
-    <span class="sticker" aria-hidden="true">ソクホウ!</span>
-    ${cover}
-    <span class="info">
-      <span class="k">日潮速报 · 最新一期（共 ${issues.length} 期）</span>
-      <span class="ttl">${esc(fmtNewsDate(top.date))} · ${top.item_count} 篇精选</span>
-      ${lead ? `<span class="sub">${esc(lead)}</span>` : ""}
-    </span>
-    <span class="go">看本期速报 →</span>
-  </a>`;
+  const cards = [];
+  if (newsIssues.length) {
+    const top = newsIssues[0];
+    const lead = (top.trends || []).map(t => t.lead || t.text).filter(Boolean).slice(0, 2).join(" · ");
+    const cover = top.cover ? `<img alt="" src="${newsImgUrl(top.date, top.cover)}">` : "";
+    cards.push(`<a class="ndisp" href="#/news/${esc(top.date)}">
+      <span class="sticker" aria-hidden="true">ソクホウ!</span>
+      ${cover}
+      <span class="info">
+        <span class="k">日潮速报 · 最新一期（共 ${newsIssues.length} 期）</span>
+        <span class="ttl">${esc(fmtNewsDate(top.date))} · ${top.item_count} 篇精选</span>
+        ${lead ? `<span class="sub">${esc(lead)}</span>` : ""}
+      </span>
+      <span class="go">看本期速报 →</span>
+    </a>`);
+  }
+  if (wardrobeEpisodes.length) {
+    const ep = wardrobeEpisodes[0];
+    const art = ep.cover ? `<span class="wdisp-art"><img alt="" src="${wardrobeImgUrl(ep.slug, ep.cover)}"></span>` : "";
+    const chars = (ep.character_names || []).join(" · ");
+    const count = (ep.look_count || 0) > (ep.character_count || 0) ? `${ep.look_count} 套造型` : `${ep.item_count} 件单品`;
+    const yr = ep.film?.year ? ` (${ep.film.year})` : "";
+    cards.push(`<a class="wdisp" href="#/wardrobe/${esc(ep.slug)}">
+      <span class="sticker" aria-hidden="true">CINEMA!</span>
+      ${art}
+      <span class="info">
+        <span class="k">电影衣橱 · ${esc(ep.issue_no || "VOL.01")}（共 ${wardrobeEpisodes.length} 期）</span>
+        <span class="ttl">${esc(ep.film?.zh || ep.slug)}${esc(yr)}</span>
+        ${chars ? `<span class="sub">${esc(chars)} · ${count}</span>` : ""}
+      </span>
+      <span class="go">打开衣橱 →</span>
+    </a>`);
+  }
+  if (!cards.length) { el.innerHTML = ""; return; }
+  el.innerHTML = cards.length > 1 ? `<div class="shelf-banners">${cards.join("")}</div>` : cards[0];
 }
 
 async function openNews(reqDate) {
-  $("#shelf").hidden = true; $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = false;
+  $("#shelf").hidden = true; $("#reader").hidden = true; $("#tools").hidden = true; $("#wardrobe").hidden = true; $("#news").hidden = false;
+  $("#news-lb")?.classList.remove("w-lb");
   $("#bar").classList.remove("reading");
   $("#status").textContent = "";
   setTopNav("news");
@@ -1959,6 +1984,338 @@ document.addEventListener("keydown", e => {
     if (Math.abs(dx) > 48) openNewsLightbox(NEWS.lbIdx + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
   }, { passive: true });
 })();
+
+// ---------------------------------------------------------------- film wardrobe ("电影衣橱")
+// One film per episode. Each character has one or more looks (outfits); a look is a figure with numbered pins,
+// its garments with their sources, and how to wear it today. The last tab sums up every look on one page.
+const WD = { episodes: [], current: null, tab: "", look: {}, activePin: 0, gallery: [], heroLen: 0 };
+const WARDROBE_TIER = { inferred: "推测", style: "穿搭思路" };     // a garment with a source needs no badge
+const wardrobeImgUrl = (slug, name) => `/api/wardrobe/${encodeURIComponent(slug)}/img/${encodeURIComponent(name)}`;
+const wardrobeShort = name => String(name || "").split(/\s+/)[0];
+const wardrobeNarrow = () => matchMedia("(max-width: 960px)").matches;
+
+async function openWardrobe(reqSlug) {
+  $("#shelf").hidden = true; $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = true; $("#wardrobe").hidden = false;
+  $("#bar").classList.remove("reading");
+  $("#status").textContent = "";
+  setTopNav("wardrobe");
+  flushPos();
+  dwellEnd();
+  closeNewsLightbox();
+
+  const head = $("#w-head"), body = $("#w-body"), arch = $("#w-archive");
+  body.innerHTML = `<div class="empty"><div class="spinner"></div>加载中…</div>`;
+  head.innerHTML = ""; arch.innerHTML = "";
+
+  let listResp;
+  try { listResp = await api("/api/wardrobe"); }
+  catch (e) {
+    body.innerHTML = `<div class="empty">暂时无法加载电影衣橱（${esc(String(e.status || e.message))}）</div>`;
+    return;
+  }
+  if (listResp.user !== undefined) setUser(listResp.user, listResp.auth);
+  const episodes = WD.episodes = listResp.episodes || [];
+  if (!episodes.length) {
+    body.innerHTML = `<div class="empty">还没有发布电影衣橱专题。</div>`;
+    return;
+  }
+  const target = (reqSlug && episodes.some(e => e.slug === reqSlug)) ? reqSlug : episodes[0].slug;
+  let ep;
+  try { ep = await api(`/api/wardrobe/${encodeURIComponent(target)}`); }
+  catch (e) {
+    if (e.status === 429) { slowDown(e.retry); body.innerHTML = `<div class="empty">稍等几秒再刷新</div>`; return; }
+    body.innerHTML = `<div class="empty">没有找到这一期电影衣橱。</div>`;
+    return;
+  }
+  WD.current = ep;
+  WD.tab = ep.characters?.[0]?.id || "summary";
+  WD.look = {};
+  WD.activePin = 0;
+  renderWardrobeEpisode(ep, episodes);
+  $("#wardrobe").scrollTop = 0;
+}
+
+const wardrobeLookIdx = ch => Math.min(WD.look[ch.id] || 0, ch.looks.length - 1);
+function wardrobeAddImg(ep, name, title, url = "") {
+  const idx = WD.gallery.length;
+  WD.gallery.push({ src: wardrobeImgUrl(ep.slug, name), title, url, item: {}, gone: false });
+  return idx;
+}
+const wardrobePal = colors => colors && colors.length
+  ? `<span class="w-pal" aria-label="配色">${colors.map(c =>
+      `<span class="w-dot" style="background:${esc(c)}" title="${esc(c)}"></span>`).join("")}</span>`
+  : "";
+const wardrobeKws = kws => kws && kws.length
+  ? `<div class="w-kws">${kws.map(k => `<span class="w-kw"># ${esc(k)}</span>`).join("")}</div>`
+  : "";
+
+function renderWardrobeEpisode(ep, episodes) {
+  WD.gallery = [];
+  const film = ep.film || {};
+  const opts = episodes.map(e =>
+    `<option value="${esc(e.slug)}"${e.slug === ep.slug ? " selected" : ""}>${esc(e.issue_no ? e.issue_no + " · " : "")}${esc(e.film?.zh || e.slug)}</option>`
+  ).join("");
+  const yr = film.year ? ` (${film.year})` : "";
+  $("#w-head").innerHTML = `<header class="wh">
+    <div class="wh-top">
+      <span class="wh-stamp">FILM WARDROBE</span>
+      ${ep.issue_no ? `<span class="wh-vol">${esc(ep.issue_no)}</span>` : ""}
+      ${film.en ? `<span class="wh-en">${esc(film.en)}${esc(yr)}</span>` : ""}
+      ${episodes.length > 1 ? `<div class="wh-sel-wrap"><select id="w-sel" aria-label="切换电影专题">${opts}</select></div>` : ""}
+    </div>
+    <h1>${esc(film.zh || ep.slug)}</h1>
+    ${film.subtitle ? `<p class="wh-sub">${esc(film.subtitle)}</p>` : ""}
+  </header>`;
+  const sel = $("#w-sel");
+  if (sel) sel.onchange = () => { location.hash = `#/wardrobe/${sel.value}`; };
+
+  const coverIdx = ep.cover ? wardrobeAddImg(ep, ep.cover, `${film.zh} · 主图`) : -1;
+  const sceneIdx = ep.scene?.image ? wardrobeAddImg(ep, ep.scene.image, `${film.zh} · ${ep.scene.caption || "场景"}`) : -1;
+  WD.heroLen = WD.gallery.length;
+  const metaParts = [
+    film.setting && `年代 · ${film.setting}`,
+    film.costume_designer && `服装设计 · ${film.costume_designer}`,
+    film.director && `导演 · ${film.director}`,
+  ].filter(Boolean);
+
+  const heroHtml = `<section class="w-hero">
+    <div class="w-hero-left">
+      ${ep.highlights?.length ? `<div class="w-note">
+        <div class="w-note-k">本期穿搭关键词</div>
+        <ul>${ep.highlights.map(h => `<li>${esc(h)}</li>`).join("")}</ul>
+      </div>` : ""}
+      ${metaParts.length ? `<div class="w-meta-row">${metaParts.map(p => `<span>${esc(p)}</span>`).join("")}</div>` : ""}
+      ${sceneIdx >= 0 ? `<figure class="w-polaroid" role="button" tabindex="0" data-wlb="${sceneIdx}" aria-label="放大看场景">
+        <img loading="lazy" alt="${esc(ep.scene.caption || film.zh)}" src="${wardrobeImgUrl(ep.slug, ep.scene.image)}">
+        ${ep.scene.caption ? `<figcaption>${esc(ep.scene.caption)}</figcaption>` : ""}
+      </figure>` : ""}
+    </div>
+    ${coverIdx >= 0 ? `<div class="w-hero-art" role="button" tabindex="0" data-wlb="${coverIdx}" aria-label="放大看主图">
+      <img alt="${esc(film.zh)} 主图" src="${wardrobeImgUrl(ep.slug, ep.cover)}">
+    </div>` : ""}
+  </section>`;
+
+  const tabsHtml = `<nav class="w-tabs" id="w-tabs" aria-label="角色">
+    ${ep.characters.map(c => {
+      const items = c.looks.reduce((n, lk) => n + lk.annotations.length, 0);
+      return `<button type="button" class="w-tab${WD.tab === c.id ? " on" : ""}" data-wtab="${esc(c.id)}">
+        <span class="w-tab-full">${esc(c.name)}</span><span class="w-tab-short">${esc(wardrobeShort(c.name))}</span>
+        <small>${c.looks.length > 1 ? `${c.looks.length} 套` : `${items} 件`}</small>
+      </button>`;
+    }).join("")}
+    <button type="button" class="w-tab${WD.tab === "summary" ? " on" : ""}" data-wtab="summary">
+      <span class="w-tab-full">今天怎么穿</span><span class="w-tab-short">怎么穿</span>
+    </button>
+  </nav>`;
+
+  const bridgeHtml = ep.mag_tags?.length ? `<section class="w-bridge">
+    <div>
+      <div class="w-bridge-t">在杂志里接着看 →</div>
+      <div class="w-bridge-s">点标签，看书架上同一类风格的杂志</div>
+    </div>
+    <div class="w-bridge-tags">${ep.mag_tags.map(t =>
+      `<a class="w-btag" href="#/t/${encodeURIComponent(t)}"># ${esc(t)}</a>`).join("")}</div>
+  </section>` : "";
+
+  $("#w-body").innerHTML = `${heroHtml}${tabsHtml}<div id="w-stage-host"></div>${bridgeHtml}`;
+  wardrobeTabsHeight();
+  renderWardrobeStage(ep);
+
+  if (episodes.length > 1) {
+    $("#w-archive").innerHTML = `<section class="narch">
+      <div class="narch-head">往期电影衣橱 · 共 ${episodes.length} 期</div>
+      <div class="narch-row">${episodes.map(e => `<a class="narch-card${e.slug === ep.slug ? " cur" : ""}" href="#/wardrobe/${esc(e.slug)}">
+        ${e.scene?.image ? `<img loading="lazy" alt="" src="${wardrobeImgUrl(e.slug, e.scene.image)}">` : ""}
+        <span class="nt">${esc(e.film?.zh || e.slug)}</span>
+        <span class="ns">${esc(e.issue_no || "")} · ${e.look_count || e.character_count} 套造型</span>
+      </a>`).join("")}</div>
+    </section>`;
+  } else {
+    $("#w-archive").innerHTML = "";
+  }
+}
+
+// On a phone the figure stays put under the character tabs while its garments scroll past below it.
+function wardrobeTabsHeight() {
+  const tabs = $("#w-tabs");
+  if (tabs) $("#wardrobe").style.setProperty("--w-tabs-h", `${tabs.offsetHeight}px`);
+}
+addEventListener("resize", () => { if (!$("#wardrobe").hidden) wardrobeTabsHeight(); });
+
+function renderWardrobeStage(ep) {
+  const host = $("#w-stage-host");
+  if (!host) return;
+  WD.gallery.length = WD.heroLen;
+
+  if (WD.tab === "summary") {
+    host.innerHTML = `<section class="w-summary">${ep.characters.map(c => c.looks.map((lk, i) => `<article class="w-scard">
+      <div class="w-scard-top">
+        ${lk.figure ? `<div class="w-scard-fig" role="button" tabindex="0" data-wgo="${esc(c.id)}:${i}" title="看 ${esc(c.name)} 这套的拆解">
+          <img loading="lazy" alt="${esc(c.name)}" src="${wardrobeImgUrl(ep.slug, lk.figure)}">
+        </div>` : ""}
+        <div>
+          <h3>${esc(c.name)}</h3>
+          ${lk.label ? `<div class="w-slook">${esc(lk.label)}</div>` : ""}
+          ${lk.vibe ? `<div class="w-svibe">「${esc(lk.vibe)}」</div>` : ""}
+          ${wardrobePal(lk.palette)}
+        </div>
+      </div>
+      ${lk.formula ? `<p class="w-sform">公式：${esc(lk.formula)}</p>` : ""}
+      ${lk.how_to_wear?.tip ? `<p class="w-stip">${esc(lk.how_to_wear.tip.replace(/^今天怎么穿[：:]\s*/, ""))}</p>` : ""}
+      ${wardrobeKws(lk.how_to_wear?.keywords)}
+    </article>`).join("")).join("")}</section>`;
+    return;
+  }
+
+  const ch = ep.characters.find(c => c.id === WD.tab) || ep.characters[0];
+  if (!ch) { host.innerHTML = ""; return; }
+  const li = wardrobeLookIdx(ch), look = ch.looks[li];
+  WD.activePin = Math.min(WD.activePin, Math.max(0, look.annotations.length - 1));
+  const figIdx = look.figure ? wardrobeAddImg(ep, look.figure, `${ch.name} · ${look.label || "全身造型"}`) : -1;
+
+  const looksHtml = ch.looks.length > 1 ? `<nav class="w-looks" aria-label="${esc(ch.name)} 的造型">
+    ${ch.looks.map((lk, i) => `<button type="button" class="w-look${i === li ? " on" : ""}" data-wlook="${i}">
+      ${lk.figure ? `<span class="w-look-fig"><img loading="lazy" alt="" src="${wardrobeImgUrl(ep.slug, lk.figure)}"></span>` : ""}
+      <span class="w-look-t"><small>造型 ${i + 1}</small>${esc(lk.label || "")}</span>
+    </button>`).join("")}
+  </nav>` : "";
+
+  const pinsHtml = look.annotations.map((a, i) => a.anchor
+    ? `<button type="button" class="w-pin${i === WD.activePin ? " on" : ""}" data-wpin="${i}"
+        style="left:${(a.anchor[0] * 100).toFixed(2)}%;top:${(a.anchor[1] * 100).toFixed(2)}%"
+        aria-label="${i + 1}. ${esc(a.title)}">${i + 1}</button>`
+    : "").join("");
+
+  const anySticker = look.annotations.some(a => a.sticker);
+  const itemsHtml = look.annotations.map((a, i) => {
+    const stIdx = a.sticker ? wardrobeAddImg(ep, a.sticker, `${ch.name} · ${a.title}`, a.source || "") : -1;
+    const badge = WARDROBE_TIER[a.tier] ? `<span class="w-tier ${esc(a.tier)}">${WARDROBE_TIER[a.tier]}</span>` : "";
+    const src = a.source
+      ? `<a class="w-src" href="${esc(a.source)}" target="_blank" rel="noopener noreferrer">出处 · ${esc(a.source_label || "原文")} ↗</a>`
+      : (a.tier === "confirmed" && look.timecode ? `<span class="w-src plain">片中 · 约 ${esc(look.timecode)}</span>` : "");
+    const tile = stIdx >= 0
+      ? `<div class="w-item-st" role="button" tabindex="0" data-wlb="${stIdx}" aria-label="放大看：${esc(a.title)}">
+          <img loading="lazy" alt="${esc(a.title)}" src="${wardrobeImgUrl(ep.slug, a.sticker)}">
+        </div>`
+      : (anySticker ? `<div class="w-item-st ph" aria-hidden="true">${i + 1}</div>` : "");
+    return `<article class="w-item${i === WD.activePin ? " on" : ""}" data-witem="${i}">
+      ${tile}
+      <div class="w-item-body">
+        <div class="w-item-top">
+          <span class="w-num">${i + 1}</span>
+          ${badge}
+          <h3>${esc(a.title)}</h3>
+        </div>
+        ${a.note ? `<p>${esc(a.note)}</p>` : ""}
+        ${src}
+      </div>
+    </article>`;
+  }).join("");
+
+  const storyHtml = look.story_note ? `<div class="w-story">
+    ${look.story_note.heading ? `<div class="w-story-h">${esc(look.story_note.heading)}</div>` : ""}
+    ${(look.story_note.lines || []).map(l => `<p>${esc(l)}</p>`).join("")}
+  </div>` : "";
+
+  const htwHtml = (look.formula || look.how_to_wear?.tip) ? `<div class="w-htw">
+    <span class="w-htw-tag">今天怎么穿</span>
+    ${look.formula ? `<p class="w-htw-formula">公式：${esc(look.formula)}</p>` : ""}
+    ${look.how_to_wear?.tip ? `<p class="w-htw-tip">${esc(look.how_to_wear.tip.replace(/^今天怎么穿[：:]\s*/, ""))}</p>` : ""}
+    ${wardrobeKws(look.how_to_wear?.keywords)}
+  </div>` : "";
+
+  const when = [look.label, look.when].filter(Boolean).join(" · ");
+  host.innerHTML = `${looksHtml}<section class="w-stage">
+    <div class="w-fig-col">
+      <div class="w-artboard">
+        ${figIdx >= 0 ? `<div class="w-fig-frame">
+          <img alt="${esc(ch.name)} · ${esc(look.label || "全身造型")}" src="${wardrobeImgUrl(ep.slug, look.figure)}" data-wlb="${figIdx}">
+          ${pinsHtml}
+        </div>` : ""}
+      </div>
+    </div>
+    <div class="w-detail-col">
+      <div class="w-chead">
+        <h2>${esc(ch.name)}</h2>
+        <div class="w-crole">${esc(ch.zh_role)}${look.vibe ? ` · 「${esc(look.vibe)}」` : ""}</div>
+        ${when ? `<div class="w-when">${esc(when)}${look.timecode ? ` · 约 ${esc(look.timecode)}` : ""}</div>` : ""}
+      </div>
+      <div class="w-items">${itemsHtml}</div>
+      ${storyHtml}
+      ${htwHtml}
+    </div>
+  </section>`;
+}
+
+function setWardrobeActive(idx, reveal = false) {
+  WD.activePin = idx;
+  for (const p of document.querySelectorAll("#w-stage-host .w-pin"))
+    p.classList.toggle("on", +p.dataset.wpin === idx);
+  for (const it of document.querySelectorAll("#w-stage-host .w-item")) {
+    const hit = +it.dataset.witem === idx;
+    it.classList.toggle("on", hit);
+    if (hit && reveal && wardrobeNarrow()) wardrobeReveal(it);
+  }
+}
+// Bring a garment's card into the part of the screen the pinned figure leaves free.
+function wardrobeReveal(it) {
+  const box = $("#wardrobe"), fig = $("#w-stage-host .w-fig-col");
+  if (!fig) return;
+  const free = fig.getBoundingClientRect().bottom + 8, end = box.getBoundingClientRect().bottom - 8;
+  const r = it.getBoundingClientRect();
+  if (r.top < free) box.scrollBy({ top: r.top - free, behavior: "smooth" });
+  else if (r.bottom > end) box.scrollBy({ top: Math.min(r.bottom - end, r.top - free), behavior: "smooth" });
+}
+// Another character, another look of the same one, or a look picked on the summary page.
+function wardrobeShow(tab, look) {
+  if (!WD.current) return;
+  WD.tab = tab;
+  if (look !== undefined) WD.look[tab] = look;
+  WD.activePin = 0;
+  for (const b of document.querySelectorAll("#w-tabs .w-tab"))
+    b.classList.toggle("on", b.dataset.wtab === WD.tab);
+  renderWardrobeStage(WD.current);
+}
+function wardrobeLightbox(idx) {
+  NEWS.gallery = WD.gallery;
+  $("#news-lb")?.classList.add("w-lb");
+  openNewsLightbox(idx);
+}
+
+$("#w-body").addEventListener("click", e => {
+  const tab = e.target.closest("[data-wtab]");
+  if (tab) return wardrobeShow(tab.dataset.wtab);
+  const lookBtn = e.target.closest("[data-wlook]");
+  if (lookBtn) return wardrobeShow(WD.tab, +lookBtn.dataset.wlook);
+  const go = e.target.closest("[data-wgo]");
+  if (go) {
+    const [cid, i] = go.dataset.wgo.split(":");
+    wardrobeShow(cid, +i);
+    $("#w-tabs")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    return;
+  }
+  const pin = e.target.closest(".w-pin[data-wpin]");
+  if (pin) { e.stopPropagation(); setWardrobeActive(+pin.dataset.wpin, true); return; }
+  const lb = e.target.closest("[data-wlb]");
+  if (lb) { e.stopPropagation(); wardrobeLightbox(+lb.dataset.wlb); return; }
+  const item = e.target.closest(".w-item[data-witem]");
+  if (item && !e.target.closest("a")) setWardrobeActive(+item.dataset.witem, false);
+});
+$("#w-body").addEventListener("mouseover", e => {
+  if (!matchMedia("(hover: hover)").matches) return;
+  const pin = e.target.closest(".w-pin[data-wpin]");
+  if (pin) return setWardrobeActive(+pin.dataset.wpin, false);
+  const item = e.target.closest(".w-item[data-witem]");
+  if (item) setWardrobeActive(+item.dataset.witem, false);
+});
+$("#w-body").addEventListener("keydown", e => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const lb = e.target.closest("[data-wlb]"), go = e.target.closest("[data-wgo]");
+  if (!lb && !go) return;
+  e.preventDefault();
+  if (go) { const [cid, i] = go.dataset.wgo.split(":"); wardrobeShow(cid, +i); }
+  else wardrobeLightbox(+lb.dataset.wlb);
+});
 
 // ---------------------------------------------------------------- home screen
 // An installed iOS app has its own cookie jar, so a new tab (Safari) would not be logged in: export in place.

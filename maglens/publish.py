@@ -23,7 +23,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from . import boxfix, library, news, render, spreads
+from . import boxfix, library, news, render, spreads, wardrobe
 from .config import load_config
 from .server import WIDTHS
 from .store import SCHEMA, Store, available
@@ -161,8 +161,14 @@ def main(argv=None):
         print(f"跨页这次没找（不影响导出）：{type(e).__name__}: {e}")
     build_db(src, ship, out / "maglens.sqlite3", names)
     news_count, news_imgs = news.sync_news(cfg.data_dir / "news", out / "news")
+    w_count, w_imgs = wardrobe.sync_wardrobe(cfg.data_dir / "wardrobe", out / "wardrobe")
     total = sum(f.stat().st_size for f in (out / "pages").rglob("*.webp")) / 1e9
-    extra = f"，日潮速报 {news_count} 期（新同步 {news_imgs} 张图）" if news_count else ""
+    extras = []
+    if news_count:
+        extras.append(f"日潮速报 {news_count} 期（新同步 {news_imgs} 张图）")
+    if w_count:
+        extras.append(f"电影衣橱 {w_count} 期（新同步 {w_imgs} 张图）")
+    extra = ("，" + "，".join(extras)) if extras else ""
     print(f"完成：可读 {len(ship)} 本（这次渲染 {len(mags)} 本），只有名字 {len(names)} 本{extra} → {out}（页面图共 {total:.2f} GB）")
 
 
