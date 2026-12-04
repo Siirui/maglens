@@ -2025,7 +2025,13 @@ async function openWardrobe(reqSlug) {
     body.innerHTML = `<div class="empty">还没有发布电影衣橱专题。</div>`;
     return;
   }
-  const target = (reqSlug && episodes.some(e => e.slug === reqSlug)) ? reqSlug : episodes[0].slug;
+  // #/wardrobe is the catalog; an episode that is not there (taken down, a bad link) lands there too
+  if (!reqSlug || !episodes.some(e => e.slug === reqSlug)) {
+    renderWardrobeCatalog(episodes);
+    $("#wardrobe").scrollTop = 0;
+    return;
+  }
+  const target = reqSlug;
   let ep;
   try { ep = await api(`/api/wardrobe/${encodeURIComponent(target)}`); }
   catch (e) {
@@ -2039,6 +2045,36 @@ async function openWardrobe(reqSlug) {
   WD.activePin = 0;
   renderWardrobeEpisode(ep, episodes);
   $("#wardrobe").scrollTop = 0;
+}
+
+// The catalog: one card per film, newest first. While there are only a few, a dashed card says more are coming.
+function renderWardrobeCatalog(episodes) {
+  WD.current = null;
+  WD.gallery = [];
+  $("#w-head").innerHTML = `<header class="wh">
+    <div class="wh-top">
+      <span class="wh-stamp">FILM WARDROBE</span>
+    </div>
+    <h1>电影衣橱</h1>
+    <p class="wh-sub">一部电影一期：角色的衣服、配饰一件件标出来，再说说今天怎么穿。</p>
+  </header>`;
+  const cards = episodes.map(e => {
+    const f = e.film || {};
+    const count = (e.look_count || 0) > (e.character_count || 0) ? `${e.look_count} 套造型` : `${e.item_count} 件单品`;
+    const who = (e.character_names || []).join(" · ");
+    return `<a class="wcat-card" href="#/wardrobe/${esc(e.slug)}">
+      <span class="wcat-art">
+        ${e.cover ? `<img loading="lazy" alt="" src="${wardrobeImgUrl(e.slug, e.cover)}">` : ""}
+        ${e.issue_no ? `<span class="wcat-vol">${esc(e.issue_no)}</span>` : ""}
+      </span>
+      <span class="wcat-t">${esc(f.zh || e.slug)}</span>
+      ${f.en ? `<span class="wcat-en">${esc(f.en)}${f.year ? ` · ${esc(String(f.year))}` : ""}</span>` : ""}
+      <span class="wcat-s">${who ? `${esc(who)} · ` : ""}${count}</span>
+    </a>`;
+  });
+  if (episodes.length < 3) cards.push(`<div class="wcat-card wcat-soon"><span class="wcat-art">下一部<br>正在画</span></div>`);
+  $("#w-body").innerHTML = `<div class="wcat-grid">${cards.join("")}</div>`;
+  $("#w-archive").innerHTML = "";
 }
 
 const wardrobeLookIdx = ch => Math.min(WD.look[ch.id] || 0, ch.looks.length - 1);
@@ -2058,22 +2094,17 @@ const wardrobeKws = kws => kws && kws.length
 function renderWardrobeEpisode(ep, episodes) {
   WD.gallery = [];
   const film = ep.film || {};
-  const opts = episodes.map(e =>
-    `<option value="${esc(e.slug)}"${e.slug === ep.slug ? " selected" : ""}>${esc(e.issue_no ? e.issue_no + " · " : "")}${esc(e.film?.zh || e.slug)}</option>`
-  ).join("");
   const yr = film.year ? ` (${film.year})` : "";
   $("#w-head").innerHTML = `<header class="wh">
+    <a class="wh-all" href="#/wardrobe">全部电影${episodes.length > 1 ? ` · ${episodes.length}` : ""}</a>
     <div class="wh-top">
       <span class="wh-stamp">FILM WARDROBE</span>
       ${ep.issue_no ? `<span class="wh-vol">${esc(ep.issue_no)}</span>` : ""}
       ${film.en ? `<span class="wh-en">${esc(film.en)}${esc(yr)}</span>` : ""}
-      ${episodes.length > 1 ? `<div class="wh-sel-wrap"><select id="w-sel" aria-label="切换电影专题">${opts}</select></div>` : ""}
     </div>
     <h1>${esc(film.zh || ep.slug)}</h1>
     ${film.subtitle ? `<p class="wh-sub">${esc(film.subtitle)}</p>` : ""}
   </header>`;
-  const sel = $("#w-sel");
-  if (sel) sel.onchange = () => { location.hash = `#/wardrobe/${sel.value}`; };
 
   const coverIdx = ep.cover ? wardrobeAddImg(ep, ep.cover, `${film.zh} · 主图`) : -1;
   const sceneIdx = ep.scene?.image ? wardrobeAddImg(ep, ep.scene.image, `${film.zh} · ${ep.scene.caption || "场景"}`) : -1;

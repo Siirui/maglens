@@ -986,10 +986,32 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 }
 .wh-vol { font-family: var(--display); font-size: 13px; color: var(--ink2); letter-spacing: .06em; }
 .wh-en { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink3); font-weight: 600; }
-.wh-sel-wrap { margin-left: auto; display: flex; align-items: center; gap: 8px; }
-#w-sel {
-  font: inherit; font-size: 13px; font-weight: 600; color: var(--ink); background: var(--paper);
-  border: 1.5px solid var(--line); border-radius: 8px; padding: 5px 10px; cursor: pointer;
+.wh-all {
+  display: inline-block; margin-bottom: 16px; font-family: var(--display); font-size: 12px; color: var(--hard);
+  background: var(--yellow); border: 2px solid var(--hard); padding: 3px 11px; border-radius: 999px;
+  box-shadow: 2px 2px 0 var(--hard); text-decoration: none; white-space: nowrap;
+}
+.wh-all::before { content: "← "; }
+/* the catalog (#/wardrobe): a poster-shaped card per film */
+.wcat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 30px 22px; }
+.wcat-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--ink); text-decoration: none; }
+.wcat-art {
+  position: relative; display: flex; align-items: flex-end; justify-content: center; aspect-ratio: 3 / 4;
+  margin-bottom: 10px; overflow: hidden; background: var(--w-board); border: 3px solid var(--hard); border-radius: 6px;
+  box-shadow: 5px 5px 0 var(--hard); transition: transform .12s, box-shadow .12s;
+}
+a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 7px 0 var(--hard); }
+.wcat-art img { width: 100%; height: 100%; object-fit: contain; object-position: 50% 100%; display: block; }
+.wcat-vol {
+  position: absolute; top: 10px; left: 10px; font-family: var(--display); font-size: 11px; color: var(--hard);
+  background: var(--yellow); border: 2px solid var(--hard); padding: 1px 8px; transform: rotate(-3deg);
+}
+.wcat-t { font-family: var(--display); font-size: 18px; line-height: 1.25; }
+.wcat-en { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--ink3); font-weight: 600; }
+.wcat-s { font-size: 12.5px; line-height: 1.5; color: var(--ink2); }
+.wcat-soon .wcat-art {
+  align-items: center; background: transparent; border: 2px dashed var(--ink3); box-shadow: none;
+  font-family: var(--display); font-size: 15px; line-height: 1.6; text-align: center; color: var(--ink3);
 }
 .wh h1 {
   display: inline-block; margin: 0; font-family: var(--serif); font-weight: 800; font-size: 44px; line-height: 1.1;
@@ -1267,6 +1289,8 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   .w-bridge { padding: 16px; }
 }
 @media (max-width: 420px) {
+  .wcat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 14px; }
+  .wcat-t { font-size: 16px; }
   .w-tab small { display: none; }
   #home .wordmark { font-size: 16px; }
   #home .logo-icon { width: 26px; height: 26px; }

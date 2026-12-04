@@ -345,3 +345,7 @@ def test_wardrobe_channel_wiring_and_csp():
         assert rule in css, rule
     # the active look must not fall back to the dark `button.on` look
     assert re.search(r"\.w-look\.on \{[^}]*background:", css)
+    # #/wardrobe is the catalog of films; every episode page links back to it
+    assert "renderWardrobeCatalog(episodes)" in app and 'class="wh-all" href="#/wardrobe"' in app
+    for rule in (".wcat-grid", ".wcat-card", ".wcat-soon", ".wh-all"):
+        assert rule in css, rule
