@@ -392,13 +392,47 @@ def test_sync_prunes_wardrobe_episodes_and_pictures_the_export_no_longer_has(tmp
     assert _files(server) == before - gone
 
 
-def test_sync_prunes_every_wardrobe_episode_when_the_export_has_none(tmp_path):
+def test_sync_keeps_wardrobe_episodes_when_the_export_lost_too_many(tmp_path):
+    """An export without a single episode, or one that lost more than two at once, is far more likely broken
+    (say, a validation change that turns every local episode down) than meant: the episodes stay, and it says so."""
     server, dist = _made_up_wardrobe(tmp_path)
     shutil.rmtree(dist)
     dist.mkdir()
+    before = _files(server)
     r = _wardrobe_prune(tmp_path)
-    assert r.returncode == 0 and "删掉 3 期、0 张图" in r.stdout, r.stdout + r.stderr
-    assert sorted(p.name for p in server.iterdir()) == ["Not_A_Slug", "stray.webp"]
+    assert r.returncode == 0 and "一期电影衣橱都没有了" in r.stdout and "没有要清理的" in r.stdout, r.stdout + r.stderr
+    assert _files(server) == before
+
+    shutil.rmtree(tmp_path / "server")
+    server, dist = _made_up_wardrobe(tmp_path)
+    for name in ("gone-b", "gone-c"):
+        _episode(server / name, ["fig_x.webp"])
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and "一次少了 3 期" in r.stdout, r.stdout + r.stderr
+    assert all((server / name).is_dir() for name in ("gone-ep", "gone-b", "gone-c"))
+    assert not (server / "ouatih" / "fig_old.webp").exists()   # pictures are still pruned
+    # two at once are taken as meant
+    shutil.rmtree(server / "gone-c")
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and "删掉 2 期、0 张图" in r.stdout, r.stdout + r.stderr
+    assert not (server / "gone-ep").exists() and not (server / "gone-b").exists()
+
+
+def test_sync_wardrobe_prune_leaves_an_episode_without_its_json_alone_and_drops_leftover_tmp(tmp_path):
+    server, dist = _made_up_wardrobe(tmp_path)
+    _episode(dist / "bare", ["fig_b.webp"])
+    (server / "bare").mkdir()
+    (server / "bare" / "fig_b_old.webp").write_bytes(b"x")              # its episode.json never got there
+    for name in ("fig_a1.webp.tmp", "episode.json.tmp"):
+        (server / "ouatih" / name).write_bytes(b"x")
+    (dist / "ouatih" / "fig_a1.webp.tmp").write_bytes(b"x")              # left in the export as well
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and "删掉 1 期、3 张图，另有 2 张先留着" in r.stdout, r.stdout + r.stderr
+    assert "No such file" not in r.stderr, r.stderr
+    assert (server / "bare" / "fig_b_old.webp").exists()
+    assert not list((server / "ouatih").glob("*.tmp"))
+    # and the upload never takes them up in the first place
+    assert "--exclude '*.tmp'" in _part('echo "== 上传页面图和数据库（增量）"', PRUNE[0])
 
 
 def test_sync_leaves_the_wardrobe_alone_without_an_export_folder(tmp_path):

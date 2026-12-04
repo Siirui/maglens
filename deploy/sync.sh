@@ -54,7 +54,7 @@ fi
 
 echo "== 上传页面图和数据库（增量）"
 upload_ok=1
-rsync -az --stats --rsync-path "sudo -u maglens rsync" --exclude auth.json --exclude feedback.jsonl --exclude 'access.jsonl*' --exclude 'events.jsonl*' --exclude 'reading.json*' "$OUT"/ "$HOST:$DATA/" \
+rsync -az --stats --rsync-path "sudo -u maglens rsync" --exclude '*.tmp' --exclude auth.json --exclude feedback.jsonl --exclude 'access.jsonl*' --exclude 'events.jsonl*' --exclude 'reading.json*' "$OUT"/ "$HOST:$DATA/" \
   | { grep -E "Number of files transferred|Total transferred file size" || true; } || upload_ok=   # rsync failed (grep alone may come up empty)
 
 echo "== 重启"
@@ -147,9 +147,13 @@ fi
 # (each name carries a hash of the picture), would stay on the server for good. The user agreed on 2026-12-04
 # that these go on every sync, at once: there is no day's wait as for the dispatch above, because an episode is
 # put back by importing it again from the hand-drawn workspace, which gives its pictures the same names.
-#   - an episode folder the export no longer has;
+#   - an episode folder the export no longer has -- but not when the export has no episode at all, or when more
+#     than two would go at once: that is far more likely a broken export (a validation change that turns every
+#     local episode down) than a decision, so those are left for a person to delete on the server;
 #   - in an episode the export has (with its episode.json), a picture the export no longer has and the
-#     episode.json now on the server does not name (a failed upload cannot cost a picture in use).
+#     episode.json now on the server does not name (a failed upload cannot cost a picture in use), and any
+#     *.tmp an interrupted export left there before the upload stopped taking them.
+# Readers who have such an episode open at that moment lose its old pictures until they reload.
 # Without a wardrobe/ folder in the export nothing is touched. Only names the importer can produce are looked at.
 if [ -d "$OUT/wardrobe" ]; then
   echo "== 清理电影衣橱里不再用的期和图"
@@ -166,22 +170,33 @@ ep() {
   gone "$1"
 }
 img() {
-  grep -qF "\"${1#*/}\"" "${1%%/*}/episode.json"
+  [ -f "${1%%/*}/episode.json" ] || return 0
+  grep -qF "\"${1#*/}\"" "${1%%/*}/episode.json" 2>/dev/null
   [ $? -eq 1 ] || return 0
   rm -f -- "$1" 2>/dev/null
   gone "$1"
 }'
   WD_SLUG='[a-z0-9][a-z0-9_-]{0,47}'
   if wd_listed=$(printf '%s\n' "$WD_LIST" | ssh "$HOST" "sudo -u maglens sh -s -- $DATA/wardrobe"); then
+    wd_eps=$(printf '%s\n' "$wd_listed" | sed -n 's/^d //p' | { grep -E "^${WD_SLUG}\$" || true; } \
+      | while IFS= read -r s; do
+          if [ ! -d "$OUT/wardrobe/$s" ]; then printf 'ep %s\n' "$s"; fi
+        done)
+    wd_have=$(find "$OUT/wardrobe" -mindepth 2 -maxdepth 2 -name episode.json -type f | wc -l)
+    wd_gone=$(printf '%s' "$wd_eps" | grep -c '^ep ' || true)
+    if [ "$wd_gone" -gt 0 ] && { [ "$wd_have" -eq 0 ] || [ "$wd_gone" -gt 2 ]; }; then
+      if [ "$wd_have" -eq 0 ]; then why="导出包里一期电影衣橱都没有了"; else why="导出包里一次少了 $wd_gone 期"; fi
+      echo "✗ ${why}，多半是导出出了问题（比如导入的数据现在通不过检查），线上的期先不删。真要撤下，到服务器上删 $DATA/wardrobe/<期>"
+      wd_eps=
+    fi
     wd_stale=$( {
-      printf '%s\n' "$wd_listed" | sed -n 's/^d //p' | { grep -E "^${WD_SLUG}\$" || true; } \
-        | while IFS= read -r s; do
-            if [ ! -d "$OUT/wardrobe/$s" ]; then printf 'ep %s\n' "$s"; fi
-          done
+      if [ -n "$wd_eps" ]; then printf '%s\n' "$wd_eps"; fi
       printf '%s\n' "$wd_listed" | sed -n 's/^f //p' \
-        | { grep -E "^${WD_SLUG}/[A-Za-z0-9_-]{1,64}\.(webp|jpg|jpeg|png)\$" || true; } \
+        | { grep -E "^${WD_SLUG}/([A-Za-z0-9_-]{1,64}\.(webp|jpg|jpeg|png)|[A-Za-z0-9_.-]{1,80}\.tmp)\$" || true; } \
         | while IFS= read -r f; do
-            if [ -f "$OUT/wardrobe/${f%%/*}/episode.json" ] && [ ! -e "$OUT/wardrobe/$f" ]; then printf 'img %s\n' "$f"; fi
+            if [ -f "$OUT/wardrobe/${f%%/*}/episode.json" ] && { [ ! -e "$OUT/wardrobe/$f" ] || [ "${f%.tmp}" != "$f" ]; }; then
+              printf 'img %s\n' "$f"
+            fi
           done
     } )
     if [ -z "$wd_stale" ]; then echo "没有要清理的"
@@ -195,7 +210,7 @@ img() {
       else
         kept=$(( $(printf '%s\n' "$wd_stale" | wc -l) - eps - imgs - bad ))
         msg="删掉 $eps 期、$imgs 张图"
-        if [ "$kept" -gt 0 ]; then msg="${msg}，另有 $kept 张先留着（线上的 episode.json 还在用，下次同步再看）"; fi
+        if [ "$kept" -gt 0 ]; then msg="${msg}，另有 $kept 张先留着（线上的 episode.json 还提到它们，或者还没传上去；下次同步再看）"; fi
         if [ "$bad" -gt 0 ]; then msg="${msg}；✗ 有 $bad 个没删成（看看线上电影衣橱目录的权限）"; fi
         echo "$msg"
       fi

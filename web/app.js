@@ -1994,7 +1994,7 @@ document.addEventListener("keydown", e => {
 // ---------------------------------------------------------------- film wardrobe ("电影衣橱")
 // One film per episode. Each character has one or more looks (outfits); a look is a figure with numbered pins,
 // its garments with their sources, and how to wear it today. The last tab sums up every look on one page.
-const WD = { episodes: [], current: null, tab: "", look: {}, activePin: 0, gallery: [], heroLen: 0 };
+const WD = { episodes: [], current: null, tab: "", look: {}, activePin: 0, gallery: [], heroLen: 0, req: 0 };
 const WARDROBE_TIER = { inferred: "推测", style: "穿搭思路" };     // a garment with a source needs no badge
 const wardrobeImgUrl = (slug, name) => `/api/wardrobe/${encodeURIComponent(slug)}/img/${encodeURIComponent(name)}`;
 const wardrobeShort = name => String(name || "").split(/\s+/)[0];
@@ -2013,12 +2013,15 @@ async function openWardrobe(reqSlug) {
   body.innerHTML = `<div class="empty"><div class="spinner"></div>加载中…</div>`;
   head.innerHTML = ""; arch.innerHTML = "";
 
+  const req = ++WD.req;   // a later visit (catalog <-> episode) wins over an answer still on its way
   let listResp;
   try { listResp = await api("/api/wardrobe"); }
   catch (e) {
+    if (req !== WD.req) return;
     body.innerHTML = `<div class="empty">暂时无法加载电影衣橱（${esc(String(e.status || e.message))}）</div>`;
     return;
   }
+  if (req !== WD.req) return;
   if (listResp.user !== undefined) setUser(listResp.user, listResp.auth);
   const episodes = WD.episodes = listResp.episodes || [];
   if (!episodes.length) {
@@ -2035,10 +2038,12 @@ async function openWardrobe(reqSlug) {
   let ep;
   try { ep = await api(`/api/wardrobe/${encodeURIComponent(target)}`); }
   catch (e) {
+    if (req !== WD.req) return;
     if (e.status === 429) { slowDown(e.retry); body.innerHTML = `<div class="empty">稍等几秒再刷新</div>`; return; }
     body.innerHTML = `<div class="empty">没有找到这一期电影衣橱。</div>`;
     return;
   }
+  if (req !== WD.req) return;
   WD.current = ep;
   WD.tab = ep.characters?.[0]?.id || "summary";
   WD.look = {};
