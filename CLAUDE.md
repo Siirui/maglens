@@ -27,7 +27,7 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
   reflow.py         把换栏时被切断的段落接回去（cli_runner --reflow 问模型，这里校验并写进页面）
   tags.py           每期的中文主题和标签（固定词表），书架左边按主题找杂志；cli_runner --tags 用 claude -p 离线生成，服务器只读
-  wardrobe.py       电影衣橱：导入手绘工作区（~/Projects/maglens-hand-drawn）做好的一期，每个角色几套造型；服务器只读（生图交给 agy，见那边的 PIPELINE.md）
+  wardrobe.py       电影衣橱：导入手绘工作区（~/Projects/maglens-hand-drawn）做好的一期，每个角色几套造型；服务器只读（生图交给 agy，见那边的 PIPELINE.md）；撤下一期用 `withdraw <期>`
   spreads.py        找出哪些相邻两页是跨页（对开、且有图跨过订口）和装订方向：看导出的页面图，哪两页对开靠 boxfix 存下的页码判断；离线、不调用模型，需要 numpy（只在本机）
 web/                前端，无构建步骤：index.html + app.js（单文件，原生 JS）+ style.css；login.html；
                     admin.html + admin.js + admin.css（管理员的「用户」「数据」页，服务器只发给管理员）
@@ -67,7 +67,7 @@ deploy/sync.sh admin@<服务器IP>        # 同步代码和数据到线上 （�
 - `maglens.publish` **不能并发运行**（临时文件名固定），两个会话不要同时导出或同时 sync。`maglens.boxfix`、`maglens.reflow` 这类离线改页面数据的工具也一次只跑一个（互相不会盖掉对方的结果，但被挡住的那一页要等下次再跑）。
 - 服务器上的 `auth.json`（账号）是唯一不能从本机重建的东西，改账号逻辑前提醒用户备份。
 - 推送到线上、改服务器配置、删除数据都属于对外/不可逆操作，**先问用户**。
-  例外有两个：`deploy/sync.sh` 最后会自动删掉线上日潮速报里重新导入后不再用的图（用户 2026-11-27 同意；本机导出里已经没有、线上的 `issue.json` 不再提到、且那份 `issue.json` 在线上保持不变已经超过一天），以及电影衣橱里导出包已经没有的期和图（用户 2026-12-04 同意；图还要线上的 `episode.json` 不再提到；导出包里没有 `wardrobe/` 时不动）。别的删除照旧先问。
+  例外有两个：`deploy/sync.sh` 最后会自动删掉线上日潮速报里重新导入后不再用的图（用户 2026-11-27 同意；本机导出里已经没有、线上的 `issue.json` 不再提到、且那份 `issue.json` 在线上保持不变已经超过一天），以及电影衣橱里用 `python -m maglens.wardrobe withdraw <期>` 撤下的期、导出包已经没有的图和导出中断留下的 `*.tmp`（用户 2026-12-04 同意；图还要线上的 `episode.json` 不再提到；只是从导出包里不见了、没撤下的期不删；导出包里没有 `wardrobe/` 时不动）。别的删除照旧先问。
 - 线上机器是 Alibaba Cloud Linux 4（dnf），不是 Ubuntu；登录用户 `admin`，服务用户 `maglens`，以 maglens 身份执行命令要用 `sudo -u maglens env -C /opt/maglens/app …`。
 
 ## 多个会话并行时

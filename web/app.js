@@ -2013,15 +2013,17 @@ async function openWardrobe(reqSlug) {
   body.innerHTML = `<div class="empty"><div class="spinner"></div>加载中…</div>`;
   head.innerHTML = ""; arch.innerHTML = "";
 
-  const req = ++WD.req;   // a later visit (catalog <-> episode) wins over an answer still on its way
+  // an answer still on its way is dropped once another wardrobe visit started (catalog <-> episode) or the
+  // reader went elsewhere (every other view hides #wardrobe)
+  const req = ++WD.req, stale = () => req !== WD.req || $("#wardrobe").hidden;
   let listResp;
   try { listResp = await api("/api/wardrobe"); }
   catch (e) {
-    if (req !== WD.req) return;
+    if (stale()) return;
     body.innerHTML = `<div class="empty">暂时无法加载电影衣橱（${esc(String(e.status || e.message))}）</div>`;
     return;
   }
-  if (req !== WD.req) return;
+  if (stale()) return;
   if (listResp.user !== undefined) setUser(listResp.user, listResp.auth);
   const episodes = WD.episodes = listResp.episodes || [];
   if (!episodes.length) {
@@ -2038,12 +2040,12 @@ async function openWardrobe(reqSlug) {
   let ep;
   try { ep = await api(`/api/wardrobe/${encodeURIComponent(target)}`); }
   catch (e) {
-    if (req !== WD.req) return;
+    if (stale()) return;
     if (e.status === 429) { slowDown(e.retry); body.innerHTML = `<div class="empty">稍等几秒再刷新</div>`; return; }
     body.innerHTML = `<div class="empty">没有找到这一期电影衣橱。</div>`;
     return;
   }
-  if (req !== WD.req) return;
+  if (stale()) return;
   WD.current = ep;
   WD.tab = ep.characters?.[0]?.id || "summary";
   WD.look = {};

@@ -3143,3 +3143,43 @@ def test_library_topics_for_each_kind_of_reader(libdir, tmp_path):
         assert lib["topics"] == [list(g) for g in tags.GROUPS] and lib["about"] == {"sample": "一本样例杂志"}
         assert '"source"' not in json.dumps(lib) and '"version"' not in json.dumps(lib)
     assert TestClient(app).get("/api/library").status_code == 401
+
+
+def test_wardrobe_withdraw_takes_an_episode_down_until_it_is_imported_again(tmp_path):
+    """Withdrawing deletes the imported copy and notes the slug; the export carries the note (deploy/sync.sh removes
+    only noted episodes online); importing it again lifts the note."""
+    import pytest
+    from PIL import Image
+    from maglens import wardrobe
+
+    proj = tmp_path / "hd"
+    ep_dir = proj / "episodes" / "film1"
+    ep_dir.mkdir(parents=True)
+    stickers = proj / "out" / "film1" / "stickers"
+    stickers.mkdir(parents=True)
+    Image.new("RGBA", (300, 900), (140, 80, 50, 255)).save(stickers / "figure_ann_day.png")
+    (ep_dir / "episode.yaml").write_text(
+        "film:\n  zh: 某部电影\ncharacters:\n  ann:\n    name: Ann\n"
+        "    looks:\n      - id: day\n        annotations: [{title: 外套}]\n", encoding="utf-8")
+    w_dir, dist = tmp_path / "data" / "wardrobe", tmp_path / "dist" / "wardrobe"
+    wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+    wardrobe.sync_wardrobe(w_dir, dist)
+    assert (dist / "film1" / "episode.json").is_file() and not (dist / "withdrawn.txt").exists()
+
+    assert wardrobe.withdraw_episode(w_dir, "film1") is True
+    assert not (w_dir / "film1").exists() and wardrobe.withdrawn(w_dir) == {"film1"}
+    assert wardrobe.list_episodes(w_dir) == []
+    wardrobe.sync_wardrobe(w_dir, dist)
+    assert not (dist / "film1").exists()
+    assert (dist / "withdrawn.txt").read_text(encoding="utf-8") == "film1\n"
+    assert wardrobe.withdraw_episode(w_dir, "film1") is False        # again: nothing left to delete, still noted
+    with pytest.raises(ValueError):
+        wardrobe.withdraw_episode(w_dir, "../data")
+    with pytest.raises(SystemExit):
+        wardrobe.main(["--data-dir", str(tmp_path / "data"), "withdraw", "Bad Slug"])
+
+    wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+    assert wardrobe.withdrawn(w_dir) == set() and not (w_dir / "withdrawn.txt").exists()
+    wardrobe.sync_wardrobe(w_dir, dist)
+    assert (dist / "film1" / "episode.json").is_file() and not (dist / "withdrawn.txt").exists()
+

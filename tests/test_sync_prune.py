@@ -370,7 +370,8 @@ def _made_up_wardrobe(tmp_path: Path) -> tuple[Path, Path]:
              ["fig_a1.webp", "still_b2.webp", "fig_old.webp", "odd name.webp", "note.txt"])
     (server / "ouatih" / "sub").mkdir()
     (server / "ouatih" / "sub" / "deep.webp").write_bytes(b"x")
-    _episode(server / "gone-ep", ["fig_x.webp"])                               # taken out of the export
+    _episode(server / "gone-ep", ["fig_x.webp"])                               # withdrawn on purpose
+    (dist / "withdrawn.txt").write_text("gone-ep\n")
     _episode(server / "half", ["fig_h.webp"], ["fig_h.webp", "fig_h_old.webp"])
     _episode(server / "Not_A_Slug", ["fig_n.webp"])                            # no name an import gives
     (server / "stray.webp").write_bytes(b"x")
@@ -392,30 +393,30 @@ def test_sync_prunes_wardrobe_episodes_and_pictures_the_export_no_longer_has(tmp
     assert _files(server) == before - gone
 
 
-def test_sync_keeps_wardrobe_episodes_when_the_export_lost_too_many(tmp_path):
-    """An export without a single episode, or one that lost more than two at once, is far more likely broken
-    (say, a validation change that turns every local episode down) than meant: the episodes stay, and it says so."""
+def test_sync_removes_only_wardrobe_episodes_withdrawn_on_purpose(tmp_path):
+    """An episode that merely went missing from the export is far more likely a broken export (say a validation
+    change that turns local episodes down) than a decision: it stays online, and the step says so. Only episodes
+    noted in the export's withdrawn.txt (python -m maglens.wardrobe withdraw) go, the last ones too."""
     server, dist = _made_up_wardrobe(tmp_path)
+    _episode(server / "lost", ["fig_l.webp"])
+    r = _wardrobe_prune(tmp_path)
+    assert r.returncode == 0 and "删掉 1 期、1 张图" in r.stdout, r.stdout + r.stderr
+    assert "线上有导出包里没有的期：lost。" in r.stdout and "withdraw" in r.stdout
+    assert (server / "lost" / "fig_l.webp").exists() and not (server / "gone-ep").exists()
+
+    # an export that lost every episode: nothing goes, and it does not say there was nothing to do
     shutil.rmtree(dist)
     dist.mkdir()
     before = _files(server)
     r = _wardrobe_prune(tmp_path)
-    assert r.returncode == 0 and "一期电影衣橱都没有了" in r.stdout and "没有要清理的" in r.stdout, r.stdout + r.stderr
-    assert _files(server) == before
+    assert r.returncode == 0 and "线上有导出包里没有的期：half lost ouatih。" in r.stdout, r.stdout + r.stderr
+    assert "没有要清理的" not in r.stdout and _files(server) == before
 
-    shutil.rmtree(tmp_path / "server")
-    server, dist = _made_up_wardrobe(tmp_path)
-    for name in ("gone-b", "gone-c"):
-        _episode(server / name, ["fig_x.webp"])
+    # every one withdrawn: all of them go
+    (dist / "withdrawn.txt").write_text("half\nlost\nouatih\n")
     r = _wardrobe_prune(tmp_path)
-    assert r.returncode == 0 and "一次少了 3 期" in r.stdout, r.stdout + r.stderr
-    assert all((server / name).is_dir() for name in ("gone-ep", "gone-b", "gone-c"))
-    assert not (server / "ouatih" / "fig_old.webp").exists()   # pictures are still pruned
-    # two at once are taken as meant
-    shutil.rmtree(server / "gone-c")
-    r = _wardrobe_prune(tmp_path)
-    assert r.returncode == 0 and "删掉 2 期、0 张图" in r.stdout, r.stdout + r.stderr
-    assert not (server / "gone-ep").exists() and not (server / "gone-b").exists()
+    assert r.returncode == 0 and "删掉 3 期、0 张图" in r.stdout and "导出包里没有的期" not in r.stdout, r.stdout
+    assert sorted(p.name for p in server.iterdir()) == ["Not_A_Slug", "stray.webp"]
 
 
 def test_sync_wardrobe_prune_leaves_an_episode_without_its_json_alone_and_drops_leftover_tmp(tmp_path):

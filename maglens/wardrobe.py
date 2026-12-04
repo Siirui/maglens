@@ -354,18 +354,56 @@ def _referenced_images(ep: dict[str, Any]) -> set[str]:
     return refs
 
 
+WITHDRAWN = "withdrawn.txt"   # episodes taken down on purpose; deploy/sync.sh removes these, and only these, online
+
+
+def withdrawn(wardrobe_dir: Path) -> set[str]:
+    """Slugs noted in <wardrobe_dir>/withdrawn.txt (one a line)."""
+    try:
+        lines = (wardrobe_dir / WITHDRAWN).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return set()
+    return {s.strip() for s in lines if valid_slug(s.strip())}
+
+
+def _write_withdrawn(wardrobe_dir: Path, slugs: set[str]) -> None:
+    path = wardrobe_dir / WITHDRAWN
+    if not slugs:
+        path.unlink(missing_ok=True)
+        return
+    tmp = path.with_name(WITHDRAWN + ".tmp")
+    tmp.write_text("".join(f"{s}\n" for s in sorted(slugs)), encoding="utf-8")
+    tmp.replace(path)
+
+
+def withdraw_episode(wardrobe_dir: Path, slug: str) -> bool:
+    """Take an episode down on purpose: the note goes in first, then the imported copy is deleted. The next export
+    carries the note, and deploy/sync.sh then removes the episode online too; an episode that merely went missing
+    from the export (say it no longer passes the checks) is never removed there. Importing it again lifts the note.
+    Returns whether there was an imported copy to delete."""
+    if not valid_slug(slug):
+        raise ValueError(f"期号 {slug!r} 不合规：只能用小写字母、数字、- 和 _")
+    wardrobe_dir.mkdir(parents=True, exist_ok=True)
+    _write_withdrawn(wardrobe_dir, withdrawn(wardrobe_dir) | {slug})
+    ep_dir = wardrobe_dir / slug
+    if not ep_dir.is_dir():
+        return False
+    shutil.rmtree(ep_dir)
+    return True
+
+
 def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
     """Incrementally copy sanitized episodes (episode.json + referenced WebPs) into dist/wardrobe/.
 
-    An episode taken out of `src_dir` (or no longer valid) leaves the export, the last one too. With no `src_dir`
-    at all (a wrong --data-dir, another machine) the export is left as it is, as news.sync_news does: to take every
-    episode away, delete the episode folders, not `wardrobe/` itself.
+    An episode taken out of `src_dir` (or no longer valid) leaves the export, the last one too; the note of episodes
+    withdrawn on purpose (withdraw_episode) goes along as dist/wardrobe/withdrawn.txt. With no `src_dir` at all (a
+    wrong --data-dir, another machine) the export is left as it is, as news.sync_news does.
 
     Returns (episode_count, image_files_copied).
     """
     if not src_dir.is_dir():
         if dst_dir.is_dir() and any(d.is_dir() for d in dst_dir.iterdir()):
-            print(f"电影衣橱：{src_dir} 不存在，导出包里的电影衣橱没动（要撤下某一期，删掉 wardrobe/<期> 再导出）")
+            print(f"电影衣橱：{src_dir} 不存在，导出包里的电影衣橱没动（要撤下某一期，用 python -m maglens.wardrobe withdraw <期>）")
         return 0, 0
     valid_slugs = {e["slug"] for e in list_episodes(src_dir)}
     if dst_dir.is_dir():
@@ -373,6 +411,10 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
             if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
                 print(f"电影衣橱：{old.name} 已经不在数据目录里（或导入的数据不完整），从导出包里删掉")
                 shutil.rmtree(old, ignore_errors=True)
+    gone = withdrawn(src_dir) - valid_slugs
+    if gone or (dst_dir / WITHDRAWN).exists():
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        _write_withdrawn(dst_dir, gone)
     if not valid_slugs:
         return 0, 0
     dst_dir.mkdir(parents=True, exist_ok=True)
@@ -647,6 +689,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 d.rmdir()   # only if nothing else is in it
         raise
     tmp_meta.replace(out_dir / "episode.json")
+    if slug in (gone := withdrawn(wardrobe_dir)):
+        _write_withdrawn(wardrobe_dir, gone - {slug})   # back on: no longer to be removed online
 
     for old in list(out_dir.iterdir()):
         if old.is_file() and old.name != "episode.json" and old.name not in kept_imgs:
@@ -662,6 +706,8 @@ def main(argv=None):
     p_imp.add_argument("source", type=Path)
     p_imp.add_argument("--slug", help="覆盖期号 slug")
     sub.add_parser("list", help="列出已导入的电影衣橱专题")
+    p_wd = sub.add_parser("withdraw", help="撤下一期：删掉导入的数据，下次导出、同步时线上也删掉")
+    p_wd.add_argument("slug")
     a = ap.parse_args(argv)
 
     cfg = load_config(data_dir=a.data_dir)
@@ -675,6 +721,13 @@ def main(argv=None):
         imgs = len(_referenced_images(ep))
         print(f"已导入电影衣橱：{ep['slug']} · 《{ep['film']['zh']}》（{len(ep['characters'])} 位角色，"
               f"{looks} 套造型，{imgs} 张 WebP）→ {w_dir / ep['slug']}")
+    elif a.cmd == "withdraw":
+        try:
+            had = withdraw_episode(w_dir, a.slug)
+        except (OSError, ValueError) as e:
+            raise SystemExit(str(e))
+        print(f"已撤下电影衣橱：{a.slug}{'' if had else '（本机本来就没有导入的数据）'}。"
+              "导出、同步以后线上也会删掉；要放回来，重新导入就行。")
     else:
         eps = list_episodes(w_dir)
         if not eps:
