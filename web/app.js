@@ -190,6 +190,7 @@ async function showShelf(byLink = false) {
   setTopNav("shelf");
   flushPos();  // coming back from the reader: save where it stopped right away
   dwellEnd();
+  closeNewsLightbox();   // left open on the news or wardrobe page (the back button)
   const [lib, server, newsList, wardrobeList] = moving ? SH.data : await Promise.all([
     api("/api/library"),
     loadServerPos(),
@@ -353,6 +354,7 @@ async function openReader(id, page) {
   $("#shelf").hidden = true; $("#news").hidden = true; $("#wardrobe").hidden = true; $("#reader").hidden = false; $("#tools").hidden = false;
   $("#bar").classList.add("reading");
   setTopNav("");
+  closeNewsLightbox();
   if (!S.mag || S.mag.id !== id) {
     S.mag = await api(`/api/mag/${id}`); S.data = {};
     track("open", { mag: id });

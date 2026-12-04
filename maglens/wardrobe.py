@@ -16,6 +16,7 @@ and a "how to wear it today" tip.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import hashlib
 import io
@@ -358,9 +359,7 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
 
     Returns (episode_count, image_files_copied).
     """
-    if not src_dir.is_dir():
-        return 0, 0   # no wardrobe in this data dir at all (another machine, a wrong --data-dir): export left alone
-    valid_slugs = {e["slug"] for e in list_episodes(src_dir)}
+    valid_slugs = {e["slug"] for e in list_episodes(src_dir)} if src_dir.is_dir() else set()
     if dst_dir.is_dir():   # episodes taken away (or no longer valid) leave the export, the last one too
         for old in sorted(dst_dir.iterdir()):
             if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
@@ -549,7 +548,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 if look.get("draft"):
                     warn(f"{cid}/{lid}：草稿，这次不导入")
                     continue
-                fig_png = sticker_png(look.get("figure") or f"figure_{cid_raw}_{lid_raw}")   # as film_gen.py names it
+                fig_png = sticker_png(look.get("figure") or f"figure_{str(cid_raw).strip()}_{lid_raw}")   # as film_gen.py names it
                 fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
                 if not fig_img:
                     warn(f"{cid}/{lid}：缺人物图 {fig_png}，这套造型先跳过")
@@ -622,13 +621,15 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     except BaseException:
         # Nothing of this import stays: the pictures it added go (the new ones sit beside the old ones until
         # here, their names carry their content's hash so none was overwritten), the episode is left as it was.
-        tmp_meta.unlink(missing_ok=True)
-        for name in kept_imgs - in_use:
-            (out_dir / name).unlink(missing_ok=True)
-        for part in out_dir.glob("*.tmp"):
-            part.unlink(missing_ok=True)
-        if not before and not any(out_dir.iterdir()):
-            out_dir.rmdir()
+        # A step of this that fails is passed over, so that the error reported is the one that stopped the import.
+        with contextlib.suppress(OSError):
+            tmp_meta.unlink(missing_ok=True)
+        for f in [out_dir / n for n in kept_imgs - in_use] + list(out_dir.glob("*.tmp")):
+            with contextlib.suppress(OSError):
+                f.unlink(missing_ok=True)
+        if not before:
+            with contextlib.suppress(OSError):
+                out_dir.rmdir()   # only if nothing else is in it
         raise
     tmp_meta.replace(out_dir / "episode.json")
 
@@ -653,7 +654,7 @@ def main(argv=None):
     if a.cmd == "import":
         try:
             ep = import_episode(a.source, w_dir, slug_override=a.slug, warn=lambda m: print(f"  ! {m}"))
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, Image.DecompressionBombError) as e:
             raise SystemExit(str(e))
         looks = sum(len(c["looks"]) for c in ep["characters"])
         imgs = len(_referenced_images(ep))

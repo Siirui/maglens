@@ -2257,6 +2257,11 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     shutil.rmtree(w_dir / "film1")
     assert wardrobe.sync_wardrobe(w_dir, dist) == (0, 0)
     assert not (dist / "film1").exists()
+    # the whole wardrobe folder taken away: the same
+    (dist / "film1").mkdir()
+    (dist / "film1" / "episode.json").write_text("{}", encoding="utf-8")
+    shutil.rmtree(w_dir)
+    assert wardrobe.sync_wardrobe(w_dir, dist) == (0, 0) and not (dist / "film1").exists()
 
 
 def test_wardrobe_rate_limit(libdir, tmp_path):
