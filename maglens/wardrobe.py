@@ -357,10 +357,18 @@ def _referenced_images(ep: dict[str, Any]) -> set[str]:
 def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
     """Incrementally copy sanitized episodes (episode.json + referenced WebPs) into dist/wardrobe/.
 
+    An episode taken out of `src_dir` (or no longer valid) leaves the export, the last one too. With no `src_dir`
+    at all (a wrong --data-dir, another machine) the export is left as it is, as news.sync_news does: to take every
+    episode away, delete the episode folders, not `wardrobe/` itself.
+
     Returns (episode_count, image_files_copied).
     """
-    valid_slugs = {e["slug"] for e in list_episodes(src_dir)} if src_dir.is_dir() else set()
-    if dst_dir.is_dir():   # episodes taken away (or no longer valid) leave the export, the last one too
+    if not src_dir.is_dir():
+        if dst_dir.is_dir() and any(d.is_dir() for d in dst_dir.iterdir()):
+            print(f"电影衣橱：{src_dir} 不存在，导出包里的电影衣橱没动（要撤下某一期，删掉 wardrobe/<期> 再导出）")
+        return 0, 0
+    valid_slugs = {e["slug"] for e in list_episodes(src_dir)}
+    if dst_dir.is_dir():
         for old in sorted(dst_dir.iterdir()):
             if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
                 print(f"电影衣橱：{old.name} 已经不在数据目录里（或导入的数据不完整），从导出包里删掉")
@@ -484,7 +492,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     out_dir = wardrobe_dir / slug
     out_dir.mkdir(parents=True, exist_ok=True)
     before = load_episode(wardrobe_dir, slug)          # what readers see now: left alone if this import fails
-    in_use = _referenced_images(before) if before else set()
+    existed = {f.name for f in out_dir.iterdir()}      # a failed import takes away only files it made
     kept_imgs: set[str] = set()
 
     def put_img(path: Path, prefix: str) -> str | None:
@@ -520,7 +528,10 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
 
         characters_out: list[dict[str, Any]] = []
         for cid_raw, cdata in ep_yaml["characters"].items():
-            cid = str(cid_raw).strip().lower()
+            if not isinstance(cid_raw, str):   # 007: or yes: read as a number / true by yaml
+                warn(f"{cid_raw}：角色名要加引号写成文字（比如 '{cid_raw}'），这个角色先跳过")
+                continue
+            cid = cid_raw.strip().lower()
             if not valid_slug(cid):
                 warn(f"{cid_raw}：角色名只能用小写字母、数字、- 和 _，这个角色先跳过")
                 continue
@@ -548,7 +559,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 if look.get("draft"):
                     warn(f"{cid}/{lid}：草稿，这次不导入")
                     continue
-                fig_png = sticker_png(look.get("figure") or f"figure_{str(cid_raw).strip()}_{lid_raw}")   # as film_gen.py names it
+                fig_png = sticker_png(look.get("figure") or f"figure_{cid_raw.strip()}_{lid_raw}")   # as film_gen.py names it
                 fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
                 if not fig_img:
                     warn(f"{cid}/{lid}：缺人物图 {fig_png}，这套造型先跳过")
@@ -620,11 +631,11 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             raise ValueError(f"导入失败（{why}）：{slug}" + ("，之前导入的那一份没动" if before else ""))
     except BaseException:
         # Nothing of this import stays: the pictures it added go (the new ones sit beside the old ones until
-        # here, their names carry their content's hash so none was overwritten), the episode is left as it was.
+        # here, their names carry their content's hash so none was overwritten), the folder is left as it was.
         # A step of this that fails is passed over, so that the error reported is the one that stopped the import.
         with contextlib.suppress(OSError):
             tmp_meta.unlink(missing_ok=True)
-        for f in [out_dir / n for n in kept_imgs - in_use] + list(out_dir.glob("*.tmp")):
+        for f in [out_dir / n for n in kept_imgs - existed] + list(out_dir.glob("*.tmp")):
             with contextlib.suppress(OSError):
                 f.unlink(missing_ok=True)
         if not before:

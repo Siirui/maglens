@@ -2242,6 +2242,25 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     assert [c["id"] for c in dup["characters"]] == ["ann", "cara"] and len(dup["characters"][0]["looks"]) == 1
     assert any("ann/DAY" in w for w in warned) and any(w.startswith("Ann：") for w in warned)
 
+    # A folder whose episode.json does not pass any more: a failed import leaves the files that were there.
+    on_disk = sorted(f.name for f in (w_dir / "film1").iterdir())
+    good = (w_dir / "film1" / "episode.json").read_text(encoding="utf-8")
+    (w_dir / "film1" / "episode.json").write_text('{"film": {}}', encoding="utf-8")
+    (stickers / "figure_ann_day.png").rename(stickers / "moved.png")
+    (ep_dir / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look, encoding="utf-8")
+    with pytest.raises(ValueError):
+        wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+    assert sorted(f.name for f in (w_dir / "film1").iterdir()) == on_disk
+    (stickers / "moved.png").rename(stickers / "figure_ann_day.png")
+    (w_dir / "film1" / "episode.json").write_text(good, encoding="utf-8")
+
+    # A character key yaml reads as a number is reported, not looked up under another name.
+    warned.clear()
+    (ep_dir / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look + "  007:\n    name: Bond\n" + look,
+                                         encoding="utf-8")
+    wardrobe.import_episode(ep_dir, w_dir, warn=warned.append)
+    assert any("加引号" in w for w in warned)
+
     # A first import that does not pass leaves nothing behind.
     other = proj / "episodes" / "film2"
     other.mkdir()
@@ -2257,11 +2276,11 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     shutil.rmtree(w_dir / "film1")
     assert wardrobe.sync_wardrobe(w_dir, dist) == (0, 0)
     assert not (dist / "film1").exists()
-    # the whole wardrobe folder taken away: the same
+    # No wardrobe folder at all (a wrong --data-dir): the export is left as it is, as for news.
     (dist / "film1").mkdir()
     (dist / "film1" / "episode.json").write_text("{}", encoding="utf-8")
     shutil.rmtree(w_dir)
-    assert wardrobe.sync_wardrobe(w_dir, dist) == (0, 0) and not (dist / "film1").exists()
+    assert wardrobe.sync_wardrobe(w_dir, dist) == (0, 0) and (dist / "film1" / "episode.json").is_file()
 
 
 def test_wardrobe_rate_limit(libdir, tmp_path):
