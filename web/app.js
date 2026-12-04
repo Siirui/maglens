@@ -1581,7 +1581,6 @@ function renderShelfBanners(newsIssues, wardrobeEpisodes) {
 
 async function openNews(reqDate) {
   $("#shelf").hidden = true; $("#reader").hidden = true; $("#tools").hidden = true; $("#wardrobe").hidden = true; $("#news").hidden = false;
-  $("#news-lb")?.classList.remove("w-lb");
   $("#bar").classList.remove("reading");
   $("#status").textContent = "";
   setTopNav("news");
@@ -1802,8 +1801,10 @@ function renderNewsIssue(issue, issues) {
 
 // CSP-safe HD lightbox
 // `step`: which way to go on from a picture that would not load (see dropNewsPhoto)
+// The film wardrobe borrows the view for its own pictures (NEWS.lbWardrobe, see wardrobeLightbox): the news
+// page's list and everything that looks after its pictures are left out of it.
 function openNewsLightbox(idx, step = 1) {
-  const all = NEWS.gallery, n = all.length, shown = all.filter(g => !g.gone);
+  const all = NEWS.lbWardrobe ? WD.gallery : NEWS.gallery, n = all.length, shown = all.filter(g => !g.gone);
   if (!shown.length) return closeNewsLightbox();
   idx = (idx % n + n) % n;
   while (all[idx].gone) idx = (idx + step + n) % n;
@@ -1822,7 +1823,8 @@ function closeNewsLightbox() {
   const lb = $("#news-lb");
   if (lb) lb.hidden = true;
   NEWS.lbIdx = -1;
-  if (NEWS.lent) { NEWS.gallery = NEWS.lent.own; NEWS.lent = null; }   // the film wardrobe gives the view back
+  NEWS.lbWardrobe = false;
+  if (lb) lb.classList.remove("w-lb");
 }
 $("#news-body").addEventListener("click", e => {
   const ph = e.target.closest(".nphoto[data-lb-idx]");
@@ -1879,7 +1881,7 @@ function newsAskLater(idx) {
   }, Math.max(0, NEWS.imgWait - Date.now()) + 500);
 }
 const newsFrame = idx => document.querySelector(`#news-body .nphoto[data-lb-idx="${idx}"]`);
-const newsLbShows = idx => !$("#news-lb").hidden && NEWS.lbIdx === idx;
+const newsLbShows = idx => !$("#news-lb").hidden && !NEWS.lbWardrobe && NEWS.lbIdx === idx;
 function retryNewsPhoto(idx) {   // only where it is in fact not showing: the page's frame, the full-screen view
   const src = NEWS.gallery[idx].src, ph = newsFrame(idx);
   for (const img of [ph && ph.querySelector("img"), newsLbShows(idx) && $("#nlb-img")])
@@ -1951,16 +1953,17 @@ function dropNewsPhoto(idx) {
     }
   }
   if (newsLbShows(idx)) openNewsLightbox(idx + NEWS.lbStep, NEWS.lbStep);   // on, the way the reader was going
-  else if (!$("#news-lb").hidden && all[NEWS.lbIdx]) {                      // one fewer to count while another is on show
+  else if (!$("#news-lb").hidden && !NEWS.lbWardrobe && all[NEWS.lbIdx]) {  // one fewer to count while another is on show
     const shown = all.filter(x => !x.gone);
     $("#nlb-count").textContent = `${shown.indexOf(all[NEWS.lbIdx]) + 1} / ${shown.length}`;
   }
 }
 $("#news-body").addEventListener("error", e => {   // error does not bubble: caught on the way down
   const ph = e.target.tagName === "IMG" && e.target.closest(".nphoto[data-lb-idx]");
-  if (ph && !NEWS.lent) newsPhotoFailed(+ph.dataset.lbIdx);   // not while the wardrobe has the view
+  if (ph) newsPhotoFailed(+ph.dataset.lbIdx);
 }, true);
 $("#nlb-img").addEventListener("error", () => {
+  if (NEWS.lbWardrobe) return;
   const g = NEWS.gallery[NEWS.lbIdx];   // only when it is the picture now on show that failed, not one already left
   if (!$("#news-lb").hidden && g && $("#nlb-img").src === new URL(g.src, location.href).href) newsPhotoFailed(NEWS.lbIdx);
 });
@@ -2277,11 +2280,9 @@ function wardrobeShow(tab, look) {
     b.classList.toggle("on", b.dataset.wtab === WD.tab);
   renderWardrobeStage(WD.current);
 }
-// The full-screen view is the news page's, lent while it shows the wardrobe's pictures: the news page's own
-// list is kept aside and put back when the view closes (closeNewsLightbox).
+// The news page's full-screen view, borrowed for the wardrobe's pictures until it closes (closeNewsLightbox).
 function wardrobeLightbox(idx) {
-  if (!NEWS.lent) NEWS.lent = { own: NEWS.gallery };
-  NEWS.gallery = WD.gallery;
+  NEWS.lbWardrobe = true;
   $("#news-lb")?.classList.add("w-lb");
   openNewsLightbox(idx);
 }

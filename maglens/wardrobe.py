@@ -358,10 +358,13 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
 
     Returns (episode_count, image_files_copied).
     """
-    valid_slugs = {e["slug"] for e in list_episodes(src_dir)} if src_dir.is_dir() else set()
+    if not src_dir.is_dir():
+        return 0, 0   # no wardrobe in this data dir at all (another machine, a wrong --data-dir): export left alone
+    valid_slugs = {e["slug"] for e in list_episodes(src_dir)}
     if dst_dir.is_dir():   # episodes taken away (or no longer valid) leave the export, the last one too
-        for old in list(dst_dir.iterdir()):
+        for old in sorted(dst_dir.iterdir()):
             if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
+                print(f"电影衣橱：{old.name} 已经不在数据目录里（或导入的数据不完整），从导出包里删掉")
                 shutil.rmtree(old, ignore_errors=True)
     if not valid_slugs:
         return 0, 0
@@ -458,19 +461,22 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     src = source.expanduser().resolve()
     yaml_path = src / "episode.yaml" if src.is_dir() else src
     if not yaml_path.is_file():
-        raise FileNotFoundError(f"episode.yaml not found at {yaml_path}")
-    ep_yaml = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+        raise FileNotFoundError(f"找不到 episode.yaml：{yaml_path}")
+    try:
+        ep_yaml = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        raise ValueError(f"episode.yaml 格式不对：{e}") from None
     if not isinstance(ep_yaml, dict):
-        raise ValueError("Invalid episode.yaml")
+        raise ValueError("episode.yaml 格式不对：最外层应该是「键: 值」")
 
     slug = (slug_override or str(ep_yaml.get("episode_id") or yaml_path.parent.name)).strip().lower()
     if not valid_slug(slug):
-        raise ValueError(f"Invalid episode slug: {slug!r}")
+        raise ValueError(f"期号只能用小写字母、数字、- 和 _：{slug!r}")
     for key, kind in (("film", dict), ("characters", dict), ("assets", dict), ("highlights", list), ("mag_tags", list)):
         if ep_yaml.get(key) is not None and not isinstance(ep_yaml[key], kind):
-            raise ValueError(f"episode.yaml: {key} should be a {'mapping' if kind is dict else 'list'}")
+            raise ValueError(f"episode.yaml 里 {key} 应该是{'「键: 值」' if kind is dict else '列表'}")
     if not ep_yaml.get("characters"):
-        raise ValueError("episode.yaml: no characters")
+        raise ValueError("episode.yaml 里没有角色（characters）")
 
     project_root = yaml_path.parent.parent.parent      # <workspace>/episodes/<slug>/episode.yaml
     stickers_dir = project_root / "out" / slug / "stickers"
@@ -492,125 +498,138 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         n = str(name or "").strip()
         return stickers_dir / f"{n}.png" if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", n) else None
 
-    cover_name = None
-    if ep_yaml.get("cover"):
-        cover_png = sticker_png(ep_yaml["cover"])
-        cover_name = put_img(cover_png, "cover") if cover_png else None
-        if not cover_name:
-            warn(f"缺封面图：{cover_png}")
-
-    scene_obj = None
-    scenes = [s for s in ((ep_yaml.get("assets") or {}).get("scenes") or []) if isinstance(s, dict)]
-    hero = str(ep_yaml.get("hero_scene") or "").strip()
-    scene = next((s for s in scenes if str(s.get("id")) == hero), None) if hero else (scenes[0] if scenes else None)
-    if scene:
-        sc_id = str(scene.get("id") or "scene")
-        sc_img = put_img(raw_dir / f"scene_{sc_id}.png", f"scene_{sc_id}")
-        if sc_img:
-            scene_obj = {"image": sc_img, "caption": str(scene.get("caption") or "").strip()}
-        else:
-            warn(f"缺场景图：{raw_dir / f'scene_{sc_id}.png'}")
-
-    characters_out: list[dict[str, Any]] = []
-    for cid_raw, cdata in ep_yaml["characters"].items():
-        cid = str(cid_raw).strip().lower()
-        if not valid_slug(cid):
-            warn(f"{cid_raw}：角色名只能用小写字母、数字、- 和 _，这个角色先跳过")
-            continue
-        if not isinstance(cdata, dict) or not str(cdata.get("name") or "").strip():
-            warn(f"{cid}：没写 name，这个角色先跳过")
-            continue
-        if not isinstance(cdata.get("looks"), list):
-            warn(f"{cid}：looks 应该是一个列表，这个角色先跳过")
-            continue
-        looks_out: list[dict[str, Any]] = []
-        for n, look in enumerate(cdata["looks"], 1):
-            if not isinstance(look, dict):
-                continue
-            lid = str(look.get("id") or "").strip().lower()
-            if not valid_slug(lid):
-                warn(f"{cid} 的第 {n} 套造型：id 只能用小写字母、数字、- 和 _，先跳过")
-                continue
-            if look.get("draft"):
-                warn(f"{cid}/{lid}：草稿，这次不导入")
-                continue
-            fig_png = sticker_png(look.get("figure") or f"figure_{cid}_{lid}")
-            fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
-            if not fig_img:
-                warn(f"{cid}/{lid}：缺人物图 {fig_png}，这套造型先跳过")
-                continue
-            anns_out: list[dict[str, Any]] = []
-            for ann in look.get("annotations") or []:
-                if not isinstance(ann, dict):
-                    continue
-                st_img = None
-                if ann.get("sticker"):
-                    st_png = sticker_png(ann["sticker"])
-                    st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png else None
-                    if not st_img:
-                        warn(f"{cid}/{lid}：「{ann.get('title', '')}」缺单品图 {st_png}")
-                anchor = ann.get("anchor")
-                if anchor is None and ann.get("region"):
-                    anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
-                anns_out.append({
-                    "title": ann.get("title", ""),
-                    "tier": ann.get("tier", "confirmed"),
-                    "anchor": anchor,
-                    "note": ann.get("note", ""),
-                    "source": ann.get("source", ""),
-                    "source_label": ann.get("source_label", ""),
-                    "sticker": st_img,
-                })
-            looks_out.append({
-                "id": lid,
-                "label": look.get("label", ""),
-                "when": look.get("when", ""),
-                "timecode": look.get("timecode", ""),
-                "vibe": look.get("vibe", ""),
-                "formula": look.get("formula", ""),
-                "palette": look.get("palette", []),
-                "figure": fig_img,
-                "annotations": anns_out,
-                "story_note": look.get("story_note"),
-                "how_to_wear": look.get("how_to_wear", {}),
-            })
-        if looks_out:
-            characters_out.append({
-                "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""), "looks": looks_out,
-            })
-        else:
-            warn(f"{cid}：没有可导入的造型，这个角色先不出现")
-
-    film = ep_yaml.get("film") or {}
-    payload = {
-        "slug": slug,
-        "issue_no": str(ep_yaml.get("issue_no") or ""),
-        "published_at": str(ep_yaml.get("published_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d")),
-        "film": {k: film.get(k, "") for k in ("zh", "en", "setting", "director", "costume_designer", "subtitle")}
-        | {"year": film.get("year")},
-        "cover": cover_name,
-        "scene": scene_obj,
-        "highlights": ep_yaml.get("highlights") or [],
-        "mag_tags": ep_yaml.get("mag_tags") or [],
-        "characters": characters_out,
-    }
-    for key in ("highlights", "mag_tags"):
-        if not payload[key]:
-            warn(f"episode.yaml 没写 {key}")
-
-    # Check the new episode as readers would get it before it replaces the old one. The new pictures sit
-    # beside the old ones until then (their names carry their content's hash, so none is overwritten).
     tmp_meta = out_dir / "episode.json.tmp"
-    tmp_meta.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    loaded = _load_meta(tmp_meta, out_dir, slug)
-    if not loaded:
+    try:
+        cover_name = None
+        if ep_yaml.get("cover"):
+            cover_png = sticker_png(ep_yaml["cover"])
+            cover_name = put_img(cover_png, "cover") if cover_png else None
+            if not cover_name:
+                warn(f"缺封面图：{cover_png}")
+
+        scene_obj = None
+        scenes = [s for s in ((ep_yaml.get("assets") or {}).get("scenes") or []) if isinstance(s, dict)]
+        hero = str(ep_yaml.get("hero_scene") or "").strip()
+        scene = next((s for s in scenes if str(s.get("id")) == hero), None) if hero else (scenes[0] if scenes else None)
+        if scene:
+            sc_id = str(scene.get("id") or "scene")
+            sc_img = put_img(raw_dir / f"scene_{sc_id}.png", f"scene_{sc_id}")
+            if sc_img:
+                scene_obj = {"image": sc_img, "caption": str(scene.get("caption") or "").strip()}
+            else:
+                warn(f"缺场景图：{raw_dir / f'scene_{sc_id}.png'}")
+
+        characters_out: list[dict[str, Any]] = []
+        for cid_raw, cdata in ep_yaml["characters"].items():
+            cid = str(cid_raw).strip().lower()
+            if not valid_slug(cid):
+                warn(f"{cid_raw}：角色名只能用小写字母、数字、- 和 _，这个角色先跳过")
+                continue
+            if any(c["id"] == cid for c in characters_out):
+                warn(f"{cid_raw}：和前面的角色重名（不分大小写），先跳过")
+                continue
+            if not isinstance(cdata, dict) or not str(cdata.get("name") or "").strip():
+                warn(f"{cid}：没写 name，这个角色先跳过")
+                continue
+            if not isinstance(cdata.get("looks"), list):
+                warn(f"{cid}：looks 应该是一个列表，这个角色先跳过")
+                continue
+            looks_out: list[dict[str, Any]] = []
+            for n, look in enumerate(cdata["looks"], 1):
+                if not isinstance(look, dict):
+                    continue
+                lid_raw = str(look.get("id") or "").strip()
+                lid = lid_raw.lower()
+                if not valid_slug(lid):
+                    warn(f"{cid} 的第 {n} 套造型：id 只能用小写字母、数字、- 和 _，先跳过")
+                    continue
+                if any(lk["id"] == lid for lk in looks_out):
+                    warn(f"{cid}/{lid_raw}：和前面的造型重名（不分大小写），先跳过")
+                    continue
+                if look.get("draft"):
+                    warn(f"{cid}/{lid}：草稿，这次不导入")
+                    continue
+                fig_png = sticker_png(look.get("figure") or f"figure_{cid_raw}_{lid_raw}")   # as film_gen.py names it
+                fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
+                if not fig_img:
+                    warn(f"{cid}/{lid}：缺人物图 {fig_png}，这套造型先跳过")
+                    continue
+                anns_out: list[dict[str, Any]] = []
+                for ann in look.get("annotations") or []:
+                    if not isinstance(ann, dict):
+                        continue
+                    st_img = None
+                    if ann.get("sticker"):
+                        st_png = sticker_png(ann["sticker"])
+                        st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png else None
+                        if not st_img:
+                            warn(f"{cid}/{lid}：「{ann.get('title', '')}」缺单品图 {st_png}")
+                    anchor = ann.get("anchor")
+                    if anchor is None and ann.get("region"):
+                        anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
+                    anns_out.append({
+                        "title": ann.get("title", ""),
+                        "tier": ann.get("tier", "confirmed"),
+                        "anchor": anchor,
+                        "note": ann.get("note", ""),
+                        "source": ann.get("source", ""),
+                        "source_label": ann.get("source_label", ""),
+                        "sticker": st_img,
+                    })
+                looks_out.append({
+                    "id": lid,
+                    "label": look.get("label", ""),
+                    "when": look.get("when", ""),
+                    "timecode": look.get("timecode", ""),
+                    "vibe": look.get("vibe", ""),
+                    "formula": look.get("formula", ""),
+                    "palette": look.get("palette", []),
+                    "figure": fig_img,
+                    "annotations": anns_out,
+                    "story_note": look.get("story_note"),
+                    "how_to_wear": look.get("how_to_wear", {}),
+                })
+            if looks_out:
+                characters_out.append({
+                    "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""), "looks": looks_out,
+                })
+            else:
+                warn(f"{cid}：没有可导入的造型，这个角色先不出现")
+
+        film = ep_yaml.get("film") or {}
+        payload = {
+            "slug": slug,
+            "issue_no": str(ep_yaml.get("issue_no") or ""),
+            "published_at": str(ep_yaml.get("published_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d")),
+            "film": {k: film.get(k, "") for k in ("zh", "en", "setting", "director", "costume_designer", "subtitle")}
+            | {"year": film.get("year")},
+            "cover": cover_name,
+            "scene": scene_obj,
+            "highlights": ep_yaml.get("highlights") or [],
+            "mag_tags": ep_yaml.get("mag_tags") or [],
+            "characters": characters_out,
+        }
+        for key in ("highlights", "mag_tags"):
+            if not payload[key]:
+                warn(f"episode.yaml 没写 {key}")
+
+        # Check the new episode as readers would get it before it replaces the old one.
+        tmp_meta.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        loaded = _load_meta(tmp_meta, out_dir, slug)
+        if not loaded:
+            why = "没有中文片名" if not _text(payload["film"].get("zh"), 60) else "没有一套能用的造型"
+            raise ValueError(f"导入失败（{why}）：{slug}" + ("，之前导入的那一份没动" if before else ""))
+    except BaseException:
+        # Nothing of this import stays: the pictures it added go (the new ones sit beside the old ones until
+        # here, their names carry their content's hash so none was overwritten), the episode is left as it was.
         tmp_meta.unlink(missing_ok=True)
         for name in kept_imgs - in_use:
             (out_dir / name).unlink(missing_ok=True)
+        for part in out_dir.glob("*.tmp"):
+            part.unlink(missing_ok=True)
         if not before and not any(out_dir.iterdir()):
             out_dir.rmdir()
-        why = "没有中文片名" if not _text(payload["film"].get("zh"), 60) else "没有一套能用的造型"
-        raise ValueError(f"导入失败（{why}）：{slug}" + ("，之前导入的那一份没动" if before else ""))
+        raise
     tmp_meta.replace(out_dir / "episode.json")
 
     for old in list(out_dir.iterdir()):

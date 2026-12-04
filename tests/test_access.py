@@ -2217,6 +2217,31 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     assert (w_dir / "film1" / "episode.json").read_text(encoding="utf-8") == kept
     assert sorted(f.name for f in (w_dir / "film1").iterdir()) == sorted(["episode.json", fig])
 
+    # A picture that cannot be read partway through: the pictures already written for this import go again.
+    (ep_dir / "episode.yaml").write_text(head + "cover: cover\ncharacters:\n  ann:\n    name: Ann\n"
+                                         "    looks:\n      - id: day\n        annotations: [{title: 外套, sticker: broken}]\n",
+                                         encoding="utf-8")
+    Image.new("RGBA", (200, 300), (10, 200, 10, 255)).save(stickers / "cover.png")
+    (stickers / "broken.png").write_bytes(b"not a png")
+    with pytest.raises(OSError):
+        wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+    assert sorted(f.name for f in (w_dir / "film1").iterdir()) == sorted(["episode.json", fig])
+    (ep_dir / "episode.yaml").write_text("film: [unclosed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="格式不对"):
+        wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+
+    # Ids that differ only in case are reported; a default figure name keeps the ids as written (film_gen.py).
+    Image.new("RGBA", (300, 900), (140, 80, 50, 255)).save(stickers / "figure_Cara_Night.png")
+    warned.clear()
+    (ep_dir / "episode.yaml").write_text(
+        head + "characters:\n  ann:\n    name: Ann\n" + look + "      - id: DAY\n"
+        + "  Ann:\n    name: Ann 2\n" + look
+        + "  Cara:\n    name: Cara\n    looks:\n      - id: Night\n        annotations: [{title: 裙}]\n",
+        encoding="utf-8")
+    dup = wardrobe.import_episode(ep_dir, w_dir, warn=warned.append)
+    assert [c["id"] for c in dup["characters"]] == ["ann", "cara"] and len(dup["characters"][0]["looks"]) == 1
+    assert any("ann/DAY" in w for w in warned) and any(w.startswith("Ann：") for w in warned)
+
     # A first import that does not pass leaves nothing behind.
     other = proj / "episodes" / "film2"
     other.mkdir()
