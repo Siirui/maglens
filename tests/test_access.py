@@ -3184,6 +3184,8 @@ def test_wardrobe_withdraw_takes_an_episode_down_until_it_is_imported_again(tmp_
     # a damaged note keeps what it can read
     (w_dir / "withdrawn.txt").write_bytes(b"film1\n\xff\xfe junk\n")
     assert wardrobe.withdrawn(w_dir) == {"film1"}
+    (w_dir / "withdrawn.txt").write_bytes(b"\xef\xbb\xbffilm1\r\n")   # saved by an editor that adds a BOM
+    assert wardrobe.withdrawn(w_dir) == {"film1"}
 
     wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
     assert wardrobe.withdrawn(w_dir) == set() and not (w_dir / "withdrawn.txt").exists()

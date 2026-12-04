@@ -360,8 +360,8 @@ WITHDRAWN = "withdrawn.txt"   # episodes taken down on purpose; deploy/sync.sh r
 
 def withdrawn(wardrobe_dir: Path) -> set[str]:
     """Slugs noted in <wardrobe_dir>/withdrawn.txt (one a line)."""
-    try:   # a damaged file (hand-edited in another encoding) loses only the lines that are not slugs
-        lines = (wardrobe_dir / WITHDRAWN).read_text(encoding="utf-8", errors="replace").splitlines()
+    try:   # hand-edited: a BOM is fine; a damaged file (another encoding) loses only the lines that are not slugs
+        lines = (wardrobe_dir / WITHDRAWN).read_text(encoding="utf-8-sig", errors="replace").splitlines()
     except OSError:
         return set()
     return {s.strip() for s in lines if valid_slug(s.strip())}
@@ -373,8 +373,12 @@ def _write_withdrawn(wardrobe_dir: Path, slugs: set[str]) -> None:
         path.unlink(missing_ok=True)
         return
     tmp = path.with_name(f"{WITHDRAWN}.{os.getpid()}.tmp")
-    tmp.write_text("".join(f"{s}\n" for s in sorted(slugs)), encoding="utf-8")
-    tmp.replace(path)
+    try:
+        tmp.write_text("".join(f"{s}\n" for s in sorted(slugs)), encoding="utf-8")
+        tmp.replace(path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def withdraw_episode(wardrobe_dir: Path, slug: str) -> bool:
@@ -388,7 +392,8 @@ def withdraw_episode(wardrobe_dir: Path, slug: str) -> bool:
     if not wardrobe_dir.is_dir():
         # creating it would make the next export take "no wardrobe/ folder" (leave the export alone) for
         # "every episode is gone" and empty the export
-        raise ValueError(f"{wardrobe_dir} 不存在：数据目录对吗？（--data-dir）")
+        raise ValueError(f"{wardrobe_dir} 不存在：数据目录对吗？（--data-dir）。数据目录没错、只是 wardrobe/ 整个删了的话，"
+                         f"先建一个空的 wardrobe/ 再撤下（这样导出时导出包里的期也会跟着删）")
     _write_withdrawn(wardrobe_dir, withdrawn(wardrobe_dir) | {slug})
     ep_dir = wardrobe_dir / slug
     if not ep_dir.is_dir():
@@ -417,8 +422,11 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
             if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
                 if old.name in noted:
                     print(f"电影衣橱：{old.name} 已撤下，从导出包里删掉（同步时线上也会删）")
+                elif (src_dir / old.name).exists():
+                    print(f"电影衣橱：{old.name} 导入的数据通不过检查，先从导出包里拿掉，线上那一期不动；"
+                          f"修好重新导入就回来（python -m maglens.wardrobe list 看看）")
                 else:
-                    print(f"电影衣橱：{old.name} 已经不在数据目录里（或导入的数据通不过检查），从导出包里删掉；"
+                    print(f"电影衣橱：{old.name} 已经不在数据目录里，从导出包里删掉；"
                           f"线上那一期不会删，真要撤下用 python -m maglens.wardrobe withdraw {old.name}")
                 shutil.rmtree(old, ignore_errors=True)
     gone = noted - valid_slugs
