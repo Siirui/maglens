@@ -225,7 +225,10 @@ def load_episode(wardrobe_dir: Path, slug: str) -> dict[str, Any] | None:
     if not valid_slug(slug):
         return None
     ep_dir = wardrobe_dir / slug
-    meta_path = ep_dir / "episode.json"
+    return _load_meta(ep_dir / "episode.json", ep_dir, slug)
+
+
+def _load_meta(meta_path: Path, ep_dir: Path, slug: str) -> dict[str, Any] | None:
     if not meta_path.is_file():
         return None
     try:
@@ -355,15 +358,14 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
 
     Returns (episode_count, image_files_copied).
     """
-    if not src_dir.is_dir():
-        return 0, 0
-    valid_slugs = {e["slug"] for e in list_episodes(src_dir)}
+    valid_slugs = {e["slug"] for e in list_episodes(src_dir)} if src_dir.is_dir() else set()
+    if dst_dir.is_dir():   # episodes taken away (or no longer valid) leave the export, the last one too
+        for old in list(dst_dir.iterdir()):
+            if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
+                shutil.rmtree(old, ignore_errors=True)
     if not valid_slugs:
         return 0, 0
     dst_dir.mkdir(parents=True, exist_ok=True)
-    for old in list(dst_dir.iterdir()):
-        if old.is_dir() and valid_slug(old.name) and old.name not in valid_slugs:
-            shutil.rmtree(old, ignore_errors=True)
     copied_imgs = 0
     for slug in sorted(valid_slugs):
         s_dir, d_dir = src_dir / slug, dst_dir / slug
@@ -464,6 +466,11 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     slug = (slug_override or str(ep_yaml.get("episode_id") or yaml_path.parent.name)).strip().lower()
     if not valid_slug(slug):
         raise ValueError(f"Invalid episode slug: {slug!r}")
+    for key, kind in (("film", dict), ("characters", dict), ("assets", dict), ("highlights", list), ("mag_tags", list)):
+        if ep_yaml.get(key) is not None and not isinstance(ep_yaml[key], kind):
+            raise ValueError(f"episode.yaml: {key} should be a {'mapping' if kind is dict else 'list'}")
+    if not ep_yaml.get("characters"):
+        raise ValueError("episode.yaml: no characters")
 
     project_root = yaml_path.parent.parent.parent      # <workspace>/episodes/<slug>/episode.yaml
     stickers_dir = project_root / "out" / slug / "stickers"
@@ -471,6 +478,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
 
     out_dir = wardrobe_dir / slug
     out_dir.mkdir(parents=True, exist_ok=True)
+    before = load_episode(wardrobe_dir, slug)          # what readers see now: left alone if this import fails
+    in_use = _referenced_images(before) if before else set()
     kept_imgs: set[str] = set()
 
     def put_img(path: Path, prefix: str) -> str | None:
@@ -503,14 +512,25 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             warn(f"缺场景图：{raw_dir / f'scene_{sc_id}.png'}")
 
     characters_out: list[dict[str, Any]] = []
-    for cid, cdata in (ep_yaml.get("characters") or {}).items():
-        if not isinstance(cdata, dict):
+    for cid_raw, cdata in ep_yaml["characters"].items():
+        cid = str(cid_raw).strip().lower()
+        if not valid_slug(cid):
+            warn(f"{cid_raw}：角色名只能用小写字母、数字、- 和 _，这个角色先跳过")
+            continue
+        if not isinstance(cdata, dict) or not str(cdata.get("name") or "").strip():
+            warn(f"{cid}：没写 name，这个角色先跳过")
+            continue
+        if not isinstance(cdata.get("looks"), list):
+            warn(f"{cid}：looks 应该是一个列表，这个角色先跳过")
             continue
         looks_out: list[dict[str, Any]] = []
-        for look in cdata.get("looks") or []:
+        for n, look in enumerate(cdata["looks"], 1):
             if not isinstance(look, dict):
                 continue
-            lid = str(look.get("id") or "").strip()
+            lid = str(look.get("id") or "").strip().lower()
+            if not valid_slug(lid):
+                warn(f"{cid} 的第 {n} 套造型：id 只能用小写字母、数字、- 和 _，先跳过")
+                continue
             if look.get("draft"):
                 warn(f"{cid}/{lid}：草稿，这次不导入")
                 continue
@@ -556,7 +576,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             })
         if looks_out:
             characters_out.append({
-                "id": str(cid), "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""), "looks": looks_out,
+                "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""), "looks": looks_out,
             })
         else:
             warn(f"{cid}：没有可导入的造型，这个角色先不出现")
@@ -578,17 +598,24 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         if not payload[key]:
             warn(f"episode.yaml 没写 {key}")
 
+    # Check the new episode as readers would get it before it replaces the old one. The new pictures sit
+    # beside the old ones until then (their names carry their content's hash, so none is overwritten).
     tmp_meta = out_dir / "episode.json.tmp"
     tmp_meta.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    loaded = _load_meta(tmp_meta, out_dir, slug)
+    if not loaded:
+        tmp_meta.unlink(missing_ok=True)
+        for name in kept_imgs - in_use:
+            (out_dir / name).unlink(missing_ok=True)
+        if not before and not any(out_dir.iterdir()):
+            out_dir.rmdir()
+        why = "没有中文片名" if not _text(payload["film"].get("zh"), 60) else "没有一套能用的造型"
+        raise ValueError(f"导入失败（{why}）：{slug}" + ("，之前导入的那一份没动" if before else ""))
     tmp_meta.replace(out_dir / "episode.json")
 
     for old in list(out_dir.iterdir()):
         if old.is_file() and old.name != "episode.json" and old.name not in kept_imgs:
             old.unlink(missing_ok=True)
-
-    loaded = load_episode(wardrobe_dir, slug)
-    if not loaded:
-        raise ValueError(f"Imported episode failed validation (no film title or no look with a figure): {slug}")
     return loaded
 
 
@@ -605,7 +632,10 @@ def main(argv=None):
     cfg = load_config(data_dir=a.data_dir)
     w_dir = cfg.data_dir / "wardrobe"
     if a.cmd == "import":
-        ep = import_episode(a.source, w_dir, slug_override=a.slug, warn=lambda m: print(f"  ! {m}"))
+        try:
+            ep = import_episode(a.source, w_dir, slug_override=a.slug, warn=lambda m: print(f"  ! {m}"))
+        except (OSError, ValueError) as e:
+            raise SystemExit(str(e))
         looks = sum(len(c["looks"]) for c in ep["characters"])
         imgs = len(_referenced_images(ep))
         print(f"已导入电影衣橱：{ep['slug']} · 《{ep['film']['zh']}》（{len(ep['characters'])} 位角色，"

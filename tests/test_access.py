@@ -2166,6 +2166,74 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
     assert "model" not in dist_meta and "prompt" not in dist_meta
 
 
+def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_path):
+    """A re-import that does not pass leaves the episode readers have untouched; ids and yaml shapes the site
+    cannot use are reported, not dropped in silence; an episode taken away leaves the export, the last one too."""
+    import pytest
+    from PIL import Image
+    from maglens import wardrobe
+
+    proj = tmp_path / "hd"
+    ep_dir = proj / "episodes" / "film1"
+    ep_dir.mkdir(parents=True)
+    stickers = proj / "out" / "film1" / "stickers"
+    stickers.mkdir(parents=True)
+    Image.new("RGBA", (300, 900), (140, 80, 50, 255)).save(stickers / "figure_ann_day.png")
+    head = "film:\n  zh: 某部电影\n"
+    look = "    looks:\n      - id: day\n        annotations: [{title: 外套}]\n"
+    (ep_dir / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look, encoding="utf-8")
+    w_dir = tmp_path / "data" / "wardrobe"
+    first = wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+    fig = first["characters"][0]["looks"][0]["figure"]
+    before = (w_dir / "film1" / "episode.json").read_text(encoding="utf-8")
+
+    # The figure has gone missing in the workspace: every look is skipped, so nothing is left to show.
+    (stickers / "figure_ann_day.png").rename(stickers / "moved.png")
+    with pytest.raises(ValueError):
+        wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+    assert (w_dir / "film1" / "episode.json").read_text(encoding="utf-8") == before
+    assert (w_dir / "film1" / fig).is_file() and wardrobe.load_episode(w_dir, "film1")
+    assert not (w_dir / "film1" / "episode.json.tmp").exists()
+    (stickers / "moved.png").rename(stickers / "figure_ann_day.png")
+
+    # Ids the site cannot use, and a character without a name, are reported by name.
+    warned: list[str] = []
+    (ep_dir / "episode.yaml").write_text(
+        head + "characters:\n  ann:\n    name: Ann\n" + look
+        + "  Bad Id:\n    name: X\n" + look
+        + "  noname:\n" + look
+        + "  bob:\n    name: Bob\n    looks:\n      - id: 'Day 2'\n", encoding="utf-8")
+    again = wardrobe.import_episode(ep_dir, w_dir, warn=warned.append)
+    assert [c["id"] for c in again["characters"]] == ["ann"]
+    assert any("Bad Id" in w for w in warned) and any("noname" in w for w in warned)
+    assert any("bob 的第 1 套造型" in w for w in warned)
+
+    # A yaml field of the wrong shape stops the import with its name, before anything is written.
+    kept = (w_dir / "film1" / "episode.json").read_text(encoding="utf-8")
+    for bad in ("film: 某部电影\ncharacters: {}\n", head + "characters: [ann]\n", head + "characters: {}\n"):
+        (ep_dir / "episode.yaml").write_text(bad, encoding="utf-8")
+        with pytest.raises(ValueError):
+            wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
+    assert (w_dir / "film1" / "episode.json").read_text(encoding="utf-8") == kept
+    assert sorted(f.name for f in (w_dir / "film1").iterdir()) == sorted(["episode.json", fig])
+
+    # A first import that does not pass leaves nothing behind.
+    other = proj / "episodes" / "film2"
+    other.mkdir()
+    (other / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look, encoding="utf-8")
+    with pytest.raises(ValueError):
+        wardrobe.import_episode(other, w_dir, warn=lambda m: None)
+    assert not (w_dir / "film2").exists()
+
+    # Export: the episode is copied; once it is taken away from the data dir, it leaves the export too.
+    dist = tmp_path / "dist" / "wardrobe"
+    assert wardrobe.sync_wardrobe(w_dir, dist)[0] == 1 and (dist / "film1" / "episode.json").is_file()
+    import shutil
+    shutil.rmtree(w_dir / "film1")
+    assert wardrobe.sync_wardrobe(w_dir, dist) == (0, 0)
+    assert not (dist / "film1").exists()
+
+
 def test_wardrobe_rate_limit(libdir, tmp_path):
     data_dir = tmp_path / "data"
     d = data_dir / "wardrobe" / "ouatih"

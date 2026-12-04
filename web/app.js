@@ -1822,6 +1822,7 @@ function closeNewsLightbox() {
   const lb = $("#news-lb");
   if (lb) lb.hidden = true;
   NEWS.lbIdx = -1;
+  if (NEWS.lent) { NEWS.gallery = NEWS.lent.own; NEWS.lent = null; }   // the film wardrobe gives the view back
 }
 $("#news-body").addEventListener("click", e => {
   const ph = e.target.closest(".nphoto[data-lb-idx]");
@@ -1957,7 +1958,7 @@ function dropNewsPhoto(idx) {
 }
 $("#news-body").addEventListener("error", e => {   // error does not bubble: caught on the way down
   const ph = e.target.tagName === "IMG" && e.target.closest(".nphoto[data-lb-idx]");
-  if (ph) newsPhotoFailed(+ph.dataset.lbIdx);
+  if (ph && !NEWS.lent) newsPhotoFailed(+ph.dataset.lbIdx);   // not while the wardrobe has the view
 }, true);
 $("#nlb-img").addEventListener("error", () => {
   const g = NEWS.gallery[NEWS.lbIdx];   // only when it is the picture now on show that failed, not one already left
@@ -2276,7 +2277,10 @@ function wardrobeShow(tab, look) {
     b.classList.toggle("on", b.dataset.wtab === WD.tab);
   renderWardrobeStage(WD.current);
 }
+// The full-screen view is the news page's, lent while it shows the wardrobe's pictures: the news page's own
+// list is kept aside and put back when the view closes (closeNewsLightbox).
 function wardrobeLightbox(idx) {
+  if (!NEWS.lent) NEWS.lent = { own: NEWS.gallery };
   NEWS.gallery = WD.gallery;
   $("#news-lb")?.classList.add("w-lb");
   openNewsLightbox(idx);
