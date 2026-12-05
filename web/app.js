@@ -2299,7 +2299,7 @@ function renderWardrobePanel(ep, fade = false) {
   if (!ch || !look) { host.innerHTML = ""; return; }
   const mine = b.pins.map((p, i) => ({ p, i, m: p.character === ch.id && wardrobeLook(ep, p.character, p.look).look?.annotations[p.item] }))
     .filter(x => x.m);
-  const cur = WD.pin >= 0 && b.pins[WD.pin]?.character === ch.id ? b.pins[WD.pin] : null;   // a pin of another picture: none
+  const cur = WD.pin >= 0 && b.pins[WD.pin]?.character === ch.id ? b.pins[WD.pin] : null;   // a number past this picture's pins: none
   const a = cur ? wardrobeLook(ep, cur.character, cur.look).look?.annotations[cur.item] : null;
   const posterIdx = b.poster || b.drawing ? 0 : -1;    // the first picture of the stage's gallery
 
