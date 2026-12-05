@@ -627,6 +627,16 @@ def _in_workspace(root: Path, rel: Any) -> Path | None:
     return path if path.is_relative_to(root.resolve()) and path.is_file() else None
 
 
+def _unreadable(path: Path) -> str | None:
+    """Why Pillow cannot read this file as a picture, or None when it can."""
+    try:
+        with Image.open(path) as im:
+            im.load()
+    except (OSError, ValueError, Image.DecompressionBombError) as e:
+        return type(e).__name__
+    return None
+
+
 def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters: list[dict[str, Any]],
                     put_img: Callable[..., str | None], warn: Callable[[str], None]) -> list[dict[str, Any]]:
     """The episode's posters: the poster file (inside the workspace), the drawing film_gen.py made from it
@@ -809,7 +819,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
 
         characters_out: list[dict[str, Any]] = []
         raw_posters = ep_yaml.get("posters") if isinstance(ep_yaml.get("posters"), list) else []
-        poster_ids = {p["id"].strip().lower() for p in raw_posters if isinstance(p, dict) and isinstance(p.get("id"), str)}
+        poster_ids = {str(p["id"]).strip().lower() for p in raw_posters if isinstance(p, dict) and p.get("id") is not None}
         missing_figs: list[tuple[str, str, str]] = []           # (character, look, what is wrong)
         missing_sts: list[tuple[str, str, str, str, bool]] = []  # (character, look, garment, what is wrong, a bad name)
         for cid_raw, cdata in ep_yaml["characters"].items():
@@ -896,20 +906,19 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                     "how_to_wear": look.get("how_to_wear", {}),
                 })
             face = None
-            if cdata.get("portrait"):   # the person card's picture: a file in the workspace (a character poster)
-                face_path = _in_workspace(project_root, cdata["portrait"])
-                try:
-                    face = put_img(face_path, f"face_{cid}", THUMB_EDGE) if face_path else None
-                except (OSError, ValueError, Image.DecompressionBombError) as e:   # there, but not a picture
-                    face = None   # a portrait is an extra: the import goes on without it
-                    warn(f"{cid}：人物卡的头像 {cdata['portrait']} 读不了（不是图片或者坏了：{type(e).__name__}），先不放")
-                if face or face_path:
-                    pass   # in, or said above that it is not a picture
-                elif str(cdata["portrait"]).strip().lower() in poster_ids:   # the old form: a poster id
+            portrait = cdata.get("portrait")
+            if portrait:   # the person card's picture: a file in the workspace (a character poster)
+                face_path = _in_workspace(project_root, portrait)
+                why = _unreadable(face_path) if face_path else None
+                if face_path is None and str(portrait).strip().lower() in poster_ids:   # the old form: a poster id
                     warn(f"{cid}：portrait 现在写工作区里的图片路径（比如 assets/<期号>/posters/x.jpg），"
-                         f"不再写海报 id {cdata['portrait']}，人物卡先不放头像")
-                else:
-                    warn(f"{cid}：找不到人物卡的头像 {cdata['portrait']}（要放在工作区里），先不放")
+                         f"不再写海报 id {portrait}，人物卡先不放头像")
+                elif face_path is None:
+                    warn(f"{cid}：找不到人物卡的头像 {portrait}（要放在工作区里），先不放")
+                elif why:   # a portrait is an extra: one that is not a picture is left out, the import goes on
+                    warn(f"{cid}：人物卡的头像 {portrait} 读不了（不是图片或者坏了：{why}），先不放")
+                else:   # writing it is not caught: a full disk stops the import as for any picture
+                    face = put_img(face_path, f"face_{cid}", THUMB_EDGE)
             if looks_out:
                 characters_out.append({
                     "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""),

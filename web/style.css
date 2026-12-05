@@ -1157,7 +1157,8 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   box-shadow: 0 0 0 3px var(--w-pin-ring), 0 2px 6px rgba(0, 0, 0, .2);
   transition: transform .15s, background .15s, box-shadow .15s, opacity .15s;
 }
-.wp-frame .w-pin:hover, .wp-frame .w-pin:focus-visible, .wp-frame .w-pin.on { opacity: 1; }
+.wp-frame .w-pin:focus-visible, .wp-frame .w-pin.on { opacity: 1; }
+@media (hover: hover) { .wp-frame .w-pin:hover { opacity: 1; } }   /* a tap leaves :hover stuck on touch screens */
 .wp-frame .w-pin.on { z-index: 4; }
 /* a touch screen has no pointing: the pins stay see-through, just less so */
 @media (hover: none) { .wp-frame .w-pin { opacity: .75; width: 28px; height: 28px; font-size: 12px; } }   /* a finger */
@@ -1167,7 +1168,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   border: 2px solid var(--hard); box-shadow: 2px 2px 0 var(--hard); cursor: zoom-in;
 }
 .wp-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; font-size: 15px; }
-.wp-cap { width: min(100%, 500px); margin: 16px auto 0; }
+.wp-cap { width: min(100%, 500px); margin: 0 auto; }   /* the gap is on what is in it: a hidden hint leaves none */
 .wp-kind {
   font-size: 11px; font-weight: 800; color: var(--on-color); background: var(--blue); padding: 1px 7px; border-radius: 4px;
 }
@@ -1184,9 +1185,9 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 .wp-count { font-family: var(--display); font-size: 12px; color: var(--ink3); min-width: 52px; text-align: center; }
 .wp-cap p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.75; color: var(--ink2); }
 .wp-cap .w-src { margin-top: 6px; }
+.wp-cap > :first-child { margin-top: 16px; }
 @media (hover: hover) and (pointer: fine) {
   .wp-hint.swipe { display: none; }
-  .wp-cap:has(> .wp-hint.swipe:only-child) { display: none; }   /* nothing else under the picture: no gap */
 }
 .wp-hint { margin-top: 6px; font-size: 12px; color: var(--ink3); }
 
@@ -1351,7 +1352,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wx-h { font-size: 22px; }
   .wp-crop { width: 86px; height: 86px; }
   .wp-frame { box-shadow: 4px 4px 0 var(--hard); }
-  .wp-cap { margin-top: 14px; }
+  .wp-cap > :first-child { margin-top: 14px; }
   .wp-head h2 { font-size: 24px; }
   .wp-card { padding: 14px 16px; box-shadow: 4px 4px 0 var(--hard); }
   .wp-card-st { width: 86px; height: 86px; }

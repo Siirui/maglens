@@ -347,7 +347,9 @@ def test_wardrobe_channel_wiring_and_csp():
         assert re.search(rf"WD_GROUPS = \{{[^}}]*\b{kind}:", app), kind
     # pins on the picture are see-through until picked or pointed at; a landscape still puts the panel under it
     assert re.search(r"\.wp-frame \.w-pin \{[^}]*opacity: \.5", css)
-    assert re.search(r"\.wp-frame \.w-pin:hover[^{]*\.wp-frame \.w-pin\.on \{ opacity: 1", css)
+    assert re.search(r"\.wp-frame \.w-pin\.on \{ opacity: 1", css)
+    # pointing makes a pin solid only where there is a pointer: a tap leaves :hover stuck on a phone
+    assert re.search(r"@media \(hover: hover\) \{ \.wp-frame \.w-pin:hover \{ opacity: 1", css)
     assert ".wp.wide .wp-panel" in css and 'classList.toggle("wide"' in app
     assert re.search(r"@media \(hover: none\) \{ \.wp-frame \.w-pin \{ opacity: \.75", css)   # no hover on touch
     # the pager sits above the picture, where a wide still and a tall poster both start: it stays under the pointer

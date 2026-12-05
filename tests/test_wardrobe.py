@@ -142,6 +142,7 @@ def test_posters_read_back_for_the_page(tmp_path):
     duo["pins"].append({"character": "ann", "look": "day", "item": 9, "at": [0.5, 0.5]})
     meta["characters"][1]["portrait"] = duo["thumb"]          # any picture of the episode will do
     meta["characters"][0]["portrait"] = "../../etc"
+    meta["posters"].append({**meta["posters"][3], "id": "drawn", "poster": None, "drawing": duo["thumb"], "pins": []})
     (w_dir / "film1" / "episode.json").write_text(json.dumps(meta), encoding="utf-8")
 
     ep = wardrobe.load_episode(w_dir, "film1")
@@ -150,7 +151,8 @@ def test_posters_read_back_for_the_page(tmp_path):
     assert len(duo["pins"]) == 4 and duo["pins"][0]["zoom"] == 6.0
     assert ep["characters"][0]["portrait"] is None and ep["characters"][1]["portrait"] == duo["thumb"]
     listed = wardrobe.list_episodes(w_dir)[0]
-    assert listed["poster_count"] == 3 and listed["still_count"] == 1 and listed["poster_thumb"] == duo["thumb"]
+    # posters and stills counted apart; a still with only its drawing so far is still one
+    assert listed["poster_count"] == 3 and listed["still_count"] == 2 and listed["poster_thumb"] == duo["thumb"]
 
 
 def test_without_posters_a_look_needs_its_figure(tmp_path):
