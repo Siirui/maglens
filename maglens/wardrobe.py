@@ -759,7 +759,7 @@ def _report_left_out(payload: dict[str, Any], loaded: dict[str, Any], warn: Call
                 warn(f"{c['id']}/{lk['id']}：没放进去（每个角色最多 {MAX_LOOKS} 套，或没通过检查）")
             elif len(got["annotations"]) < len(lk["annotations"]):
                 warn(f"{c['id']}/{lk['id']}：只放了 {len(got['annotations'])} 件单品"
-                     f"（{len(lk['annotations'])} 件里，最多 {MAX_ITEMS} 件，或有的没写名字）")
+                     f"（{len(lk['annotations'])} 件里，最多 {MAX_ITEMS} 件）")
     posters = {p["id"]: p for p in loaded["posters"]}
     for p in payload["posters"]:
         if p["id"] not in posters:
@@ -920,14 +920,16 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 if fig_name and not fig_img:
                     missing_figs.append((cid, lid, f"缺人物图 {fig_png}" if fig_png else bad_name(fig_name)))
                 anns_out: list[dict[str, Any]] = []
-                for ann in look.get("annotations") or []:
+                for n_ann, ann in enumerate(look.get("annotations") or [], 1):
                     if not isinstance(ann, dict):
                         continue
                     # The page leaves out an item without a title, so leave it out here too: the pins count
                     # the items in this list, and one more here would point them at the wrong garment.
                     title = str(ann.get("title") or "").strip()
                     if not title:
-                        warn(f"{cid}/{lid}：有一件单品没写 title，先跳过")
+                        named = ann.get("id") or ann.get("sticker")
+                        warn(f"{cid}/{lid}：第 {n_ann} 件单品" + (f"（{named}）" if named else "")
+                             + "没写 title，先跳过（海报上标它的圆点也不放）")
                         continue
                     st_img = None
                     if ann.get("sticker"):   # a drawing of the garment, if one was made (posters show it anyway)
@@ -942,7 +944,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                         anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
                     anns_out.append({
                         "id": str(ann.get("id") or ann.get("sticker") or ""),
-                        "title": ann.get("title", ""),
+                        "title": title,
                         "tier": ann.get("tier", "confirmed"),
                         "anchor": anchor,
                         "note": ann.get("note", ""),

@@ -335,11 +335,16 @@ def test_an_untitled_item_is_not_warned_about_its_link(tmp_path):
 def test_an_untitled_item_does_not_move_the_pins(tmp_path):
     """The page drops an item without a title; the import drops it too, so a pin still opens the right garment."""
     text = YAML.replace("          - {title: 外套, sticker: ann_coat}",
-                        "          - {sticker: ann_hat}\n          - {title: '  '}\n          - {title: 外套, sticker: ann_coat}")
+                        "          - {sticker: 'ann hat!'}\n          - {title: '  '}\n          - {title: 外套, sticker: ann_coat}\n"
+                        "          - {title: 123, id: num}")
     _, w_dir, warned = _import(tmp_path, text)
-    assert sum("ann/day" in w and "没写 title" in w for w in warned) == 2
-    assert not any("ann_hat" in w for w in warned)              # no "missing drawing" for an item that is left out
+    assert any("ann/day：第 1 件单品（ann hat!）没写 title" in w for w in warned)
+    assert any("ann/day：第 2 件单品没写 title" in w for w in warned)
+    assert not any("不能用" in w and "ann hat!" in w for w in warned)   # no "bad drawing name" for an item left out
     ep = wardrobe.load_episode(w_dir, "film1")
     day = ep["characters"][0]["looks"][0]
     pins = {(p["look"], day["annotations"][p["item"]]["title"]) for p in ep["posters"][0]["pins"] if p["character"] == "ann"}
     assert ("day", "外套") in pins and ("day", "裙子") in pins
+    stored = json.loads((w_dir / "film1" / "episode.json").read_text(encoding="utf-8"))
+    num = next(a for a in stored["characters"][0]["looks"][0]["annotations"] if a["id"] == "num")
+    assert num["title"] == "123"                                  # stored as text, as the page reads it
