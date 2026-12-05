@@ -2252,13 +2252,13 @@ function renderWardrobePoster(ep, step = 0) {
       style="left:${(p.at[0] * 100).toFixed(2)}%;top:${(p.at[1] * 100).toFixed(2)}%"
       aria-label="${i + 1}. ${esc(a.title)}">${i + 1}</button>` : "";
   }).join("");
-  const noun = wdNoun(b), fine = matchMedia("(hover: hover) and (pointer: fine)").matches;
-  const cap = [   // what goes under the picture, if anything: a mouse needs no swipe hint
+  const noun = wdNoun(b);
+  const cap = [   // what goes under the picture, if anything (style.css hides the swipe hint from a mouse)
     b.note ? `<p>${esc(b.note)}</p>` : "",
     b.source ? `<a class="w-src" href="${esc(b.source)}" target="_blank" rel="noopener noreferrer">${noun}出处 · ${
       esc(b.source_label || "原文")} ↗</a>` : "",
     both ? `<div class="wp-hint">在图上左右拖，对照${noun}和手绘</div>`
-      : n > 1 && !fine ? `<div class="wp-hint swipe">在图上左右滑，换一张</div>` : "",
+      : n > 1 ? `<div class="wp-hint swipe">在图上左右滑，换一张</div>` : "",
   ].join("");
   stage.innerHTML = `<div class="wp-bar">
     ${n > 1 ? `<span class="wp-nav">

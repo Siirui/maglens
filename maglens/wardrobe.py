@@ -419,8 +419,8 @@ def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
             "mag_tags": ep["mag_tags"],
             "character_names": [c["name"] for c in ep["characters"]],
             "character_count": len(ep["characters"]),
-            "poster_count": sum(p["kind"] != "still" and bool(p["poster"]) for p in ep["posters"]),   # with a picture
-            "still_count": sum(p["kind"] == "still" and bool(p["poster"]) for p in ep["posters"]),
+            "poster_count": sum(p["kind"] != "still" for p in ep["posters"]),   # each has a poster or a drawing
+            "still_count": sum(p["kind"] == "still" for p in ep["posters"]),
             "poster_thumb": next((p["thumb"] for p in ep["posters"] if p["thumb"]), None),
             "look_count": sum(len(c["looks"]) for c in ep["characters"]),
             "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
@@ -808,6 +808,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 warn(f"缺场景图：{raw_dir / f'scene_{sc_id}.png'}")
 
         characters_out: list[dict[str, Any]] = []
+        raw_posters = ep_yaml.get("posters") if isinstance(ep_yaml.get("posters"), list) else []
+        poster_ids = {p["id"].strip().lower() for p in raw_posters if isinstance(p, dict) and isinstance(p.get("id"), str)}
         missing_figs: list[tuple[str, str, str]] = []           # (character, look, what is wrong)
         missing_sts: list[tuple[str, str, str, str, bool]] = []  # (character, look, garment, what is wrong, a bad name)
         for cid_raw, cdata in ep_yaml["characters"].items():
@@ -896,15 +898,17 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             face = None
             if cdata.get("portrait"):   # the person card's picture: a file in the workspace (a character poster)
                 face_path = _in_workspace(project_root, cdata["portrait"])
-                face = put_img(face_path, f"face_{cid}", THUMB_EDGE) if face_path else None
-                raw_posters = ep_yaml.get("posters") if isinstance(ep_yaml.get("posters"), list) else []
-                poster_ids = {str(p.get("id") or "").strip().lower() for p in raw_posters if isinstance(p, dict)}
-                if not face and face_path:
-                    warn(f"{cid}：人物卡的头像 {cdata['portrait']} 读不了（不是图片或者坏了），先不放")
-                elif not face and str(cdata["portrait"]).strip().lower() in poster_ids:   # the old form: a poster id
+                try:
+                    face = put_img(face_path, f"face_{cid}", THUMB_EDGE) if face_path else None
+                except (OSError, ValueError, Image.DecompressionBombError) as e:   # there, but not a picture
+                    face = None   # a portrait is an extra: the import goes on without it
+                    warn(f"{cid}：人物卡的头像 {cdata['portrait']} 读不了（不是图片或者坏了：{type(e).__name__}），先不放")
+                if face or face_path:
+                    pass   # in, or said above that it is not a picture
+                elif str(cdata["portrait"]).strip().lower() in poster_ids:   # the old form: a poster id
                     warn(f"{cid}：portrait 现在写工作区里的图片路径（比如 assets/<期号>/posters/x.jpg），"
                          f"不再写海报 id {cdata['portrait']}，人物卡先不放头像")
-                elif not face:
+                else:
                     warn(f"{cid}：找不到人物卡的头像 {cdata['portrait']}（要放在工作区里），先不放")
             if looks_out:
                 characters_out.append({

@@ -198,15 +198,21 @@ characters:
 
 def test_what_the_limits_leave_out_is_said(tmp_path):
     """Garments past the limit, a synopsis too long, a garment name no file can have (posters or not) and a
-    portrait written the old way (a poster id) are reported, not cut without a word."""
+    portrait written the old way (a poster id) or not a picture are reported, not cut without a word."""
     items = "".join(f"\n          - {{title: 单品{i}}}" for i in range(10))
     text = (YAML.replace("          - {title: 裙子, id: skirt}", "          - {title: 裙子, id: skirt}" + items)
             .replace("          - {title: 帽子}", '          - {title: 帽子, sticker: "bob hat"}')
             .replace('synopsis: ["第一段。", "", 5, "第二段。", Note: 第三段]', "synopsis: [一, 二, 三, 四, 五, 六]")
-            .replace("portrait: ../outside.jpg", "portrait: duo"))
+            .replace("portrait: ../outside.jpg", "portrait: duo")
+            .replace("portrait: assets/film1/posters/b.jpg", "portrait: assets/film1/posters/bad.jpg"))
+    bad = tmp_path / "hd" / "assets" / "film1" / "posters"
+    bad.mkdir(parents=True)
+    (bad / "bad.jpg").write_bytes(b"not a picture")
     ep, _, warned = _import(tmp_path, text)
     assert len(ep["characters"][0]["looks"][0]["annotations"]) == 8
     assert any("ann/day" in w and "只放了 8 件" in w for w in warned)
     assert any("synopsis" in w and "最多 5 段" in w for w in warned)
     assert any("bob/suit" in w and "'bob hat'" in w and "不能用" in w for w in warned)
     assert any("bob" in w and "不再写海报 id" in w for w in warned)       # the old way of naming a portrait
+    assert any("bad.jpg" in w and "读不了" in w for w in warned)          # a file that is not a picture: said, not fatal
+    assert ep["characters"][0]["portrait"] is None
