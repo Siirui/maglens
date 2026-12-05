@@ -260,13 +260,20 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     ("https://screenmusings.org/movie/blu-ray/x/pages/x-001.htm", "Screenmusings"),
     ("https://www2.impawards.com/2019/x.html", "IMP Awards"),
     ("https://amp.indiewire.com/a", "IndieWire"),
+    ("https://www.yahoo.com/a", "Yahoo"),
     ("https://news.yahoo.com/a", "Yahoo"),          # Yahoo carries many outlets' stories: never named for one
     ("https://uk.news.yahoo.com/a", "Yahoo"),
     ("https://finance.yahoo.com/news/a", "Yahoo"),
-    ("https://notbamfstyle.com/a", "notbamfstyle"),
-    ("https://digital.copcomm.com/i/1", "copcomm"),  # an unknown site: its name, not the subdomain
-    ("https://www.bbc.co.uk/a", "bbc"),
-    ("https://example.org/a", "example"),
+    ("https://notbamfstyle.com/a", "notbamfstyle.com"),
+    ("https://digital.copcomm.com/i/1", "digital.copcomm.com"),   # a site we don't know: its domain as it is
+    ("https://someblog.wordpress.com/a", "someblog.wordpress.com"),
+    ("https://www.gov.uk/a", "gov.uk"),
+    ("https://news.yahoo.co.jp/a", "news.yahoo.co.jp"),
+    ("https://1.2.3.4/a", "1.2.3.4"),
+    ("http://", ""),
+    ("http://[abc/x", ""),
+    ("https://www.bbc.co.uk/a", "bbc.co.uk"),
+    ("https://example.org/a", "example.org"),
     ("https://localhost/a", "localhost"),
 ])
 def test_still_sources_are_named(url, label):

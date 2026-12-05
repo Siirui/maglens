@@ -118,25 +118,26 @@ KNOWN_SOURCES = {
     "yahoo.com": "Yahoo",
     "indiewire.com": "IndieWire",
 }
-_SECOND_LEVEL = {"co", "com", "org", "net", "ac", "gov", "edu", "ne", "or"}   # bbc.co.uk, asahi.com.cn …
 
 
 def _source_label(url: str, explicit: Any = "") -> str:
     s = str(explicit or "").strip()
     if s:
         return s[:40]
-    if not url:
+    try:
+        host = (urlparse(url).hostname or "").lower().rstrip(".") if url else ""
+    except ValueError:   # a broken address, like http://[abc
         return ""
-    host = (urlparse(url).hostname or "").lower().rstrip(".")
     parts = [x for x in host.split(".") if x]
+    if not parts:
+        return ""
     for i in range(len(parts) - 1):          # the host itself first, then each parent domain
         label = KNOWN_SOURCES.get(".".join(parts[i:]))
         if label:
             return label
-    # an unknown site: its own name, not a subdomain's (digital.copcomm.com is "copcomm")
-    if len(parts) >= 3 and parts[-2] in _SECOND_LEVEL:
-        return parts[-3]
-    return parts[-2] if len(parts) >= 2 else (parts[0] if parts else "")
+    # A site we don't know: its domain as it is. Guessing a name from it goes wrong on blog hosts
+    # (someblog.wordpress.com), country domains (gov.uk) and bare addresses.
+    return host.removeprefix("www.")[:40]
 
 
 def _clean_anchor(raw: Any) -> list[float] | None:
