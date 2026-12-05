@@ -1,0 +1,139 @@
+"""Film wardrobe posters: how episode.yaml's posters, pins and character intros are imported and read back."""
+import json
+
+from PIL import Image
+
+from maglens import wardrobe
+
+YAML = """\
+film:
+  zh: 某部电影
+  synopsis: ["第一段。", "", 5, "第二段。"]
+characters:
+  ann:
+    name: Ann
+    actor: 某演员
+    intro: 介绍一下 Ann。
+    style_line: 一句话说穿搭
+    portrait: ann_face
+    looks:
+      - id: day
+        annotations:
+          - {title: 外套, sticker: ann_coat}
+          - {title: 裙子, id: skirt}
+      - id: night
+        poster_only: true
+        annotations:
+          - {title: 墨镜, sticker: ann_shades}
+  bob:
+    name: Bob
+    portrait: gone
+    looks:
+      - id: suit
+        annotations:
+          - {title: 西装, sticker: bob_suit}
+          - {title: 帽子}
+posters:
+  - id: duo
+    file: assets/film1/posters/a.jpg
+    label: 双人
+    kind: official
+    source: https://www.impawards.com/2019/x.html
+    cast: {ann: day, bob: suit}
+    pins:
+      - {item: ann_coat, at: [0.2, 0.3]}
+      - {item: skirt, at: [0.2, 0.6], zoom: 99}
+      - {item: ann_shades, at: [0.2, 0.1], zoom: 2}
+      - {item: bob_suit, at: [0.7, 0.4], zoom: big}
+      - {item: nope, at: [0.5, 0.5]}
+      - {item: ann_coat, at: [1.5, 0.5]}
+  - id: ann_face
+    file: assets/film1/posters/b.jpg
+    kind: character
+    cast: {ann: day}
+    pins: [{item: bob_suit, at: [0.5, 0.5]}]
+  - id: odd
+    file: assets/film1/posters/a.jpg
+    kind: teaser
+    cast: {ann: night}
+  - id: away
+    file: ../outside.jpg
+    cast: {ann: day}
+  - id: nobody
+    file: assets/film1/posters/a.jpg
+    cast: {carl: day}
+  - id: Duo
+    file: assets/film1/posters/a.jpg
+    cast: {ann: day}
+"""
+
+
+def _import(tmp_path, text=YAML):
+    proj = tmp_path / "hd"
+    ep = proj / "episodes" / "film1"
+    ep.mkdir(parents=True, exist_ok=True)
+    posters = proj / "assets" / "film1" / "posters"
+    posters.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (1000, 2000), (200, 150, 90)).save(posters / "a.jpg")
+    Image.new("RGB", (300, 600), (90, 150, 200)).save(posters / "b.jpg")
+    Image.new("RGB", (100, 100)).save(tmp_path / "outside.jpg")
+    (ep / "episode.yaml").write_text(text, encoding="utf-8")
+    warned: list[str] = []
+    w_dir = tmp_path / "data" / "wardrobe"
+    return wardrobe.import_episode(ep, w_dir, warn=warned.append), w_dir, warned
+
+
+def test_posters_pins_and_intros_import(tmp_path):
+    """Posters come in with their pins resolved to (character, look, garment); a pin may name a garment of the
+    same character's other look; zoom is kept in range; every poster or pin that cannot be used is reported."""
+    ep, w_dir, warned = _import(tmp_path)
+    assert [p["id"] for p in ep["posters"]] == ["duo", "ann_face", "odd"]
+    duo, face, odd = ep["posters"]
+    assert [(p["character"], p["look"], p["item"], p["zoom"]) for p in duo["pins"]] == [
+        ("ann", "day", 0, 3.0), ("ann", "day", 1, 6.0), ("ann", "night", 0, 2.0), ("bob", "suit", 0, 3.0)]
+    assert duo["cast"] == [{"character": "ann", "look": "day"}, {"character": "bob", "look": "suit"}]
+    assert face["kind"] == "character" and face["pins"] == []            # Bob is not on this poster
+    assert odd["kind"] == "official"                                     # an unknown kind falls back
+    for word in ("nope", "at", "bob_suit", "kind", "away", "nobody", "重名"):
+        assert any(word in w for w in warned), word
+    assert any("帽子" in w and "看不到" in w for w in warned)            # a garment no poster has a pin on
+    assert any("gone" in w for w in warned)                              # a portrait poster that was not imported
+
+    # No figures and no garment drawings anywhere: the looks are still in, shown through the posters.
+    ann, bob = ep["characters"]
+    assert [lk["id"] for lk in ann["looks"]] == ["day", "night"] and ann["looks"][0]["figure"] is None
+    assert all(a["sticker"] is None for lk in ann["looks"] for a in lk["annotations"])
+    assert ann["actor"] == "某演员" and ann["intro"] == "介绍一下 Ann。" and ann["portrait"] == "ann_face"
+    assert ep["film"]["synopsis"] == ["第一段。", "第二段。"]
+
+    # The pictures: the poster (long edge at most 1600) and a small one for the rail (640); no drawing yet.
+    with Image.open(w_dir / "film1" / duo["poster"]) as im:
+        assert im.size == (800, 1600)
+    with Image.open(w_dir / "film1" / duo["thumb"]) as im:
+        assert im.size == (320, 640)
+    assert duo["drawing"] is None
+    stored = (w_dir / "film1" / "episode.json").read_text(encoding="utf-8")
+    assert "assets/film1" not in stored and "outside" not in stored and str(tmp_path) not in stored
+
+
+def test_posters_read_back_for_the_page(tmp_path):
+    """What the page gets: posters with their sizes, intros, a portrait only when its poster is there, pins only
+    on garments of characters on that poster, and zoom kept in range even if episode.json says otherwise."""
+    _, w_dir, _ = _import(tmp_path)
+    meta = json.loads((w_dir / "film1" / "episode.json").read_text(encoding="utf-8"))
+    duo = meta["posters"][0]
+    duo["file"] = "/Users/secret/poster.jpg"
+    duo["pins"][0]["zoom"] = 50
+    duo["pins"].append({"character": "carl", "look": "day", "item": 0, "at": [0.5, 0.5]})
+    duo["pins"].append({"character": "ann", "look": "day", "item": 9, "at": [0.5, 0.5]})
+    meta["characters"][1]["portrait"] = "ann_face"            # someone else's poster is still a poster
+    meta["characters"][0]["portrait"] = "../../etc"
+    (w_dir / "film1" / "episode.json").write_text(json.dumps(meta), encoding="utf-8")
+
+    ep = wardrobe.load_episode(w_dir, "film1")
+    duo = ep["posters"][0]
+    assert "file" not in duo and duo["poster_size"] == [800, 1600] and duo["source_label"] == "IMP Awards"
+    assert len(duo["pins"]) == 4 and duo["pins"][0]["zoom"] == 6.0
+    assert ep["characters"][0]["portrait"] is None and ep["characters"][1]["portrait"] == "ann_face"
+    listed = wardrobe.list_episodes(w_dir)[0]
+    assert listed["poster_count"] == 3 and listed["poster_thumb"] == duo["thumb"]

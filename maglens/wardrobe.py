@@ -43,6 +43,12 @@ WEBP_MAX_EDGE = 1600
 WEBP_QUALITY = 86
 MAX_LOOKS = 8
 MAX_ITEMS = 8
+MAX_POSTERS = 20
+MAX_PINS = 16
+DEFAULT_ZOOM = 3.0
+THUMB_EDGE = 640          # a poster's small picture: the poster rail and the catalog card
+POSTER_KINDS = {"official", "character", "in_film"}   # the rail shows them in this order
+ITEM_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 # Where a garment sits on a head-to-toe figure (fraction of the figure's height), for pins given as a body
 # region instead of exact coordinates. The x comes from the figure itself (see _region_anchor).
@@ -108,6 +114,7 @@ def _source_label(url: str, explicit: Any = "") -> str:
         "filmmakermagazine.com": "Filmmaker Magazine",
         "wmagazine.com": "W Magazine",
         "theartofcostume.com": "The Art of Costume",
+        "impawards.com": "IMP Awards",
         "news.yahoo.com": "IndieWire / Yahoo",
         "yahoo.com": "Yahoo",
         "indiewire.com": "IndieWire",
@@ -164,7 +171,9 @@ def _clean_annotation(raw: Any, ep_dir: Path) -> dict[str, Any] | None:
         tier = "confirmed"
     src_url = _clean_url(raw.get("source"))
     st_name, st_size = _img_info(ep_dir, raw.get("sticker"))
+    item_id = str(raw.get("id") or "").strip()
     return {
+        "id": item_id if ITEM_ID_RE.fullmatch(item_id) else "",
         "title": title,
         "tier": tier,
         "anchor": _clean_anchor(raw.get("anchor")),
@@ -196,6 +205,7 @@ def _clean_look(raw: Any, ep_dir: Path) -> dict[str, Any] | None:
         "palette": _clean_palette(raw.get("palette")),
         "figure": fig_name,
         "figure_size": fig_size if fig_name else None,
+        "poster_only": bool(raw.get("poster_only")),
         "annotations": annotations,
         "story_note": _clean_story(raw.get("story_note")),
         "how_to_wear": _clean_how_to_wear(raw.get("how_to_wear")),
@@ -219,7 +229,74 @@ def _clean_character(raw: Any, ep_dir: Path) -> dict[str, Any] | None:
             break
     if not looks:
         return None
-    return {"id": cid, "name": name, "zh_role": _text(raw.get("zh_role"), 60), "looks": looks}
+    return {
+        "id": cid, "name": name, "zh_role": _text(raw.get("zh_role"), 60),
+        "actor": _text(raw.get("actor"), 40), "intro": _text(raw.get("intro"), 200),
+        "style_line": _text(raw.get("style_line"), 80),
+        "portrait": str(raw.get("portrait") or "").strip().lower() or None,   # a poster id, checked once posters are in
+        "looks": looks,
+    }
+
+
+def _clean_zoom(raw: Any) -> float:
+    """How many times a garment's small picture enlarges the poster around its pin."""
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw != raw:
+        return DEFAULT_ZOOM
+    return round(min(6.0, max(1.2, float(raw))), 2)
+
+
+def _clean_poster(raw: Any, ep_dir: Path, characters: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """A poster and the drawing made from it (one of them may still be missing), who wears which look on it, and
+    its numbered pins: each points at one garment of a look in its cast, at the same spot on both pictures."""
+    if not isinstance(raw, dict):
+        return None
+    pid = str(raw.get("id") or "").strip().lower()
+    if not valid_slug(pid):
+        return None
+    poster, poster_size = _img_info(ep_dir, raw.get("poster"))
+    drawing, drawing_size = _img_info(ep_dir, raw.get("drawing"))
+    if not (poster or drawing):
+        return None
+    thumb, _ = _img_info(ep_dir, raw.get("thumb"))
+    looks = {(c["id"], lk["id"]): lk for c in characters for lk in c["looks"]}
+    cast: list[dict[str, str]] = []
+    for x in raw.get("cast") or []:
+        if not isinstance(x, dict):
+            continue
+        key = (str(x.get("character") or ""), str(x.get("look") or ""))
+        if key in looks and not any(c["character"] == key[0] for c in cast):
+            cast.append({"character": key[0], "look": key[1]})
+    if not cast:
+        return None
+    on_it = {c["character"] for c in cast}
+    pins: list[dict[str, Any]] = []
+    for x in raw.get("pins") or []:
+        if not isinstance(x, dict):
+            continue
+        key = (str(x.get("character") or ""), str(x.get("look") or ""))
+        i, at = x.get("item"), _clean_anchor(x.get("at"))
+        if (key[0] in on_it and key in looks and at and isinstance(i, int) and not isinstance(i, bool)
+                and 0 <= i < len(looks[key]["annotations"])):
+            pins.append({"character": key[0], "look": key[1], "item": i, "at": at, "zoom": _clean_zoom(x.get("zoom"))})
+        if len(pins) >= MAX_PINS:
+            break
+    kind = str(raw.get("kind") or "").strip()
+    src_url = _clean_url(raw.get("source"))
+    return {
+        "id": pid,
+        "label": _text(raw.get("label"), 24),
+        "kind": kind if kind in POSTER_KINDS else "official",
+        "note": _text(raw.get("note"), 240),
+        "source": src_url,
+        "source_label": _source_label(src_url, raw.get("source_label")),
+        "poster": poster,
+        "poster_size": poster_size if poster else None,
+        "drawing": drawing,
+        "drawing_size": drawing_size if drawing else None,
+        "thumb": thumb,
+        "cast": cast,
+        "pins": pins,
+    }
 
 
 def load_episode(wardrobe_dir: Path, slug: str) -> dict[str, Any] | None:
@@ -263,6 +340,18 @@ def _load_meta(meta_path: Path, ep_dir: Path, slug: str) -> dict[str, Any] | Non
             characters.append(cleaned)
     if not characters:
         return None
+    posters: list[dict[str, Any]] = []
+    for x in raw.get("posters") or []:
+        cleaned = _clean_poster(x, ep_dir, characters)
+        if cleaned and not any(p["id"] == cleaned["id"] for p in posters):
+            posters.append(cleaned)
+        if len(posters) >= MAX_POSTERS:
+            break
+    with_picture = {p["id"] for p in posters if p["thumb"] or p["poster"]}
+    for ch in characters:
+        if ch["portrait"] not in with_picture:
+            ch["portrait"] = None
+    synopsis = [_text(x, 200) for x in (film_raw.get("synopsis") or []) if isinstance(x, str) and x.strip()][:5]
 
     valid_tags = set(mag_tags_mod.TAGS)
     mag_tags = [str(t).strip() for t in (raw.get("mag_tags") or []) if str(t).strip() in valid_tags][:6]
@@ -286,6 +375,7 @@ def _load_meta(meta_path: Path, ep_dir: Path, slug: str) -> dict[str, Any] | Non
             "director": _text(film_raw.get("director"), 60),
             "costume_designer": _text(film_raw.get("costume_designer"), 60),
             "subtitle": _text(film_raw.get("subtitle"), 120),
+            "synopsis": synopsis,
         },
         "cover": cover_name,
         "cover_size": cover_size if cover_name else None,
@@ -294,6 +384,7 @@ def _load_meta(meta_path: Path, ep_dir: Path, slug: str) -> dict[str, Any] | Non
         "palette": palette,
         "mag_tags": mag_tags,
         "characters": characters,
+        "posters": posters,
     }
 
 
@@ -322,6 +413,8 @@ def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
             "mag_tags": ep["mag_tags"],
             "character_names": [c["name"] for c in ep["characters"]],
             "character_count": len(ep["characters"]),
+            "poster_count": len(ep["posters"]),
+            "poster_thumb": next((p["thumb"] for p in ep["posters"] if p["thumb"]), None),
             "look_count": sum(len(c["looks"]) for c in ep["characters"]),
             "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
         }
@@ -352,6 +445,8 @@ def _referenced_images(ep: dict[str, Any]) -> set[str]:
             for a in look.get("annotations") or []:
                 if a.get("sticker"):
                     refs.add(a["sticker"])
+    for po in ep.get("posters") or []:
+        refs.update(n for n in (po.get("poster"), po.get("drawing"), po.get("thumb")) if n)
     return refs
 
 
@@ -462,7 +557,7 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
 
 # ------------------------------------------------------------------ offline importer (hand-drawn workspace)
 
-def _encode_webp(src: Path, prefix: str, out_dir: Path) -> str | None:
+def _encode_webp(src: Path, prefix: str, out_dir: Path, max_edge: int = WEBP_MAX_EDGE) -> str | None:
     if not src.is_file():
         return None
     with Image.open(src) as im:
@@ -471,8 +566,8 @@ def _encode_webp(src: Path, prefix: str, out_dir: Path) -> str | None:
         im = im.convert("RGBA" if has_alpha else "RGB")
         w, h = im.size
         long_edge = max(w, h)
-        if long_edge > WEBP_MAX_EDGE:
-            scale = WEBP_MAX_EDGE / long_edge
+        if long_edge > max_edge:
+            scale = max_edge / long_edge
             im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, "WEBP", quality=WEBP_QUALITY, method=4)
@@ -515,13 +610,87 @@ def _region_anchor(fig_path: Path, region: str, side: str = "center") -> list[fl
     return _clean_anchor([x, y_frac])
 
 
+def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters: list[dict[str, Any]],
+                    put_img: Callable[..., str | None], warn: Callable[[str], None]) -> list[dict[str, Any]]:
+    """The episode's posters: the poster file (inside the workspace), the drawing film_gen.py made from it
+    (out/<slug>/posters/<id>.png, until then the poster is shown alone), a small picture of whichever is the
+    drawing if there is one, and pins resolved to (character, look, garment number) of the looks in its cast."""
+    root = project_root.resolve()
+    out: list[dict[str, Any]] = []
+    for n, raw in enumerate(raw_posters or [], 1):
+        if not isinstance(raw, dict) or not isinstance(raw.get("id"), str):
+            warn(f"第 {n} 张海报：没写 id（或 yaml 把它读成了数字），先跳过")
+            continue
+        pid = raw["id"].strip().lower()
+        if not valid_slug(pid):
+            warn(f"海报 {raw['id']}：id 只能用小写字母、数字、- 和 _，先跳过")
+            continue
+        if any(p["id"] == pid for p in out):
+            warn(f"海报 {pid}：和前面的海报重名，先跳过")
+            continue
+        poster_path = (root / str(raw.get("file") or "")).resolve() if raw.get("file") else None
+        if poster_path and (not poster_path.is_relative_to(root) or not poster_path.is_file()):
+            warn(f"海报 {pid}：找不到海报文件 {raw.get('file')}（要放在工作区里）")
+            poster_path = None
+        drawing_path = root / "out" / slug / "posters" / f"{pid}.png"
+        poster_img = put_img(poster_path, f"poster_{pid}") if poster_path else None
+        drawing_img = put_img(drawing_path, f"draw_{pid}")
+        if not (poster_img or drawing_img):
+            warn(f"海报 {pid}：海报和手绘都没有，先跳过")
+            continue
+        thumb = put_img(drawing_path if drawing_img else poster_path, f"thumb_{pid}", THUMB_EDGE)
+
+        cast_raw = raw.get("cast") if isinstance(raw.get("cast"), dict) else {}
+        cast: list[dict[str, str]] = []
+        for cid_raw, lid_raw in cast_raw.items():
+            cid, lid = str(cid_raw).strip().lower(), str(lid_raw).strip().lower()
+            ch = next((c for c in characters if c["id"] == cid), None)
+            if not ch or not any(lk["id"] == lid for lk in ch["looks"]):
+                warn(f"海报 {pid}：{cid_raw} 的造型 {lid_raw} 没导入（或没有这套），这个人先不标")
+                continue
+            cast.append({"character": cid, "look": lid})
+        if not cast:
+            warn(f"海报 {pid}：cast 里没有一个能用的角色造型，先跳过")
+            continue
+
+        pins: list[dict[str, Any]] = []
+        for pin in raw.get("pins") or []:
+            item = str(pin.get("item") or "").strip() if isinstance(pin, dict) else ""
+            # the look worn on this poster first, then the character's other looks (glasses worn with both)
+            hit = next(((c["character"], lk["id"], i)
+                        for c in cast
+                        for ch in characters if ch["id"] == c["character"]
+                        for lk in sorted(ch["looks"], key=lambda lk: lk["id"] != c["look"])
+                        for i, a in enumerate(lk["annotations"]) if item and a.get("id") == item), None)
+            raw_at = pin.get("at") if isinstance(pin, dict) else None
+            on_picture = (isinstance(raw_at, (list, tuple)) and len(raw_at) == 2   # off it is a typo: say so
+                          and all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 for v in raw_at))
+            at = _clean_anchor(raw_at) if on_picture else None
+            if not hit or not at:
+                warn(f"海报 {pid}：圆点 {item or '?'} " + ("在 cast 的造型里找不到这件单品" if not hit else "的 at 要写 [x, y]（0–1）")
+                     + "，先不标")
+                continue
+            pins.append({"character": hit[0], "look": hit[1], "item": hit[2], "at": at, "zoom": _clean_zoom(pin.get("zoom"))})
+        kind = str(raw.get("kind") or "official").strip()
+        if kind not in POSTER_KINDS:
+            warn(f"海报 {pid}：kind 只能是 official、character 或 in_film，先当 official")
+            kind = "official"
+        out.append({
+            "id": pid, "label": str(raw.get("label") or ""), "kind": kind, "note": str(raw.get("note") or ""),
+            "source": str(raw.get("source") or ""), "source_label": str(raw.get("source_label") or ""),
+            "poster": poster_img, "drawing": drawing_img, "thumb": thumb, "cast": cast, "pins": pins,
+        })
+    return out
+
+
 def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None = None,
                    warn: Callable[[str], None] = print) -> dict[str, Any]:
     """Import an episode from a hand-drawn workspace (`episodes/<slug>/episode.yaml`) into `<wardrobe_dir>/<slug>/`.
 
-    Images come from `<workspace>/out/<slug>/stickers/<name>.png` (cut-outs) and `.../raw/nano_banana/` (scenes).
-    A look whose figure is missing, or that is marked `draft: true`, is skipped; a missing garment sticker only
-    leaves that garment without its picture. Each is reported through `warn`.
+    Images come from `<workspace>/out/<slug>/stickers/<name>.png` (cut-outs), `.../raw/nano_banana/` (scenes) and
+    the poster files the yaml names. A look marked `draft: true`, or with neither a figure nor a garment, is
+    skipped; a missing figure or garment drawing only leaves it without that picture (the posters show the
+    clothes). Each is reported through `warn`, and so is a garment no poster has a pin on: the site cannot show it.
     """
     import yaml
 
@@ -539,7 +708,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     slug = (slug_override or str(ep_yaml.get("episode_id") or yaml_path.parent.name)).strip().lower()
     if not valid_slug(slug):
         raise ValueError(f"期号只能用小写字母、数字、- 和 _：{slug!r}")
-    for key, kind in (("film", dict), ("characters", dict), ("assets", dict), ("highlights", list), ("mag_tags", list)):
+    for key, kind in (("film", dict), ("characters", dict), ("assets", dict), ("highlights", list), ("mag_tags", list),
+                      ("posters", list)):
         if ep_yaml.get(key) is not None and not isinstance(ep_yaml[key], kind):
             raise ValueError(f"episode.yaml 里 {key} 应该是{'「键: 值」' if kind is dict else '列表'}")
     if not ep_yaml.get("characters"):
@@ -556,8 +726,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     existed = {f.name for f in out_dir.iterdir()}      # a failed import takes away only files it made
     kept_imgs: set[str] = set()
 
-    def put_img(path: Path, prefix: str) -> str | None:
-        name = _encode_webp(path, prefix, out_dir)
+    def put_img(path: Path, prefix: str, max_edge: int = WEBP_MAX_EDGE) -> str | None:
+        name = _encode_webp(path, prefix, out_dir, max_edge)
         if name:
             kept_imgs.add(name)
         return name
@@ -623,25 +793,26 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 if look.get("draft"):
                     warn(f"{cid}/{lid}：草稿，这次不导入")
                     continue
-                fig_png = sticker_png(look.get("figure") or f"figure_{cid_raw.strip()}_{lid_raw}")   # as film_gen.py names it
+                # A figure of its own is optional: the posters show the look (poster_only: it never gets one).
+                poster_only = bool(look.get("poster_only"))
+                fig_png = None if poster_only else sticker_png(look.get("figure") or f"figure_{cid_raw.strip()}_{lid_raw}")
                 fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
-                if not fig_img:
-                    warn(f"{cid}/{lid}：缺人物图 {fig_png}，这套造型先跳过")
+                if not fig_img and not any(isinstance(a, dict) and a.get("title") for a in look.get("annotations") or []):
+                    warn(f"{cid}/{lid}：没有人物图，也没有单品，这套造型先跳过")
                     continue
                 anns_out: list[dict[str, Any]] = []
                 for ann in look.get("annotations") or []:
                     if not isinstance(ann, dict):
                         continue
                     st_img = None
-                    if ann.get("sticker"):
+                    if ann.get("sticker"):   # a drawing of the garment, if one was made (posters show it anyway)
                         st_png = sticker_png(ann["sticker"])
-                        st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png else None
-                        if not st_img:
-                            warn(f"{cid}/{lid}：「{ann.get('title', '')}」缺单品图 {st_png}")
+                        st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png and st_png.is_file() else None
                     anchor = ann.get("anchor")
-                    if anchor is None and ann.get("region"):
+                    if anchor is None and ann.get("region") and fig_png:
                         anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
                     anns_out.append({
+                        "id": str(ann.get("id") or ann.get("sticker") or ""),
                         "title": ann.get("title", ""),
                         "tier": ann.get("tier", "confirmed"),
                         "anchor": anchor,
@@ -659,16 +830,33 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                     "formula": look.get("formula", ""),
                     "palette": look.get("palette", []),
                     "figure": fig_img,
+                    "poster_only": poster_only,
                     "annotations": anns_out,
                     "story_note": look.get("story_note"),
                     "how_to_wear": look.get("how_to_wear", {}),
                 })
             if looks_out:
                 characters_out.append({
-                    "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""), "looks": looks_out,
+                    "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""),
+                    "actor": cdata.get("actor", ""), "intro": cdata.get("intro", ""),
+                    "style_line": cdata.get("style_line", ""), "portrait": cdata.get("portrait"), "looks": looks_out,
                 })
             else:
                 warn(f"{cid}：没有可导入的造型，这个角色先不出现")
+
+        posters_out = _import_posters(ep_yaml.get("posters"), project_root, slug, characters_out, put_img, warn)
+        for c in characters_out:
+            if c["portrait"] and not any(p["id"] == str(c["portrait"]).strip().lower() for p in posters_out):
+                warn(f"{c['id']}：portrait 写的海报 {c['portrait']} 没导入，人物卡先不放头像")
+        if posters_out:   # the page shows garments through the pins on posters: one with no pin is not seen
+            pinned = {(p["character"], p["look"], p["item"]) for b in posters_out for p in b["pins"]}
+            for c in characters_out:
+                for lk in c["looks"]:
+                    left = [a["title"] for i, a in enumerate(lk["annotations"]) if (c["id"], lk["id"], i) not in pinned]
+                    if left and len(left) == len(lk["annotations"]):
+                        warn(f"{c['id']}/{lk['id']}：这套造型没在任何海报上标出来，网站上看不到")
+                    elif left:
+                        warn(f"{c['id']}/{lk['id']}：{len(left)} 件单品没在海报上标出来（{'、'.join(left)}），网站上看不到")
 
         film = ep_yaml.get("film") or {}
         payload = {
@@ -676,12 +864,13 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             "issue_no": str(ep_yaml.get("issue_no") or ""),
             "published_at": str(ep_yaml.get("published_at") or datetime.now(timezone.utc).strftime("%Y-%m-%d")),
             "film": {k: film.get(k, "") for k in ("zh", "en", "setting", "director", "costume_designer", "subtitle")}
-            | {"year": film.get("year")},
+            | {"year": film.get("year"), "synopsis": film.get("synopsis") or []},
             "cover": cover_name,
             "scene": scene_obj,
             "highlights": ep_yaml.get("highlights") or [],
             "mag_tags": ep_yaml.get("mag_tags") or [],
             "characters": characters_out,
+            "posters": posters_out,
         }
         for key in ("highlights", "mag_tags"):
             if not payload[key]:

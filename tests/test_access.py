@@ -2020,6 +2020,8 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
     fig.save(stickers / "figure_rick_lancer.png")
     Image.new("RGBA", (300, 320), (160, 90, 45, 255)).save(stickers / "rick_car_coat.png")
     Image.new("RGB", (900, 600), (220, 190, 140)).save(proj / "out" / "ouatih" / "raw" / "nano_banana" / "scene_hills.png")
+    (proj / "assets" / "ouatih" / "posters").mkdir(parents=True)
+    Image.new("RGB", (400, 600), (200, 150, 90)).save(proj / "assets" / "ouatih" / "posters" / "p1.jpg")
     (proj / "episodes" / "ouatih" / "episode.yaml").write_text(
         "episode_id: ouatih\n"
         "issue_no: VOL.01\n"
@@ -2044,6 +2046,9 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
         "    zh_role: 西部片明星\n"
         "    clothing_ref: /secret/local/path.jpg\n"
         "    person_desc: SECRET PERSON PROMPT\n"
+        "    actor: 某演员\n"
+        "    intro: 过气的西部片明星。\n"
+        "    portrait: duo\n"
         "    looks:\n"
         "      - id: musso\n"
         "        figure: figure_rick\n"
@@ -2082,7 +2087,13 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
         "    name: Cliff Booth\n"
         "    looks:\n"
         "      - id: aloha\n"
-        "        label: 没有人物图\n",
+        "        label: 没有人物图\n"
+        "posters:\n"
+        "  - id: duo\n"
+        "    file: assets/ouatih/posters/p1.jpg\n"
+        "    label: 双人\n"
+        "    cast: {rick: musso}\n"
+        "    pins: [{item: rick_car_coat, at: [0.3, 0.4]}]\n",
         encoding="utf-8",
     )
 
@@ -2097,7 +2108,7 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
     looks = imported["characters"][0]["looks"]
     assert [lk["id"] for lk in looks] == ["musso", "lancer"]
     assert any("airport" in w for w in warnings) and any("party" in w for w in warnings)
-    assert any("cliff" in w for w in warnings) and any("not_drawn_yet" in w for w in warnings)
+    assert any("cliff" in w for w in warnings)
     assert looks[0]["when"] == "1969 年 2 月 8 日" and looks[0]["timecode"] == "0:12"
     # A pin given as a body region lands inside the figure's widest run at that height (torso x 100..220).
     x, y = looks[1]["annotations"][0]["anchor"]
@@ -2115,7 +2126,9 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
     assert looks[0]["annotations"][1]["source"] == ""
     assert looks[0]["annotations"][1]["tier"] == "confirmed"
     stored = (data_dir / "wardrobe" / "ouatih" / "episode.json").read_text(encoding="utf-8")
-    assert "SECRET" not in stored and "/secret/" not in stored
+    assert "SECRET" not in stored and "/secret/" not in stored and "assets/ouatih" not in stored
+    poster_name = imported["posters"][0]["poster"]
+    assert poster_name.startswith("poster_duo_") and imported["posters"][0]["pins"][0]["item"] == 0
 
     # Inject sensitive/internal fields into episode.json to verify reader API strips them
     raw_meta = json.loads((data_dir / "wardrobe" / "ouatih" / "episode.json").read_text(encoding="utf-8"))
@@ -2132,7 +2145,8 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
     login(amy, "amy"), login(boss, "boss")
     assert guest.post("/api/guest", headers={"X-MagLens": "guest"}).status_code == 200
 
-    for p in ("/api/wardrobe", "/api/wardrobe/ouatih", f"/api/wardrobe/ouatih/img/{cover_name}"):
+    for p in ("/api/wardrobe", "/api/wardrobe/ouatih", f"/api/wardrobe/ouatih/img/{cover_name}",
+              f"/api/wardrobe/ouatih/img/{poster_name}"):
         assert anon.get(p).status_code == 401, p
 
     for client in (amy, guest, boss):
@@ -2152,6 +2166,12 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
         r_img = client.get(f"/api/wardrobe/ouatih/img/{cover_name}")
         assert r_img.status_code == 200 and r_img.headers["content-type"] == "image/webp"
         assert "private" in r_img.headers["cache-control"]
+        # the posters, with their pins, and the person card that uses one as its picture
+        poster = body["posters"][0]
+        assert poster["poster"] == poster_name and poster["pins"][0]["character"] == "rick" and "file" not in poster
+        assert body["characters"][0]["intro"] == "过气的西部片明星。" and body["characters"][0]["portrait"] == "duo"
+        assert client.get(f"/api/wardrobe/ouatih/img/{poster_name}").status_code == 200
+        assert listed["poster_count"] == 1
 
     for bad in ("/api/wardrobe/nope", "/api/wardrobe/BAD!",
                 "/api/wardrobe/ouatih/img/episode.json", "/api/wardrobe/ouatih/img/nope.webp"):
@@ -2162,6 +2182,8 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
     publish.main(["--dir", str(libdir), "--data-dir", str(data_dir), "--out", str(dist)])
     assert (dist / "wardrobe" / "ouatih" / "episode.json").is_file()
     assert (dist / "wardrobe" / "ouatih" / cover_name).is_file()
+    assert (dist / "wardrobe" / "ouatih" / poster_name).is_file()
+    assert (dist / "wardrobe" / "ouatih" / imported["posters"][0]["thumb"]).is_file()
     dist_meta = json.loads((dist / "wardrobe" / "ouatih" / "episode.json").read_text(encoding="utf-8"))
     assert "model" not in dist_meta and "prompt" not in dist_meta
 
@@ -2187,7 +2209,10 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     fig = first["characters"][0]["looks"][0]["figure"]
     before = (w_dir / "film1" / "episode.json").read_text(encoding="utf-8")
 
-    # The figure has gone missing in the workspace: every look is skipped, so nothing is left to show.
+    # The figure has gone missing in the workspace and the look lists no garment: every look is skipped, so
+    # nothing is left to show. (A look with garments but no figure is kept: the posters show it.)
+    bare = head + "characters:\n  ann:\n    name: Ann\n    looks:\n      - id: day\n"
+    (ep_dir / "episode.yaml").write_text(bare, encoding="utf-8")
     (stickers / "figure_ann_day.png").rename(stickers / "moved.png")
     with pytest.raises(ValueError):
         wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
@@ -2248,8 +2273,7 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     (w_dir / "film1" / "episode.json").write_text('{"film": {}}', encoding="utf-8")
     (stickers / "figure_ann_day.png").rename(stickers / "moved.png")
     Image.new("RGBA", (200, 300), (200, 10, 10, 255)).save(stickers / "cover.png")   # a picture not there yet
-    (ep_dir / "episode.yaml").write_text(head + "cover: cover\ncharacters:\n  ann:\n    name: Ann\n" + look,
-                                         encoding="utf-8")
+    (ep_dir / "episode.yaml").write_text(bare.replace("characters:", "cover: cover\ncharacters:"), encoding="utf-8")
     with pytest.raises(ValueError):
         wardrobe.import_episode(ep_dir, w_dir, warn=lambda m: None)
     assert sorted(f.name for f in (w_dir / "film1").iterdir()) == on_disk
@@ -2266,7 +2290,7 @@ def test_wardrobe_failed_import_keeps_episode_and_export_follows_removal(tmp_pat
     # A first import that does not pass leaves nothing behind.
     other = proj / "episodes" / "film2"
     other.mkdir()
-    (other / "episode.yaml").write_text(head + "characters:\n  ann:\n    name: Ann\n" + look, encoding="utf-8")
+    (other / "episode.yaml").write_text(bare, encoding="utf-8")
     with pytest.raises(ValueError):
         wardrobe.import_episode(other, w_dir, warn=lambda m: None)
     assert not (w_dir / "film2").exists()
