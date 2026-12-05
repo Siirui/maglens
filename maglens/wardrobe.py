@@ -42,7 +42,7 @@ HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 VALID_TIERS = {"confirmed", "inferred", "style"}
 WEBP_MAX_EDGE = 1600
 WEBP_QUALITY = 86
-MAX_LOOKS = 8
+MAX_LOOKS = 12   # looks are reached from the pins on the pictures, so more of them crowd nothing
 MAX_ITEMS = 8
 MAX_POSTERS = 30
 MAX_PINS = 16
@@ -118,6 +118,8 @@ def _source_label(url: str, explicit: Any = "") -> str:
         "theartofcostume.com": "The Art of Costume",
         "impawards.com": "IMP Awards",
         "screenmusings.org": "Screenmusings",
+        "themoviedb.org": "TMDB",
+        "film-grab.com": "FILMGRAB",
         "news.yahoo.com": "IndieWire / Yahoo",
         "yahoo.com": "Yahoo",
         "indiewire.com": "IndieWire",

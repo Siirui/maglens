@@ -250,3 +250,14 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     raised[0] = TypeError("a bug of ours")
     with pytest.raises(TypeError):
         wardrobe.import_episode(tmp_path / "hd" / "episodes" / "film1", tmp_path / "data2", warn=lambda m: None)
+
+
+@pytest.mark.parametrize("url, label", [
+    ("https://www.themoviedb.org/movie/466272-once-upon-a-time-in-hollywood/images/backdrops", "TMDB"),
+    ("https://film-grab.com/2020/08/21/once-upon-a-time-in-hollywood/", "FILMGRAB"),
+    ("https://screenmusings.org/movie/blu-ray/x/pages/x-001.htm", "Screenmusings"),
+    ("https://example.org/a", "example"),
+])
+def test_still_sources_are_named(url, label):
+    assert wardrobe._source_label(url) == label
+    assert wardrobe._source_label(url, "剧照") == "剧照"
