@@ -1153,7 +1153,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   z-index: 3;
 }
 @media (hover: hover) and (pointer: fine) {   /* only a mouse points: a tap leaves :hover stuck on a touch screen */
-  .w-pin:hover {
+  .w-pin:hover {   /* the same look as .w-pin.on above: change both together */
     transform: translate(-50%, -50%) scale(1.22); background: var(--yellow); color: var(--hard);
     border-color: var(--hard); box-shadow: 0 0 0 6px var(--w-pin-on-ring), 0 4px 12px rgba(0, 0, 0, .3);
     z-index: 3;

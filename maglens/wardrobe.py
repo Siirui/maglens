@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -572,6 +573,12 @@ def _encode_webp(src: Path, prefix: str, out_dir: Path, max_edge: int = WEBP_MAX
     return _write_webp(_webp_bytes(src, max_edge), prefix, out_dir)
 
 
+# What a broken picture can make Pillow raise, from opening it to its EXIF (bad tags alone give KeyError, IndexError,
+# SyntaxError, struct.error...) to the WebP it becomes. Not TypeError, NameError and the like: those are our bugs.
+DECODE_ERRORS = (OSError, ValueError, SyntaxError, struct.error, KeyError, IndexError, ZeroDivisionError, EOFError,
+                 Image.DecompressionBombError)
+
+
 def _webp_bytes(src: Path, max_edge: int = WEBP_MAX_EDGE) -> bytes:
     """The picture as WebP, long edge at most max_edge, turned upright."""
     with Image.open(src) as im:
@@ -792,15 +799,13 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         """A picture the page can do without (a portrait): one that cannot be decoded is left out and said, the
         import goes on. Writing it is not caught: a full disk stops the import as for any picture."""
         try:
-            raw = _webp_bytes(path, THUMB_EDGE)   # all in memory: nothing written yet, so any failure can be let go
-        except MemoryError:
-            raise
-        except Exception as e:   # a broken EXIF alone can raise KeyError, IndexError, SyntaxError, struct.error...
+            raw = _webp_bytes(path, THUMB_EDGE)   # all in memory: nothing written yet, so it can be let go
+        except DECODE_ERRORS as e:
             if isinstance(e, PermissionError):
                 why = "没有权限读"
-            elif isinstance(e, OSError) and e.errno is not None:   # the disk or share, not the picture
-                why = f"读文件出错：{e.strerror or type(e).__name__}"
-            else:
+            elif isinstance(e, OSError) and e.errno is not None:   # the system's own read failed: the disk or share
+                why = f"读文件出错，硬盘或网络盘的问题：{type(e).__name__}"
+            else:   # Pillow's own errors carry no errno: the picture itself
                 why = f"不是图片或者坏了：{type(e).__name__}"
             warn(f"{what} 读不了（{why}），先不放")
             return None

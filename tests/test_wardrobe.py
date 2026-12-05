@@ -1,6 +1,7 @@
 """Film wardrobe posters: how episode.yaml's posters, pins and character intros are imported and read back."""
 import json
 
+import pytest
 from PIL import Image
 
 from maglens import wardrobe
@@ -221,21 +222,31 @@ def test_what_the_limits_leave_out_is_said(tmp_path):
     assert ep["characters"][0]["portrait"] is None
 
 
-def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch):
-    """A portrait that opens but fails later on (its EXIF, when it is turned upright) is left out and said; the
-    import goes on."""
+@pytest.mark.parametrize("error, said", [
+    (SyntaxError("not a TIFF file"), "不是图片或者坏了：SyntaxError"),   # broken EXIF, as Pillow says it
+    (KeyError(274), "不是图片或者坏了：KeyError"),                       # a bad orientation tag
+    (OSError(5, "Input/output error"), "硬盘或网络盘"),                   # the disk, not the picture
+])
+def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, said):
+    """A portrait that opens but fails later on (its EXIF, when it is turned upright, or the disk under it) is left
+    out and said; the import goes on. An error that is a bug of ours still stops it."""
     from PIL import ImageOps
     real = ImageOps.exif_transpose
+    raised = [error]
 
     def broken_for_the_portrait(im, *a, **kw):
         if str(getattr(im, "filename", "")).endswith("c.jpg"):   # only the portrait's file
-            raise SyntaxError("not a TIFF file")
+            raise raised[0]
         return real(im, *a, **kw)
 
     monkeypatch.setattr(wardrobe.ImageOps, "exif_transpose", broken_for_the_portrait)
     faces = tmp_path / "hd" / "assets" / "film1" / "posters"
     faces.mkdir(parents=True)
     Image.new("RGB", (41, 61)).save(faces / "c.jpg")
-    ep, _, warned = _import(tmp_path, YAML.replace("portrait: assets/film1/posters/b.jpg", "portrait: assets/film1/posters/c.jpg"))
+    text = YAML.replace("portrait: assets/film1/posters/b.jpg", "portrait: assets/film1/posters/c.jpg")
+    ep, _, warned = _import(tmp_path, text)
     assert ep["characters"][0]["portrait"] is None and len(ep["posters"]) == 4
-    assert any("ann" in w and "c.jpg" in w and "SyntaxError" in w for w in warned)
+    assert any("ann" in w and "c.jpg" in w and said in w for w in warned)
+    raised[0] = TypeError("a bug of ours")
+    with pytest.raises(TypeError):
+        wardrobe.import_episode(tmp_path / "hd" / "episodes" / "film1", tmp_path / "data2", warn=lambda m: None)
