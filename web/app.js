@@ -1998,7 +1998,8 @@ document.addEventListener("keydown", e => {
 const WD = { episodes: [], current: null, boards: [], pi: 0, pin: -1, who: "", split: 50, gallery: [], stageLen: 0, req: 0 };
 const WARDROBE_TIER = { inferred: "推测", style: "穿搭思路" };     // a garment with a source needs no badge
 const wardrobeImgUrl = (slug, name) => `/api/wardrobe/${encodeURIComponent(slug)}/img/${encodeURIComponent(name)}`;
-const wardrobeNarrow = () => matchMedia("(max-width: 960px)").matches;
+const WD_NARROW = matchMedia("(max-width: 960px)");   // one column (style.css: the same width)
+const wardrobeNarrow = () => WD_NARROW.matches;
 
 async function openWardrobe(reqSlug) {
   $("#shelf").hidden = true; $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = true; $("#wardrobe").hidden = false;
@@ -2284,7 +2285,7 @@ function renderWardrobePoster(ep, step = 0) {
     </div>
   </div>
   ${cap ? `<div class="wp-cap">${cap}</div>` : ""}
-  <div class="wp-more" id="wp-more"></div>`;
+  <div class="wp-more" id="wp-more" aria-live="polite"></div>`;
   renderWardrobePanel(ep, !!step);
 }
 
@@ -2297,7 +2298,8 @@ function renderWardrobePanel(ep, fade = false) {
   WD.gallery.length = WD.stageLen;
   const c = b.cast.find(x => x.character === WD.who) || b.cast[0];
   const { ch, look } = wardrobeLook(ep, c?.character, c?.look);
-  if (!ch || !look) { host.innerHTML = ""; return; }
+  const more = $("#wp-more");
+  if (!ch || !look) { host.innerHTML = ""; if (more) more.innerHTML = ""; wardrobeStick(); return; }
   const mine = b.pins.map((p, i) => ({ p, i, m: p.character === ch.id && wardrobeLook(ep, p.character, p.look).look?.annotations[p.item] }))
     .filter(x => x.m);
   const cur = WD.pin >= 0 && b.pins[WD.pin]?.character === ch.id ? b.pins[WD.pin] : null;   // a number past this picture's pins: none
@@ -2361,7 +2363,7 @@ function renderWardrobePanel(ep, fade = false) {
     ${look.how_to_wear?.tip ? `<p class="w-htw-tip">${esc(look.how_to_wear.tip.replace(/^今天怎么穿[：:]\s*/, ""))}</p>` : ""}
     ${wardrobeKws(look.how_to_wear?.keywords)}
   </div>` : "";
-  const more = $("#wp-more"), under = !!more && wdRatio(b) > 1.2 && !wardrobeNarrow();
+  const under = !!more && !!more.closest(".wp.wide") && !wardrobeNarrow();   // a still, two columns
   host.innerHTML = `${tabs}${head}${card}${minis}${under ? "" : story + htw}`;
   if (more) more.innerHTML = under ? story + htw : "";
   for (const el of [host, more]) {
@@ -2372,7 +2374,7 @@ function renderWardrobePanel(ep, fade = false) {
   wardrobeStick();
 }
 // Narrowing the window past one column (or widening it back) moves how to wear a still back beside it.
-matchMedia("(max-width: 960px)").addEventListener?.("change", () => {
+WD_NARROW.addEventListener?.("change", () => {
   if (WD.current && !$("#wardrobe").hidden) renderWardrobePanel(WD.current);
 });
 
