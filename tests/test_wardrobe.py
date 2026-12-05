@@ -273,7 +273,7 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     ("http://", ""),
     ("http://[abc/x", ""),
     ("https://m.someblog.com/a", "m.someblog.com"),        # as written: no guessing what to drop
-    ("https://www.co.uk/a", "co.uk"),
+    ("https://www.com/a", "www.com"),
     ("https://averylongblogname-about-costumes1.wordpress.com/a", "averylongblogname-about-costumes1.wordpress.com"),
     ("https://www.xn--80ak6aa92e.com/", "xn--80ak6aa92e.com"),   # not decoded into look-alike letters
     ("https://www.bbc.co.uk/a", "bbc.co.uk"),
@@ -310,3 +310,11 @@ def test_a_character_keeps_twelve_looks_and_says_so_past_that(tmp_path):
 ])
 def test_a_source_link_needs_a_site(raw, kept):
     assert wardrobe._clean_url(raw) == kept
+
+
+def test_a_source_the_page_cannot_link_is_said(tmp_path):
+    text = (YAML.replace("    source: https://www.impawards.com/2019/x.html", "    source: http://www.example .com/x")
+            .replace("          - {title: 外套, sticker: ann_coat}", "          - {title: 外套, sticker: ann_coat, source: 'http://./'}"))
+    _, _, warned = _import(tmp_path, text)
+    assert any("海报 duo" in w and "不是能打开的网址" in w for w in warned)
+    assert any("ann/day" in w and "外套" in w and "不是能打开的网址" in w for w in warned)

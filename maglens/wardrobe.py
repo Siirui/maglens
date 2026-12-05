@@ -127,6 +127,12 @@ KNOWN_SOURCES = {
 }
 
 
+def _check_source(raw: Any, what: str, warn: Callable[[str], None]) -> None:
+    """Say so when a written source is not a link the page will show (a typo, a stray space)."""
+    if str(raw or "").strip() and not _clean_url(raw):
+        warn(f"{what}：出处 {str(raw).strip()[:80]} 不是能打开的网址，网站上不放这个链接")
+
+
 def _source_label(url: str, explicit: Any = "") -> str:
     s = str(explicit or "").strip()
     if s:
@@ -144,7 +150,7 @@ def _source_label(url: str, explicit: Any = "") -> str:
             return label
     # A site we don't know: its domain as written, only without "www.". No shortening or decoding: dropping
     # subdomains lands on co.uk or wordpress.com, and decoding xn-- shows look-alike letters.
-    return host.removeprefix("www.")
+    return host[4:] if host.startswith("www.") and host.count(".") >= 2 else host   # www.com stays www.com
 
 
 def _clean_anchor(raw: Any) -> list[float] | None:
@@ -730,6 +736,7 @@ def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters:
         elif kind not in POSTER_KINDS:
             warn(f"海报 {pid}：kind 只能是 {' / '.join(POSTER_KINDS)}，先当 official")
             kind = "official"
+        _check_source(raw.get("source"), f"海报 {pid}", warn)
         out.append({
             "id": pid, "label": str(raw.get("label") or ""), "kind": kind, "note": str(raw.get("note") or ""),
             "source": str(raw.get("source") or ""), "source_label": str(raw.get("source_label") or ""),
@@ -922,6 +929,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                         if not st_img:
                             missing_sts.append((cid, lid, ann.get("title", ""),
                                                 f"缺单品图 {st_png}" if st_png else bad_name(ann["sticker"]), not st_png))
+                    _check_source(ann.get("source"), f"{cid}/{lid}：「{ann.get('title', '')}」", warn)
                     anchor = ann.get("anchor")
                     if anchor is None and ann.get("region") and fig_png:
                         anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
