@@ -2209,6 +2209,8 @@ function renderWardrobeEpisode(ep, episodes) {
         <aside class="wp-panel" id="wp-panel" aria-live="polite"></aside></section>${bridgeHtml}`
     : `<div class="empty">这一期还没有可以看的图。</div>`;
   renderWardrobePoster(ep);
+  $("#w-body .wp-rail")?.addEventListener("scroll", wardrobeRailEnds, { passive: true });
+  wardrobeRailEnds();
 
   $("#w-archive").innerHTML = episodes.length > 1 ? `<section class="narch">
     <div class="narch-head">往期电影衣橱 · 共 ${episodes.length} 期</div>
@@ -2241,8 +2243,9 @@ function renderWardrobePoster(ep, step = 0) {
   if (!stage || !b) return;
   WD.gallery = [];
   const both = !!(b.poster && b.drawing), film = ep.film?.zh || "", n = WD.boards.length;
-  const ratio = wdRatio(b);
-  $("#wp-stage").closest(".wp")?.classList.toggle("wide", ratio > 1.2);
+  const ratio = wdRatio(b), wp = stage.closest(".wp");
+  wp?.classList.toggle("wide", ratio > 1.2);
+  wp?.style.setProperty("--wp-r", ratio.toFixed(4));   // the picture's column follows its shape (style.css .wp)
   const posterIdx = b.poster ? wardrobeAddImg(ep, b.poster, `${film} · ${b.label}`, b.source || "") : -1;
   const drawIdx = b.drawing ? wardrobeAddImg(ep, b.drawing, `${film} · ${b.label} · 手绘`) : -1;
   WD.stageLen = WD.gallery.length;
@@ -2268,7 +2271,7 @@ function renderWardrobePoster(ep, step = 0) {
     </span>` : ""}
     ${WD_GROUPS[b.kind] ? `<span class="wp-kind ${esc(b.kind)}">${WD_GROUPS[b.kind]}</span>` : ""}<b>${esc(b.label)}</b>
   </div>
-  <div class="wp-frame-wrap${step ? ` wp-in${step > 0 ? "-r" : "-l"}` : ""}" style="--wp-r:${ratio.toFixed(4)}">
+  <div class="wp-frame-wrap${step ? ` wp-in${step > 0 ? "-r" : "-l"}` : ""}">
     <div class="wp-frame${both ? " both" : ""}${b.cutout ? " cutout" : ""}" id="wp-frame" style="--wp-split:${WD.split}%">
       ${b.poster ? `<img class="wp-img" alt="${esc(b.label)} · ${noun}" src="${wardrobeImgUrl(ep.slug, b.poster)}" draggable="false">` : ""}
       ${b.drawing ? `<div class="wp-over"><img class="wp-img" alt="${esc(b.label)} · 照着${noun}画的手绘"
@@ -2281,6 +2284,7 @@ function renderWardrobePoster(ep, step = 0) {
     </div>
   </div>
   ${cap ? `<div class="wp-cap">${cap}</div>` : ""}`;
+  wardrobeStick();
   renderWardrobePanel(ep, !!step);
 }
 
@@ -2336,7 +2340,8 @@ function renderWardrobePanel(ep, fade = false) {
   } else if (!mine.length) {
     card = `<p class="wp-none">这张${wdNoun(b)}上没有标 ${esc(ch.name)} 的单品。</p>`;
   }
-  const minis = mine.length > 1 ? `<div class="wp-minis">${mine.map(({ p, i }) => {
+  const rows = Math.ceil(mine.length / 3), cols = Math.ceil(mine.length / rows);   // even rows, at most three across
+  const minis = mine.length > 1 ? `<div class="wp-minis" style="--wp-cols:${cols}">${mine.map(({ p, i }) => {
     const m = wardrobeLook(ep, p.character, p.look).look?.annotations[p.item];
     if (!m) return "";
     const crop = wardrobeCrop(ep, b, p);
@@ -2389,6 +2394,21 @@ function wardrobeShowPoster(i, who = "") {
   }
   renderWardrobePoster(WD.current, step);
 }
+// The rail has no scrollbar: it fades out at an end with more posters past it (style.css .wp-rail.more-*).
+function wardrobeRailEnds() {
+  const r = $("#w-body .wp-rail");
+  if (!r) return;
+  r.classList.toggle("more-up", r.scrollTop > 2);
+  r.classList.toggle("more-down", r.scrollTop + r.clientHeight < r.scrollHeight - 2);
+}
+// The picture stays in view beside a long panel (style.css: sticky). One taller than the window sticks by its
+// bottom instead, so what is under it (the note, the source) still comes into view.
+function wardrobeStick() {
+  const st = $("#wp-stage"), view = $("#wardrobe");
+  if (!st || !view) return;
+  st.style.top = wardrobeNarrow() ? "" : `${Math.min(16, view.clientHeight - st.offsetHeight - 16)}px`;
+}
+addEventListener("resize", () => { wardrobeRailEnds(); wardrobeStick(); });
 function wardrobeSplit(v) {
   WD.split = Math.max(0, Math.min(100, v));
   const f = $("#wp-frame");

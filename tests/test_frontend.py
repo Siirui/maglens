@@ -345,12 +345,18 @@ def test_wardrobe_channel_wiring_and_csp():
     assert "WD_GROUPS" in app and "wardrobeCrop(" in app
     for kind in ("official", "regional", "still", "in_film"):   # every kind the import keeps has a heading
         assert re.search(rf"WD_GROUPS = \{{[^}}]*\b{kind}:", app), kind
-    # pins on the picture are see-through until picked or pointed at; a landscape still puts the panel under it
+    # pins on the picture are see-through until picked or pointed at
     assert re.search(r"\.wp-frame \.w-pin \{[^}]*opacity: \.5", css)
     assert re.search(r"\.wp-frame \.w-pin\.on \{ opacity: 1", css)
     # pointing makes a pin solid only where there is a pointer: a tap leaves :hover stuck on a phone
     assert re.search(r"@media \(hover: hover\) and \(pointer: fine\) \{ \.wp-frame \.w-pin:hover \{ opacity: 1", css)
-    assert ".wp.wide .wp-panel" in css and 'classList.toggle("wide"' in app
+    # a still keeps the panel beside it, like a poster: the picture's column follows its shape, short of the
+    # panel's room, and the rail has no scrollbar (it fades at an end with more past it)
+    assert ".wp.wide .wp-panel" not in css and 'style.setProperty("--wp-r"' in app
+    assert re.search(r"\.wp \{[^}]*grid-template-columns: var\(--wp-rail\)\s+min\(calc\(var\(--wp-h\) \* var\(--wp-r", css)
+    assert re.search(r"\.wp-rail \{[^}]*scrollbar-width: none", css) and ".wp-rail::-webkit-scrollbar { display: none; }" in css
+    assert "wardrobeRailEnds" in app and ".wp-rail.more-down" in css
+    assert 'classList.toggle("wide"' in app
     assert re.search(r"@media not all and \(hover: hover\) and \(pointer: fine\) \{[^}]*\.wp-frame \.w-pin \{ opacity: \.75", css)
     # the pager sits above the picture, where a wide still and a tall poster both start: it stays under the pointer
     assert 'class="wp-bar"' in app and app.index('class="wp-bar"') < app.index('class="wp-frame-wrap')
