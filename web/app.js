@@ -2211,6 +2211,7 @@ function renderWardrobeEpisode(ep, episodes) {
   renderWardrobePoster(ep);
   $("#w-body .wp-rail")?.addEventListener("scroll", wardrobeRailEnds, { passive: true });
   wardrobeRailEnds();
+  document.fonts?.ready.then(() => { wardrobeRailEnds(); wardrobeStick(); });   // labels can wrap once the fonts are in
 
   $("#w-archive").innerHTML = episodes.length > 1 ? `<section class="narch">
     <div class="narch-head">往期电影衣橱 · 共 ${episodes.length} 期</div>
@@ -2297,7 +2298,8 @@ function renderWardrobePanel(ep, fade = false) {
   const c = b.cast.find(x => x.character === WD.who) || b.cast[0];
   const { ch, look } = wardrobeLook(ep, c?.character, c?.look);
   if (!ch || !look) { host.innerHTML = ""; return; }
-  const mine = b.pins.map((p, i) => ({ p, i })).filter(x => x.p.character === ch.id);
+  const mine = b.pins.map((p, i) => ({ p, i }))
+    .filter(x => x.p.character === ch.id && wardrobeLook(ep, x.p.character, x.p.look).look?.annotations[x.p.item]);
   const cur = WD.pin >= 0 && b.pins[WD.pin].character === ch.id ? b.pins[WD.pin] : null;
   const a = cur ? wardrobeLook(ep, cur.character, cur.look).look?.annotations[cur.item] : null;
   const posterIdx = b.poster || b.drawing ? 0 : -1;    // the first picture of the stage's gallery
@@ -2397,7 +2399,7 @@ function wardrobeShowPoster(i, who = "") {
 // The rail has no scrollbar: it fades out at an end with more posters past it (style.css .wp-rail.more-*).
 function wardrobeRailEnds() {
   const r = $("#w-body .wp-rail");
-  if (!r) return;
+  if (!r || $("#wardrobe").hidden) return;   // a hidden page measures nothing
   r.classList.toggle("more-up", r.scrollTop > 2);
   r.classList.toggle("more-down", r.scrollTop + r.clientHeight < r.scrollHeight - 2);
 }
@@ -2405,7 +2407,7 @@ function wardrobeRailEnds() {
 // bottom instead, so what is under it (the note, the source) still comes into view.
 function wardrobeStick() {
   const st = $("#wp-stage"), view = $("#wardrobe");
-  if (!st || !view) return;
+  if (!st || view.hidden) return;   // a hidden page measures 0: it is worked out again when the page is drawn
   st.style.top = wardrobeNarrow() ? "" : `${Math.min(16, view.clientHeight - st.offsetHeight - 16)}px`;
 }
 addEventListener("resize", () => { wardrobeRailEnds(); wardrobeStick(); });
