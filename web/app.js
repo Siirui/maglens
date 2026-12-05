@@ -2089,7 +2089,8 @@ function renderWardrobeCatalog(episodes) {
 
 // An episode from before the posters: each look's figure stands in for a poster, with its own pins.
 function wardrobeBoards(ep) {
-  if (ep.posters?.length) return ep.posters;
+  const shown = p => !!wardrobeLook(ep, p.character, p.look).look?.annotations[p.item];
+  if (ep.posters?.length) return ep.posters.map(b => ({ ...b, pins: b.pins.filter(shown) }));
   return ep.characters.flatMap(c => c.looks.filter(lk => lk.figure).map(lk => ({
     id: `${c.id}-${lk.id}`, label: lk.label || c.name, kind: "", note: "", source: "", source_label: "",
     poster: null, poster_size: null, drawing: lk.figure, drawing_size: lk.figure_size, thumb: lk.figure, cutout: true,
@@ -2159,7 +2160,7 @@ function renderWardrobeEpisode(ep, episodes) {
     <div class="wi-cards">${people.map(c => {
       const face = c.portrait && boards.find(b => b.id === c.portrait);
       const img = face && (face.thumb || face.poster);
-      const go = boards.some(b => b.cast.some(x => x.character === c.id));
+      const go = boards.some(b => b.pins.some(p => p.character === c.id));
       return `<article class="wi-card">
         ${img ? `<div class="wi-face"><img loading="lazy" alt="${esc(c.name)}" src="${wardrobeImgUrl(ep.slug, img)}"></div>` : ""}
         <div class="wi-body">
@@ -2284,7 +2285,7 @@ function renderWardrobePanel(ep, fade = false) {
   const mine = b.pins.map((p, i) => ({ p, i })).filter(x => x.p.character === ch.id);
   const cur = WD.pin >= 0 && b.pins[WD.pin].character === ch.id ? b.pins[WD.pin] : null;
   const a = cur ? wardrobeLook(ep, cur.character, cur.look).look?.annotations[cur.item] : null;
-  const posterIdx = b.poster ? 0 : -1;
+  const posterIdx = b.poster || b.drawing ? 0 : -1;    // the first picture of the stage's gallery
 
   const tabs = b.cast.length > 1 ? `<div class="wp-who" role="group" aria-label="选角色">${b.cast.map(x => {
     const name = ep.characters.find(cc => cc.id === x.character)?.name || x.character, on = x.character === ch.id;
@@ -2351,8 +2352,8 @@ function renderWardrobePanel(ep, fade = false) {
 
 // A pin picked on the picture or under the card: the pins light up and the panel follows. On a phone the card
 // sits below the picture, so it is scrolled up into view when a pin on the picture was tapped.
-function setWardrobeActive(idx, reveal = false) {
-  wardrobeSelect(idx);
+function setWardrobeActive(idx, reveal = false, who = "") {
+  wardrobeSelect(idx, who);
   for (const p of document.querySelectorAll("#wp-frame .w-pin")) p.classList.toggle("on", +p.dataset.wpin === WD.pin);
   renderWardrobePanel(WD.current);
   const card = $("#wp-panel .wp-card");
@@ -2405,7 +2406,7 @@ $("#w-body").addEventListener("click", e => {
   if (go) {
     const who = go.dataset.wgo, i = WD.boards.findIndex(b => b.pins.some(p => p.character === who));
     if (i < 0) return;
-    if (i === WD.pi) { wardrobeSelect(WD.boards[i].pins.findIndex(p => p.character === who), who); setWardrobeActive(WD.pin); }
+    if (i === WD.pi) setWardrobeActive(WD.boards[i].pins.findIndex(p => p.character === who), false, who);
     else wardrobeShowPoster(i, who);
     $("#wx")?.scrollIntoView({ block: "start", behavior: "smooth" });
     return;
@@ -2413,8 +2414,7 @@ $("#w-body").addEventListener("click", e => {
   const who = e.target.closest("[data-wwho]");
   if (who) {
     const b = WD.boards[WD.pi], first = b ? b.pins.findIndex(p => p.character === who.dataset.wwho) : -1;
-    wardrobeSelect(first, who.dataset.wwho);
-    return setWardrobeActive(first);
+    return setWardrobeActive(first, false, who.dataset.wwho);
   }
   const lb = e.target.closest("[data-wlb]");
   if (lb) { e.stopPropagation(); wardrobeLightbox(+lb.dataset.wlb); return; }
