@@ -4,7 +4,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，232 个测试通过（`feat/wardrobe` 分支 247 个）（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py` 与日潮速报权限测试），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，232 个测试通过（`feat/wardrobe` 分支 248 个）（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py` 与日潮速报权限测试），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：13 本 POPEYE（2026.12 是 11-18 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：6 个系列 65 期全部翻完（2026-11-18），10,388 页里翻好 10,387 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 13 期 2,301 页；BRUTUS 17 期 2,041 页；2nd 5 期 985 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 11 期 2,700 页 |
 | 翻译花费 | Haiku，数据库里各页花费合计按标价约 $108，实际计入 Claude 订阅额度 |
@@ -368,7 +368,9 @@ deploy/sync.sh ubuntu@服务器IP
    - **去掉了黄色底**；换海报时新海报从左或右滑进来（0.28 秒，系统设了「减少动态效果」就不动），海报下面加了「‹ 3/13 ›」箭头；手机上在海报上左右划也能换（有手绘对照时划动是拖对照线）。
    - **导入的变化**（`maglens/wardrobe.py`）：人物图不再是必需的，一套造型有单品就导入（以前没有人物图整套跳过）；单品图缺了不再报。海报分 `official / character / in_film` 三种；圆点可以指同一个角色别的造型里的单品（比如 Cliff 两套衣服都戴的墨镜）；圆点写在 0–1 之外会报出来，不再悄悄挪到边上。电影加 `synopsis`，角色加 `actor / intro / style_line / portrait`（portrait 是一张海报的 id）。有海报时，没在任何海报上标出来的单品会报「网站上看不到」。
    - **检查**：1280、1000（浅色 / 深色）、375（浅色 / 深色）、360 宽截图看过，没有横向溢出和脚本错误；点人物卡跳到对应海报、箭头、点缩略图、点圆点、点小图开大图、手机上左右划换海报都在浏览器里点过。
-   - **测试**：新的 `tests/test_wardrobe.py`（海报导入规则：圆点怎么对上单品、跨造型、zoom 范围、kind、头像、工作区外的文件、重名；读回来时坏数据被挡掉）；`tests/test_access.py` 的电影衣橱测试加了海报（读者 / 游客 / 管理员能拿到海报图，未登录 401，导出带上海报和缩略图，不带工作区路径）；`tests/test_frontend.py` 换成新页面的检查。共 247 个。
+   - **测试**：新的 `tests/test_wardrobe.py`（海报导入规则：圆点怎么对上单品、跨造型、zoom 范围、kind、头像、工作区外的文件、重名；读回来时坏数据被挡掉）；`tests/test_access.py` 的电影衣橱测试加了海报（读者 / 游客 / 管理员能拿到海报图，未登录 401，导出带上海报和缩略图，不带工作区路径）；`tests/test_frontend.py` 换成新页面的检查。共 248 个。
+   - code review 查出、已修：海报上有、但没有圆点的人，点他的名字会跳回第一个人；`synopsis` 写成一整段字符串时会被拆成一个字一段；人物图、单品图的名字写错不再有提示——现在有海报时缺人物图照样报（造型留着，只在海报上的写 `poster_only: true` 就不报），没有海报的旧式一期缺人物图照旧整套跳过、缺单品图照旧报；人物卡的「看 TA 的穿搭」在 TA 没有圆点时点了没反应，现在没有圆点就不放这个按钮；海报列表按 kind 分组排好（yaml 里穿插写也不会出现两个「正式海报」）；只有手绘、没有海报文件时点单品小图打不开大图；某个圆点的单品对不上时编号会跳号。
+   - 预览注意：本机 8765 的预览服务是 12 月 4 日凌晨启动的，一直用着当时载入的旧后端，不认识海报，页面就退回去显示以前的人物图；改了 `maglens/*.py` 以后要重启 `run.py` 才生效（前端文件不用）。
 
 ## 已知问题
 - 日潮速报的 9 个店铺新上架来源（YOKE、Porter Classic、ANCELLM、refomed、Graphpaper、MAIDENS SHOP、COVERCHORD、DIVERSE、LOCALERS 的 Shopify `/products.json`）从 2026-11-23 起一直被平台限流（429，所有店一起，等过对方要求的 60 秒也不放行），11-27 这期没有这部分，「本周发售 · 活动」只靠品牌官方 Instagram，所以只有 6 条（11-21 是 10 条）。原因多半是之前 9 家同时去取、每家一次要 250 件。现在改成一家一家慢慢取，但这台机器什么时候被放行不知道；不要换身份去绕。过几天再跑一次看看，还不行就考虑换成各店自己的新闻 RSS。
