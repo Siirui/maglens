@@ -258,6 +258,9 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     ("https://m.themoviedb.org/movie/466272", "TMDB"),
     ("https://film-grab.com/2020/08/21/once-upon-a-time-in-hollywood/", "FILMGRAB"),
     ("https://notbamfstyle.com/a", "notbamfstyle"),
+    ("https://news.yahoo.com/a", "IndieWire / Yahoo"),
+    ("https://uk.news.yahoo.com/a", "uk"),             # another outlet's story: not credited to IndieWire
+    ("https://www.yahoo.com/a", "Yahoo"),
     ("https://screenmusings.org/movie/blu-ray/x/pages/x-001.htm", "Screenmusings"),
     ("https://example.org/a", "example"),
 ])

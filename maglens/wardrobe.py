@@ -125,9 +125,13 @@ def _source_label(url: str, explicit: Any = "") -> str:
         "yahoo.com": "Yahoo",
         "indiewire.com": "IndieWire",
     }
-    for domain, label in known.items():   # a subdomain (image.tmdb.org, m.themoviedb.org) is the same site
-        if host == domain or host.endswith("." + domain):
-            return label
+    if host in known:
+        return known[host]
+    # TMDB serves the same site from subdomains (image.tmdb.org, m.themoviedb.org); other sites match the host
+    # exactly, since a subdomain there can be another outlet's story (uk.news.yahoo.com is not IndieWire)
+    for domain in ("themoviedb.org", "tmdb.org"):
+        if host.endswith("." + domain):
+            return known[domain]
     return host.split(".")[0] if host else ""
 
 
