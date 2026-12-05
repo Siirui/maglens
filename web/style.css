@@ -1152,35 +1152,37 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   border-color: var(--hard); box-shadow: 0 0 0 6px var(--w-pin-on-ring), 0 4px 12px rgba(0, 0, 0, .3);
   z-index: 3;
 }
-.wp-frame .w-pin {
-  z-index: 2; width: 24px; height: 24px; font-size: 11px; border-width: 2px; opacity: .5;
+.wp-frame .w-pin {   /* z-index over the zoom button: a pin in the corner stays tappable */
+  z-index: 3; width: 24px; height: 24px; font-size: 11px; border-width: 2px; opacity: .5;
   box-shadow: 0 0 0 3px var(--w-pin-ring), 0 2px 6px rgba(0, 0, 0, .2);
   transition: transform .15s, background .15s, box-shadow .15s, opacity .15s;
 }
 .wp-frame .w-pin:hover, .wp-frame .w-pin:focus-visible, .wp-frame .w-pin.on { opacity: 1; }
-.wp-frame .w-pin { z-index: 3; }   /* over the zoom button: a pin in the corner stays tappable */
 .wp-frame .w-pin.on { z-index: 4; }
+.wp-frame .w-pin::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; }   /* a bigger target */
+/* a touch screen has no pointing: the pins stay see-through, just less so */
+@media (hover: none) { .wp-frame .w-pin { opacity: .75; } }
 .wp-zoom {
   position: absolute; right: 10px; bottom: 10px; z-index: 2; width: 38px; height: 38px; padding: 0; border-radius: 8px;
   display: flex; align-items: center; justify-content: center; color: var(--ink); background: var(--paper);
   border: 2px solid var(--hard); box-shadow: 2px 2px 0 var(--hard); cursor: zoom-in;
 }
-.wp-cap { width: min(100%, 500px); margin: 22px auto 0; }
-.wp-cap-t { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; }
+.wp-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; font-size: 15px; }
+.wp-cap { width: min(100%, 500px); margin: 16px auto 0; }
 .wp-kind {
   font-size: 11px; font-weight: 800; color: var(--on-color); background: var(--blue); padding: 1px 7px; border-radius: 4px;
 }
-.wp-kind.regional { background: var(--hard); }
+.wp-kind.regional { background: var(--ink); color: var(--paper); }
 .wp-kind.still { background: var(--yellow); color: var(--hard); }
 .wp-kind.in_film { background: var(--accent); }
-.wp-nav { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
+.wp-nav { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; }
 .wp-nav button {
   width: 36px; height: 36px; padding: 0; border: 2px solid var(--hard); border-radius: 50%; background: var(--paper);
   color: var(--ink); font-size: 20px; line-height: 1; box-shadow: 2px 2px 0 var(--hard);
 }
 .wp-nav button:hover:not(:disabled) { background: var(--yellow); color: var(--hard); }
 .wp-nav button:disabled { opacity: .3; box-shadow: none; cursor: default; }
-.wp-count { font-family: var(--display); font-size: 12px; color: var(--ink3); min-width: 42px; text-align: center; }
+.wp-count { font-family: var(--display); font-size: 12px; color: var(--ink3); min-width: 52px; text-align: center; }
 .wp-cap p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.75; color: var(--ink2); }
 .wp-cap .w-src { margin-top: 6px; }
 @media (hover: hover) and (pointer: fine) { .wp-hint.swipe { display: none; } }
@@ -1318,7 +1320,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wp-thumb { flex: none; width: 64px; }
   .wp-thumb-art { width: 64px; }
   .wp-thumb.wide, .wp-thumb.wide .wp-thumb-art { width: 104px; }
-  .wp.wide .wp-frame .w-pin { width: 20px; height: 20px; font-size: 10px; box-shadow: 0 0 0 2px var(--w-pin-ring); }
+  .wp.wide .wp-frame .w-pin { width: 22px; height: 22px; font-size: 10px; box-shadow: 0 0 0 2px var(--w-pin-ring); }
   .wp.wide .wp-zoom { width: 30px; height: 30px; right: 6px; bottom: 6px; }
   .wp-panel { order: 3; }
 }
@@ -1348,7 +1350,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wx-h { font-size: 22px; }
   .wp-crop { width: 86px; height: 86px; }
   .wp-frame { box-shadow: 4px 4px 0 var(--hard); }
-  .wp-cap { margin-top: 22px; }
+  .wp-cap { margin-top: 14px; }
   .wp-head h2 { font-size: 24px; }
   .wp-card { padding: 14px 16px; box-shadow: 4px 4px 0 var(--hard); }
   .wp-card-st { width: 86px; height: 86px; }

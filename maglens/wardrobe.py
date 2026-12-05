@@ -419,7 +419,8 @@ def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
             "mag_tags": ep["mag_tags"],
             "character_names": [c["name"] for c in ep["characters"]],
             "character_count": len(ep["characters"]),
-            "poster_count": len(ep["posters"]),
+            "poster_count": sum(p["kind"] != "still" for p in ep["posters"]),
+            "still_count": sum(p["kind"] == "still" for p in ep["posters"]),
             "poster_thumb": next((p["thumb"] for p in ep["posters"] if p["thumb"]), None),
             "look_count": sum(len(c["looks"]) for c in ep["characters"]),
             "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
@@ -687,7 +688,10 @@ def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters:
                 continue
             pins.append({"character": hit[0], "look": hit[1], "item": hit[2], "at": at, "zoom": _clean_zoom(pin.get("zoom"))})
         kind = str(raw.get("kind") or "official").strip()
-        if kind not in POSTER_KINDS:
+        if kind == "character":   # the old kind: a character poster is now a person card's portrait
+            warn(f"海报 {pid}：kind: character 不再用了（角色海报写进人物的 portrait，当人物卡的头像），先当 official")
+            kind = "official"
+        elif kind not in POSTER_KINDS:
             warn(f"海报 {pid}：kind 只能是 {' / '.join(POSTER_KINDS)}，先当 official")
             kind = "official"
         out.append({
@@ -894,7 +898,10 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 face_path = _in_workspace(project_root, cdata["portrait"])
                 face = put_img(face_path, f"face_{cid}", THUMB_EDGE) if face_path else None
                 if not face:
-                    warn(f"{cid}：找不到人物卡的头像 {cdata['portrait']}（要放在工作区里），先不放")
+                    old = "/" not in str(cdata["portrait"])   # the old form named a poster id
+                    warn(f"{cid}：找不到人物卡的头像 {cdata['portrait']}" + (
+                        "（portrait 现在写工作区里的图片路径，比如 assets/<期号>/posters/x.jpg，不再写海报 id）"
+                        if old else "（要放在工作区里）") + "，先不放")
             if looks_out:
                 characters_out.append({
                     "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""),

@@ -56,6 +56,10 @@ posters:
     file: assets/film1/posters/a.jpg
     kind: teaser
     cast: {ann: night}
+  - id: old
+    file: assets/film1/posters/a.jpg
+    kind: character
+    cast: {bob: suit}
   - id: away
     file: ../outside.jpg
     cast: {ann: day}
@@ -87,13 +91,14 @@ def test_posters_pins_and_intros_import(tmp_path):
     """Posters come in with their pins resolved to (character, look, garment); a pin may name a garment of the
     same character's other look; zoom is kept in range; every poster or pin that cannot be used is reported."""
     ep, w_dir, warned = _import(tmp_path)
-    assert [p["id"] for p in ep["posters"]] == ["duo", "odd", "shot"]   # grouped by kind, yaml order within
-    duo, odd, shot = ep["posters"]
+    assert [p["id"] for p in ep["posters"]] == ["duo", "odd", "old", "shot"]   # grouped by kind, yaml order within
+    duo, odd, old, shot = ep["posters"]
     assert [(p["character"], p["look"], p["item"], p["zoom"]) for p in duo["pins"]] == [
         ("ann", "day", 0, 3.0), ("ann", "day", 1, 6.0), ("ann", "night", 0, 2.0), ("bob", "suit", 0, 3.0)]
     assert duo["cast"] == [{"character": "ann", "look": "day"}, {"character": "bob", "look": "suit"}]
     assert shot["kind"] == "still" and shot["pins"] == []                # Bob is not in this still
-    assert odd["kind"] == "official"                                     # an unknown kind falls back
+    assert odd["kind"] == "official" and old["kind"] == "official"       # an unknown kind falls back
+    assert any("old" in w and "character 不再用了" in w for w in warned)    # ...and the old one says where it went
     for word in ("nope", "at", "bob_suit", "kind", "away", "nobody", "重名"):
         assert any(word in w for w in warned), word
     assert any("帽子" in w and "看不到" in w for w in warned)            # a garment no poster has a pin on
@@ -144,7 +149,7 @@ def test_posters_read_back_for_the_page(tmp_path):
     assert len(duo["pins"]) == 4 and duo["pins"][0]["zoom"] == 6.0
     assert ep["characters"][0]["portrait"] is None and ep["characters"][1]["portrait"] == duo["thumb"]
     listed = wardrobe.list_episodes(w_dir)[0]
-    assert listed["poster_count"] == 3 and listed["poster_thumb"] == duo["thumb"]
+    assert listed["poster_count"] == 3 and listed["still_count"] == 1 and listed["poster_thumb"] == duo["thumb"]
 
 
 def test_without_posters_a_look_needs_its_figure(tmp_path):
@@ -191,14 +196,16 @@ characters:
 
 
 def test_what_the_limits_leave_out_is_said(tmp_path):
-    """Garments past the limit, a synopsis too long, and a garment name no file can have (posters or not) are
-    reported, not cut without a word."""
+    """Garments past the limit, a synopsis too long, a garment name no file can have (posters or not) and a
+    portrait written the old way (a poster id) are reported, not cut without a word."""
     items = "".join(f"\n          - {{title: 单品{i}}}" for i in range(10))
     text = (YAML.replace("          - {title: 裙子, id: skirt}", "          - {title: 裙子, id: skirt}" + items)
             .replace("          - {title: 帽子}", '          - {title: 帽子, sticker: "bob hat"}')
-            .replace('synopsis: ["第一段。", "", 5, "第二段。", Note: 第三段]', "synopsis: [一, 二, 三, 四, 五, 六]"))
+            .replace('synopsis: ["第一段。", "", 5, "第二段。", Note: 第三段]', "synopsis: [一, 二, 三, 四, 五, 六]")
+            .replace("portrait: ../outside.jpg", "portrait: duo"))
     ep, _, warned = _import(tmp_path, text)
     assert len(ep["characters"][0]["looks"][0]["annotations"]) == 8
     assert any("ann/day" in w and "只放了 8 件" in w for w in warned)
     assert any("synopsis" in w and "最多 5 段" in w for w in warned)
     assert any("bob/suit" in w and "'bob hat'" in w and "不能用" in w for w in warned)
+    assert any("bob" in w and "不再写海报 id" in w for w in warned)       # the old way of naming a portrait
