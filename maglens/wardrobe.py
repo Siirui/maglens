@@ -767,7 +767,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
 
         characters_out: list[dict[str, Any]] = []
         missing_figs: list[tuple[str, str, Path]] = []        # (character, look, the figure looked for)
-        missing_sts: list[tuple[str, str, str, Path | None]] = []
+        missing_sts: list[tuple[str, str, str, str]] = []      # (character, look, garment, what was looked for)
         for cid_raw, cdata in ep_yaml["characters"].items():
             if not isinstance(cid_raw, str):   # 007: or yes: read as a number / true by yaml
                 warn(f"{cid_raw}：yaml 把这个角色名读成了数字或是非，照原样加上引号再导入，这个角色先跳过")
@@ -821,7 +821,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                         st_png = sticker_png(ann["sticker"])
                         st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png and st_png.is_file() else None
                         if not st_img:
-                            missing_sts.append((cid, lid, ann.get("title", ""), st_png))
+                            missing_sts.append((cid, lid, ann.get("title", ""),
+                                                str(st_png) if st_png else f"（名字 {ann['sticker']!r} 只能用字母、数字、- 和 _）"))
                     anchor = ann.get("anchor")
                     if anchor is None and ann.get("region") and fig_png:
                         anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
@@ -866,9 +867,11 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 warn(f"{cid}/{lid}：缺人物图 {png}，先只在海报上出现（只在海报上的造型写 poster_only: true）")
         else:
             # No poster: the page shows each look on its figure, so a look without one cannot be seen.
-            for cid, lid, png in missing_figs:
-                warn(f"{cid}/{lid}：缺人物图 {png}，这套造型先跳过")
-            gone = {(cid, lid) for cid, lid, _ in missing_figs}
+            looked_for = {(cid, lid): png for cid, lid, png in missing_figs}
+            gone = {(c["id"], lk["id"]) for c in characters_out for lk in c["looks"] if not lk["figure"]}
+            for cid, lid in sorted(gone):
+                why = f"缺人物图 {looked_for[(cid, lid)]}" if (cid, lid) in looked_for else "没有人物图，这一期也没有海报"
+                warn(f"{cid}/{lid}：{why}，这套造型先跳过")
             for c in characters_out:
                 c["looks"] = [lk for lk in c["looks"] if (c["id"], lk["id"]) not in gone]
             for c in [c for c in characters_out if not c["looks"]]:
@@ -893,6 +896,9 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         film = ep_yaml.get("film") or {}
         if film.get("synopsis") is not None and not isinstance(film["synopsis"], (str, list)):
             warn("film.synopsis 要写成几段话（列表），这次先不放")
+        for n, x in enumerate(film.get("synopsis") if isinstance(film.get("synopsis"), list) else [], 1):
+            if not isinstance(x, str):
+                warn(f"film.synopsis 第 {n} 段 yaml 没读成文字（带冒号的话加上引号），这段先不放")
         payload = {
             "slug": slug,
             "issue_no": str(ep_yaml.get("issue_no") or ""),
@@ -933,8 +939,9 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
     if slug in (gone := withdrawn(wardrobe_dir)):
         _write_withdrawn(wardrobe_dir, gone - {slug})   # back on: no longer to be removed online
 
+    shown = _referenced_images(loaded)   # a picture copied for a look that was dropped after all goes too
     for old in list(out_dir.iterdir()):
-        if old.is_file() and old.name != "episode.json" and old.name not in kept_imgs:
+        if old.is_file() and old.name != "episode.json" and old.name not in shown:
             old.unlink(missing_ok=True)
     return loaded
 

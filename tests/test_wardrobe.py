@@ -8,7 +8,7 @@ from maglens import wardrobe
 YAML = """\
 film:
   zh: 某部电影
-  synopsis: ["第一段。", "", 5, "第二段。"]
+  synopsis: ["第一段。", "", 5, "第二段。", Note: 第三段]
 characters:
   ann:
     name: Ann
@@ -98,6 +98,7 @@ def test_posters_pins_and_intros_import(tmp_path):
         assert any(word in w for w in warned), word
     assert any("帽子" in w and "看不到" in w for w in warned)            # a garment no poster has a pin on
     assert any("gone" in w for w in warned)                              # a portrait poster that was not imported
+    assert any("第 3 段" in w for w in warned) and any("第 5 段" in w for w in warned)   # not read as text
     assert any("ann/day" in w and "缺人物图" in w for w in warned)          # not drawn: on the posters only
     assert not any("ann/night" in w and "缺人物图" in w for w in warned)    # poster_only: never has one
     assert not any("缺单品图" in w for w in warned)                         # the posters show the garments
@@ -154,17 +155,26 @@ characters:
     name: Ann
     looks:
       - id: day
-        annotations: [{title: 外套, sticker: ann_coat}]
+        annotations: [{title: 外套, sticker: ann_coat}, {title: 帽子, sticker: "ann hat"}]
       - id: night
         annotations: [{title: 裙子, sticker: ann_skirt}]
+      - id: set
+        poster_only: true
+        annotations: [{title: 戏服}]
 """
     proj = tmp_path / "hd"
     stickers = proj / "out" / "film1" / "stickers"
     stickers.mkdir(parents=True)
     Image.new("RGBA", (300, 900), (140, 80, 50, 255)).save(stickers / "figure_ann_day.png")
-    ep, _, warned = _import(tmp_path, text)
+    Image.new("RGBA", (200, 200), (10, 80, 50, 255)).save(stickers / "ann_skirt.png")
+    ep, w_dir, warned = _import(tmp_path, text)
     assert [lk["id"] for lk in ep["characters"][0]["looks"]] == ["day"]
     assert any("ann/night" in w and "缺人物图" in w and "跳过" in w for w in warned)
+    assert any("ann/set" in w and "没有海报" in w and "跳过" in w for w in warned)   # poster_only, but no poster
     assert any("ann_coat" in w and "缺单品图" in w for w in warned)
+    assert any("ann hat" in w and "只能用" in w for w in warned)            # a name no file can have
     assert not any("ann_skirt" in w for w in warned)                     # its look is gone anyway
+    # ...and so is the garment picture copied for it: nothing the page cannot show is exported
+    on_disk = {f.name for f in (w_dir / "film1").iterdir()}
+    assert on_disk == {"episode.json", ep["characters"][0]["looks"][0]["figure"]}
     assert ep["film"]["synopsis"] == ["一段话写成一个字符串。"] and ep["posters"] == []
