@@ -161,6 +161,9 @@ characters:
       - id: set
         poster_only: true
         annotations: [{title: 戏服}]
+      - id: odd
+        figure: "Ann Odd"
+        annotations: [{title: 披肩}]
 """
     proj = tmp_path / "hd"
     stickers = proj / "out" / "film1" / "stickers"
@@ -171,6 +174,9 @@ characters:
     assert [lk["id"] for lk in ep["characters"][0]["looks"]] == ["day"]
     assert any("ann/night" in w and "缺人物图" in w and "跳过" in w for w in warned)
     assert any("ann/set" in w and "没有海报" in w and "跳过" in w for w in warned)   # poster_only, but no poster
+    assert any("ann/odd" in w and "'Ann Odd'" in w and "不能用" in w for w in warned)  # a figure name no file has
+    order = [w.split("：")[0] for w in warned if "这套造型先跳过" in w]
+    assert order == ["ann/night", "ann/set", "ann/odd"]                  # in yaml order
     assert any("ann_coat" in w and "缺单品图" in w for w in warned)
     assert any("ann hat" in w and "只能用" in w for w in warned)            # a name no file can have
     assert not any("ann_skirt" in w for w in warned)                     # its look is gone anyway
@@ -178,3 +184,17 @@ characters:
     on_disk = {f.name for f in (w_dir / "film1").iterdir()}
     assert on_disk == {"episode.json", ep["characters"][0]["looks"][0]["figure"]}
     assert ep["film"]["synopsis"] == ["一段话写成一个字符串。"] and ep["posters"] == []
+
+
+def test_what_the_limits_leave_out_is_said(tmp_path):
+    """Garments past the limit, a synopsis too long, and a garment name no file can have (posters or not) are
+    reported, not cut without a word."""
+    items = "".join(f"\n          - {{title: 单品{i}}}" for i in range(10))
+    text = (YAML.replace("          - {title: 裙子, id: skirt}", "          - {title: 裙子, id: skirt}" + items)
+            .replace("          - {title: 帽子}", '          - {title: 帽子, sticker: "bob hat"}')
+            .replace('synopsis: ["第一段。", "", 5, "第二段。", Note: 第三段]', "synopsis: [一, 二, 三, 四, 五, 六]"))
+    ep, _, warned = _import(tmp_path, text)
+    assert len(ep["characters"][0]["looks"][0]["annotations"]) == 8
+    assert any("ann/day" in w and "只放了 8 件" in w for w in warned)
+    assert any("synopsis" in w and "最多 5 段" in w for w in warned)
+    assert any("bob/suit" in w and "'bob hat'" in w and "不能用" in w for w in warned)

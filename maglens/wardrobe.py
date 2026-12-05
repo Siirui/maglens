@@ -45,6 +45,7 @@ MAX_LOOKS = 8
 MAX_ITEMS = 8
 MAX_POSTERS = 20
 MAX_PINS = 16
+MAX_PARAGRAPHS, PARAGRAPH_LEN = 5, 200   # the film synopsis
 DEFAULT_ZOOM = 3.0
 THUMB_EDGE = 640          # a poster's small picture: the poster rail and the catalog card
 POSTER_KINDS = ("official", "character", "in_film")   # the rail shows them in this order, yaml order within a kind
@@ -359,7 +360,7 @@ def _load_meta(meta_path: Path, ep_dir: Path, slug: str) -> dict[str, Any] | Non
     for ch in characters:
         if ch["portrait"] not in with_picture:
             ch["portrait"] = None
-    synopsis = [_text(x, 200) for x in _paragraphs(film_raw.get("synopsis")) if x.strip()][:5]
+    synopsis = [_text(x, PARAGRAPH_LEN) for x in _paragraphs(film_raw.get("synopsis")) if x.strip()][:MAX_PARAGRAPHS]
 
     valid_tags = set(mag_tags_mod.TAGS)
     mag_tags = [str(t).strip() for t in (raw.get("mag_tags") or []) if str(t).strip() in valid_tags][:6]
@@ -691,14 +692,42 @@ def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters:
     return out
 
 
+def _report_left_out(payload: dict[str, Any], loaded: dict[str, Any], warn: Callable[[str], None]) -> None:
+    """Name what the episode as readers get it lost against what was imported: past a limit, or failing a check.
+    (Its pictures are not kept: an import leaves only the pictures the page can show.)"""
+    kept = {c["id"]: {lk["id"]: lk for lk in c["looks"]} for c in loaded["characters"]}
+    for c in payload["characters"]:
+        if c["id"] not in kept:
+            warn(f"{c['id']}：导入后没通过检查，这个角色没放进去")
+            continue
+        for lk in c["looks"]:
+            got = kept[c["id"]].get(lk["id"])
+            if not got:
+                warn(f"{c['id']}/{lk['id']}：没放进去（每个角色最多 {MAX_LOOKS} 套，或没通过检查）")
+            elif len(got["annotations"]) < len(lk["annotations"]):
+                warn(f"{c['id']}/{lk['id']}：只放了 {len(got['annotations'])} 件单品"
+                     f"（{len(lk['annotations'])} 件里，最多 {MAX_ITEMS} 件，或有的没写名字）")
+    posters = {p["id"]: p for p in loaded["posters"]}
+    for p in payload["posters"]:
+        if p["id"] not in posters:
+            warn(f"海报 {p['id']}：没放进去（最多 {MAX_POSTERS} 张，或没通过检查）")
+        elif len(posters[p["id"]]["pins"]) < len(p["pins"]):
+            warn(f"海报 {p['id']}：只放了 {len(posters[p['id']]['pins'])} 个圆点（最多 {MAX_PINS} 个）")
+    paras = [x for x in payload["film"]["synopsis"] if x.strip()]
+    if len(paras) > MAX_PARAGRAPHS or any(len(x.strip()) > PARAGRAPH_LEN for x in paras):
+        warn(f"film.synopsis 最多 {MAX_PARAGRAPHS} 段、每段 {PARAGRAPH_LEN} 个字，多出来的没放进去")
+
+
 def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None = None,
                    warn: Callable[[str], None] = print) -> dict[str, Any]:
     """Import an episode from a hand-drawn workspace (`episodes/<slug>/episode.yaml`) into `<wardrobe_dir>/<slug>/`.
 
     Images come from `<workspace>/out/<slug>/stickers/<name>.png` (cut-outs), `.../raw/nano_banana/` (scenes) and
     the poster files the yaml names. A look marked `draft: true`, or with neither a figure nor a garment, is
-    skipped; a missing figure or garment drawing only leaves it without that picture (the posters show the
-    clothes). Each is reported through `warn`, and so is a garment no poster has a pin on: the site cannot show it.
+    skipped. With posters, a missing figure or garment drawing only leaves it without that picture (the posters
+    show the clothes); without any, the page shows each look on its figure, so a look with none is skipped and a
+    missing garment drawing is reported. Each is reported through `warn`, and so is a garment no poster has a pin
+    on, and anything the checks or the limits left out. Only the pictures the page can show are kept.
     """
     import yaml
 
@@ -740,6 +769,9 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             kept_imgs.add(name)
         return name
 
+    def bad_name(name: Any) -> str:
+        return f"图的名字 {str(name)!r} 不能用（只能用字母、数字、- 和 _，最长 64 个字）"
+
     def sticker_png(name: Any) -> Path | None:
         n = str(name or "").strip()
         return stickers_dir / f"{n}.png" if re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", n) else None
@@ -766,8 +798,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 warn(f"缺场景图：{raw_dir / f'scene_{sc_id}.png'}")
 
         characters_out: list[dict[str, Any]] = []
-        missing_figs: list[tuple[str, str, Path]] = []        # (character, look, the figure looked for)
-        missing_sts: list[tuple[str, str, str, str]] = []      # (character, look, garment, what was looked for)
+        missing_figs: list[tuple[str, str, str]] = []           # (character, look, what is wrong)
+        missing_sts: list[tuple[str, str, str, str, bool]] = []  # (character, look, garment, what is wrong, a bad name)
         for cid_raw, cdata in ep_yaml["characters"].items():
             if not isinstance(cid_raw, str):   # 007: or yes: read as a number / true by yaml
                 warn(f"{cid_raw}：yaml 把这个角色名读成了数字或是非，照原样加上引号再导入，这个角色先跳过")
@@ -805,13 +837,14 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                     continue
                 # A figure of its own is optional: the posters show the look (poster_only: it never gets one).
                 poster_only = bool(look.get("poster_only"))
-                fig_png = None if poster_only else sticker_png(look.get("figure") or f"figure_{cid_raw.strip()}_{lid_raw}")
+                fig_name = None if poster_only else str(look.get("figure") or f"figure_{cid_raw.strip()}_{lid_raw}")
+                fig_png = sticker_png(fig_name) if fig_name else None
                 fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
                 if not fig_img and not any(isinstance(a, dict) and a.get("title") for a in look.get("annotations") or []):
                     warn(f"{cid}/{lid}：没有人物图，也没有单品，这套造型先跳过")
                     continue
-                if fig_png and not fig_img:
-                    missing_figs.append((cid, lid, fig_png))
+                if fig_name and not fig_img:
+                    missing_figs.append((cid, lid, f"缺人物图 {fig_png}" if fig_png else bad_name(fig_name)))
                 anns_out: list[dict[str, Any]] = []
                 for ann in look.get("annotations") or []:
                     if not isinstance(ann, dict):
@@ -822,7 +855,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                         st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png and st_png.is_file() else None
                         if not st_img:
                             missing_sts.append((cid, lid, ann.get("title", ""),
-                                                str(st_png) if st_png else f"（名字 {ann['sticker']!r} 只能用字母、数字、- 和 _）"))
+                                                f"缺单品图 {st_png}" if st_png else bad_name(ann["sticker"]), not st_png))
                     anchor = ann.get("anchor")
                     if anchor is None and ann.get("region") and fig_png:
                         anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
@@ -863,23 +896,25 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         posters_out.sort(key=lambda p: POSTER_KINDS.index(p["kind"]))
         if posters_out:
             # The posters show the clothes: a missing drawing is only worth a word (a misspelt name, say).
-            for cid, lid, png in missing_figs:
-                warn(f"{cid}/{lid}：缺人物图 {png}，先只在海报上出现（只在海报上的造型写 poster_only: true）")
+            for cid, lid, why in missing_figs:
+                warn(f"{cid}/{lid}：{why}，先只在海报上出现（只在海报上的造型写 poster_only: true）")
+            for cid, lid, title, why, bad in missing_sts:
+                if bad:
+                    warn(f"{cid}/{lid}：「{title}」{why}")
         else:
             # No poster: the page shows each look on its figure, so a look without one cannot be seen.
-            looked_for = {(cid, lid): png for cid, lid, png in missing_figs}
-            gone = {(c["id"], lk["id"]) for c in characters_out for lk in c["looks"] if not lk["figure"]}
-            for cid, lid in sorted(gone):
-                why = f"缺人物图 {looked_for[(cid, lid)]}" if (cid, lid) in looked_for else "没有人物图，这一期也没有海报"
-                warn(f"{cid}/{lid}：{why}，这套造型先跳过")
+            what = {(cid, lid): why for cid, lid, why in missing_figs}
+            gone = [(c["id"], lk["id"]) for c in characters_out for lk in c["looks"] if not lk["figure"]]
+            for cid, lid in gone:
+                warn(f"{cid}/{lid}：{what.get((cid, lid), '没有人物图，这一期也没有海报')}，这套造型先跳过")
             for c in characters_out:
                 c["looks"] = [lk for lk in c["looks"] if (c["id"], lk["id"]) not in gone]
             for c in [c for c in characters_out if not c["looks"]]:
                 warn(f"{c['id']}：没有可导入的造型，这个角色先不出现")
             characters_out = [c for c in characters_out if c["looks"]]
-            for cid, lid, title, png in missing_sts:
+            for cid, lid, title, why, _ in missing_sts:
                 if (cid, lid) not in gone:
-                    warn(f"{cid}/{lid}：「{title}」缺单品图 {png}")
+                    warn(f"{cid}/{lid}：「{title}」{why}")
         for c in characters_out:
             if c["portrait"] and not any(p["id"] == str(c["portrait"]).strip().lower() for p in posters_out):
                 warn(f"{c['id']}：portrait 写的海报 {c['portrait']} 没导入，人物卡先不放头像")
@@ -919,6 +954,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         # Check the new episode as readers would get it before it replaces the old one.
         tmp_meta.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         loaded = _load_meta(tmp_meta, out_dir, slug)
+        if loaded:
+            _report_left_out(payload, loaded, warn)
         if not loaded:
             why = "没有中文片名" if not _text(payload["film"].get("zh"), 60) else "没有一套能用的造型"
             raise ValueError(f"导入失败（{why}）：{slug}" + ("，之前导入的那一份没动" if before else ""))
