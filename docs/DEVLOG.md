@@ -4,7 +4,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，232 个测试通过（`feat/wardrobe` 分支 275 个）（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py` 与日潮速报权限测试），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，232 个测试通过（`feat/wardrobe` 分支 286 个）（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py` 与日潮速报权限测试），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：13 本 POPEYE（2026.12 是 11-18 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：6 个系列 65 期全部翻完（2026-11-18），10,388 页里翻好 10,387 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 13 期 2,301 页；BRUTUS 17 期 2,041 页；2nd 5 期 985 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 11 期 2,700 页 |
 | 翻译花费 | Haiku，数据库里各页花费合计按标价约 $108，实际计入 Claude 订阅额度 |
@@ -406,8 +406,8 @@ deploy/sync.sh ubuntu@服务器IP
      - 没放的：《Lancer》里 Rick 演反派 Caleb 的流苏麂皮夹克（又是一件棕色皮的）、Cliff 穿黄色 Lions T 恤的宣传照（查不到这场在不在正片里）、Rick 最后在门口的针织 Polo（太暗）。
    - **单品说明**：这几套网上找不到细的考据，只写照片里看得见的（颜色、版型、怎么穿），出处就是那张照片（「剧照」）；Sharon 派对装的黄色和 Go-Go 靴仍引 The Art of Costume。
    - **现在**：15 张图（正式海报 2、剧照 9、片中片海报 4），Rick 10 套、Cliff 4 套、Sharon 3 套。皮的只剩双人海报（Rick 焦糖皮夹克）和宣传照（橙色皮西装）。
-   - **代码**：每个角色最多 8 套造型放到 12 套（造型只从图上的圆点进去，多几套不占地方；Rick 现在 10 套）；出处的站名加了 TMDB 和 FILMGRAB。测试加了出处站名的 21 个情况和每人 12 套上限的测试，共 275 个。
-   - review 查出、已修：出处站名只认整个域名，image.tmdb.org 会写成「image」；改成子域名算它所在的站（image.tmdb.org 是 TMDB、finance.yahoo.com 是 Yahoo），不认识的站不再猜名字、直接写域名（digital.copcomm.com、someblog.wordpress.com；原来取第一段，会写成「digital」，猜站名又会在博客平台、gov.uk、IP 地址上写错）；地址坏掉（http://[abc）时不写出处、不报错；news.yahoo.com 原来一律写成「IndieWire / Yahoo」，可 Yahoo 转载很多家的文章，现在只写「Yahoo」，真是 IndieWire 的那一条在 yaml 里自己写 `source_label`。
+   - **代码**：每个角色最多 8 套造型放到 12 套（造型只从图上的圆点进去，多几套不占地方；Rick 现在 10 套）；出处的站名加了 TMDB 和 FILMGRAB。测试加了出处站名的 28 个情况、出处链接要有站名的 4 个情况和每人 12 套上限的测试，共 286 个。
+   - review 查出、已修：出处站名只认整个域名，image.tmdb.org 会写成「image」；改成子域名算它所在的站（image.tmdb.org 是 TMDB、finance.yahoo.com 是 Yahoo），不认识的站不再猜名字、直接写域名（digital.copcomm.com、someblog.wordpress.com；最早取第一段会写成「digital」，中间一版改成猜站名，又会在博客平台、gov.uk、IP 地址上猜错）：开头的 www.、m.、amp. 去掉，xn-- 开头的写回原来的文字，太长时从前面去掉子域名、不从中间截断（只剩站名时整个写出来），手机上出处太长会换行；地址坏掉或者没有站名（http://[abc、http://）时连链接一起不放，不再留一个点了去不了哪儿的「原文」；news.yahoo.com 原来一律写成「IndieWire / Yahoo」，可 Yahoo 转载很多家的文章，现在只写「Yahoo」，真是 IndieWire 的那一条在 yaml 里自己写 `source_label`。
    - **检查**：全部 56 个圆点（新加 25 个）画回图上逐张看过（派对那张两点太挨着、《Bounty Law》的衬衫点在手上，改了）；1280、375、360（深色）截图看过 6 张新图并点开单品，没有脚本错误和横向溢出。
 
 ## 已知问题
