@@ -272,13 +272,10 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     ("https://1.2.3.4/a", "1.2.3.4"),
     ("http://", ""),
     ("http://[abc/x", ""),
-    ("https://m.someblog.com/a", "someblog.com"),
-    ("https://amp.someblog.com/a", "someblog.com"),
-    ("https://www2.someblog.com/a", "someblog.com"),
-    ("https://m.com/a", "m.com"),
-    ("https://xn--eckwd4c7c.xn--zckzah/a", "ドメイン.テスト"),
-    ("https://images.cdn.someverylongpublication-archive.com/x", "cdn.someverylongpublication-archive.com"),
-    ("https://a.b.someverylongpublication-archive-of-costumes.com/x", "someverylongpublication-archive-of-costumes.com"),
+    ("https://m.someblog.com/a", "m.someblog.com"),        # as written: no guessing what to drop
+    ("https://www.co.uk/a", "co.uk"),
+    ("https://averylongblogname-about-costumes1.wordpress.com/a", "averylongblogname-about-costumes1.wordpress.com"),
+    ("https://www.xn--80ak6aa92e.com/", "xn--80ak6aa92e.com"),   # not decoded into look-alike letters
     ("https://www.bbc.co.uk/a", "bbc.co.uk"),
     ("https://example.org/a", "example.org"),
     ("https://localhost/a", "localhost"),
@@ -305,6 +302,11 @@ def test_a_character_keeps_twelve_looks_and_says_so_past_that(tmp_path):
     ("http://", ""),                 # no site: no link to nowhere
     ("http://[abc/x", ""),
     ("javascript:alert(1)", ""),
+    ("http://./", ""),
+    ("http://a b.com/", ""),
+    ("http://ドメイン.テスト/a", "http://ドメイン.テスト/a"),
+    ("http://[::1]/x", "http://[::1]/x"),
+    ("https://www.bbc.co.uk./a", "https://www.bbc.co.uk./a"),
 ])
 def test_a_source_link_needs_a_site(raw, kept):
     assert wardrobe._clean_url(raw) == kept

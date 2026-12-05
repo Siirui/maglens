@@ -102,9 +102,11 @@ def _clean_url(raw: Any) -> str:
     if not (url and HTTP_RE.match(url)):
         return ""
     try:
-        return url if urlparse(url).hostname else ""   # http:// alone or http://[abc goes nowhere: no link
-    except ValueError:
+        host = urlparse(url).hostname or ""
+    except ValueError:   # http://[abc
         return ""
+    # a link needs a site: a name (any script) or an IPv6 address, not http://, http://./ or "a b.com"
+    return url if re.fullmatch(r"[\w-]+(?:\.[\w-]+)*\.?|[0-9a-f.]*:[0-9a-f:.]*", host) else ""
 
 
 # Sites a garment note or a picture comes from, by domain; a subdomain counts as its site (image.tmdb.org is
@@ -140,17 +142,9 @@ def _source_label(url: str, explicit: Any = "") -> str:
         label = KNOWN_SOURCES.get(".".join(parts[i:]))
         if label:
             return label
-    # A site we don't know: its domain as it is. Guessing a name from it goes wrong on blog hosts
-    # (someblog.wordpress.com), country domains (gov.uk) and bare addresses.
-    if len(parts) > 2 and re.fullmatch(r"www\d*|m|amp", parts[0]):   # the same site as without it
-        parts = parts[1:]
-    try:
-        parts = [x.encode("ascii").decode("idna") if x.startswith("xn--") else x for x in parts]
-    except UnicodeError:
-        pass
-    while len(parts) > 2 and len(".".join(parts)) > 40:   # too long: drop subdomains, never cut a word
-        parts = parts[1:]
-    return ".".join(parts)
+    # A site we don't know: its domain as written, only without "www.". No shortening or decoding: dropping
+    # subdomains lands on co.uk or wordpress.com, and decoding xn-- shows look-alike letters.
+    return host.removeprefix("www.")
 
 
 def _clean_anchor(raw: Any) -> list[float] | None:
