@@ -2048,7 +2048,7 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
         "    person_desc: SECRET PERSON PROMPT\n"
         "    actor: 某演员\n"
         "    intro: 过气的西部片明星。\n"
-        "    portrait: duo\n"
+        "    portrait: assets/ouatih/posters/p1.jpg\n"
         "    looks:\n"
         "      - id: musso\n"
         "        figure: figure_rick\n"
@@ -2167,11 +2167,13 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
         r_img = client.get(f"/api/wardrobe/ouatih/img/{cover_name}")
         assert r_img.status_code == 200 and r_img.headers["content-type"] == "image/webp"
         assert "private" in r_img.headers["cache-control"]
-        # the posters, with their pins, and the person card that uses one as its picture
+        # the posters, with their pins, and the person card's own picture (its name only, never the workspace path)
         poster = body["posters"][0]
         assert poster["poster"] == poster_name and poster["pins"][0]["character"] == "rick" and "file" not in poster
-        assert body["characters"][0]["intro"] == "过气的西部片明星。" and body["characters"][0]["portrait"] == "duo"
+        face = body["characters"][0]["portrait"]
+        assert body["characters"][0]["intro"] == "过气的西部片明星。" and face.startswith("face_rick")
         assert client.get(f"/api/wardrobe/ouatih/img/{poster_name}").status_code == 200
+        assert client.get(f"/api/wardrobe/ouatih/img/{face}").status_code == 200
         assert listed["poster_count"] == 1
 
     for bad in ("/api/wardrobe/nope", "/api/wardrobe/BAD!",

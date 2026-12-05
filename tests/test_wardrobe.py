@@ -15,7 +15,7 @@ characters:
     actor: 某演员
     intro: 介绍一下 Ann。
     style_line: 一句话说穿搭
-    portrait: ann_face
+    portrait: assets/film1/posters/b.jpg
     looks:
       - id: day
         annotations:
@@ -27,7 +27,7 @@ characters:
           - {title: 墨镜, sticker: ann_shades}
   bob:
     name: Bob
-    portrait: gone
+    portrait: ../outside.jpg
     looks:
       - id: suit
         annotations:
@@ -47,9 +47,9 @@ posters:
       - {item: bob_suit, at: [0.7, 0.4], zoom: big}
       - {item: nope, at: [0.5, 0.5]}
       - {item: ann_coat, at: [1.5, 0.5]}
-  - id: ann_face
+  - id: shot
     file: assets/film1/posters/b.jpg
-    kind: character
+    kind: still
     cast: {ann: day}
     pins: [{item: bob_suit, at: [0.5, 0.5]}]
   - id: odd
@@ -87,17 +87,17 @@ def test_posters_pins_and_intros_import(tmp_path):
     """Posters come in with their pins resolved to (character, look, garment); a pin may name a garment of the
     same character's other look; zoom is kept in range; every poster or pin that cannot be used is reported."""
     ep, w_dir, warned = _import(tmp_path)
-    assert [p["id"] for p in ep["posters"]] == ["duo", "odd", "ann_face"]   # grouped by kind, yaml order within
-    duo, odd, face = ep["posters"]
+    assert [p["id"] for p in ep["posters"]] == ["duo", "odd", "shot"]   # grouped by kind, yaml order within
+    duo, odd, shot = ep["posters"]
     assert [(p["character"], p["look"], p["item"], p["zoom"]) for p in duo["pins"]] == [
         ("ann", "day", 0, 3.0), ("ann", "day", 1, 6.0), ("ann", "night", 0, 2.0), ("bob", "suit", 0, 3.0)]
     assert duo["cast"] == [{"character": "ann", "look": "day"}, {"character": "bob", "look": "suit"}]
-    assert face["kind"] == "character" and face["pins"] == []            # Bob is not on this poster
+    assert shot["kind"] == "still" and shot["pins"] == []                # Bob is not in this still
     assert odd["kind"] == "official"                                     # an unknown kind falls back
     for word in ("nope", "at", "bob_suit", "kind", "away", "nobody", "重名"):
         assert any(word in w for w in warned), word
     assert any("帽子" in w and "看不到" in w for w in warned)            # a garment no poster has a pin on
-    assert any("gone" in w for w in warned)                              # a portrait poster that was not imported
+    assert any("bob" in w and "头像" in w for w in warned)               # a portrait outside the workspace
     assert any("第 3 段" in w for w in warned) and any("第 5 段" in w for w in warned)   # not read as text
     assert any("ann/day" in w and "缺人物图" in w for w in warned)          # not drawn: on the posters only
     assert not any("ann/night" in w and "缺人物图" in w for w in warned)    # poster_only: never has one
@@ -107,7 +107,11 @@ def test_posters_pins_and_intros_import(tmp_path):
     ann, bob = ep["characters"]
     assert [lk["id"] for lk in ann["looks"]] == ["day", "night"] and ann["looks"][0]["figure"] is None
     assert all(a["sticker"] is None for lk in ann["looks"] for a in lk["annotations"])
-    assert ann["actor"] == "某演员" and ann["intro"] == "介绍一下 Ann。" and ann["portrait"] == "ann_face"
+    assert ann["actor"] == "某演员" and ann["intro"] == "介绍一下 Ann。" and bob["portrait"] is None
+    # the person card's picture is its own small WebP, kept by the cleanup like the posters
+    assert ann["portrait"].startswith("face_ann")
+    with Image.open(w_dir / "film1" / ann["portrait"]) as im:
+        assert im.size == (300, 600)
     assert ep["film"]["synopsis"] == ["第一段。", "第二段。"]
 
     # The pictures: the poster (long edge at most 1600) and a small one for the rail (640); no drawing yet.
@@ -121,7 +125,7 @@ def test_posters_pins_and_intros_import(tmp_path):
 
 
 def test_posters_read_back_for_the_page(tmp_path):
-    """What the page gets: posters with their sizes, intros, a portrait only when its poster is there, pins only
+    """What the page gets: posters with their sizes, intros, a portrait only when its picture is there, pins only
     on garments of characters on that poster, and zoom kept in range even if episode.json says otherwise."""
     _, w_dir, _ = _import(tmp_path)
     meta = json.loads((w_dir / "film1" / "episode.json").read_text(encoding="utf-8"))
@@ -130,7 +134,7 @@ def test_posters_read_back_for_the_page(tmp_path):
     duo["pins"][0]["zoom"] = 50
     duo["pins"].append({"character": "carl", "look": "day", "item": 0, "at": [0.5, 0.5]})
     duo["pins"].append({"character": "ann", "look": "day", "item": 9, "at": [0.5, 0.5]})
-    meta["characters"][1]["portrait"] = "ann_face"            # someone else's poster is still a poster
+    meta["characters"][1]["portrait"] = duo["thumb"]          # any picture of the episode will do
     meta["characters"][0]["portrait"] = "../../etc"
     (w_dir / "film1" / "episode.json").write_text(json.dumps(meta), encoding="utf-8")
 
@@ -138,7 +142,7 @@ def test_posters_read_back_for_the_page(tmp_path):
     duo = ep["posters"][0]
     assert "file" not in duo and duo["poster_size"] == [800, 1600] and duo["source_label"] == "IMP Awards"
     assert len(duo["pins"]) == 4 and duo["pins"][0]["zoom"] == 6.0
-    assert ep["characters"][0]["portrait"] is None and ep["characters"][1]["portrait"] == "ann_face"
+    assert ep["characters"][0]["portrait"] is None and ep["characters"][1]["portrait"] == duo["thumb"]
     listed = wardrobe.list_episodes(w_dir)[0]
     assert listed["poster_count"] == 3 and listed["poster_thumb"] == duo["thumb"]
 

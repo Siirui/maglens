@@ -43,12 +43,12 @@ WEBP_MAX_EDGE = 1600
 WEBP_QUALITY = 86
 MAX_LOOKS = 8
 MAX_ITEMS = 8
-MAX_POSTERS = 20
+MAX_POSTERS = 30
 MAX_PINS = 16
 MAX_PARAGRAPHS, PARAGRAPH_LEN = 5, 200   # the film synopsis
 DEFAULT_ZOOM = 3.0
 THUMB_EDGE = 640          # a poster's small picture: the poster rail and the catalog card
-POSTER_KINDS = ("official", "character", "in_film")   # the rail shows them in this order, yaml order within a kind
+POSTER_KINDS = ("official", "regional", "still", "in_film")   # the rail shows them in this order, yaml order within
 ITEM_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
 # Where a garment sits on a head-to-toe figure (fraction of the figure's height), for pins given as a body
@@ -116,6 +116,7 @@ def _source_label(url: str, explicit: Any = "") -> str:
         "wmagazine.com": "W Magazine",
         "theartofcostume.com": "The Art of Costume",
         "impawards.com": "IMP Awards",
+        "screenmusings.org": "Screenmusings",
         "news.yahoo.com": "IndieWire / Yahoo",
         "yahoo.com": "Yahoo",
         "indiewire.com": "IndieWire",
@@ -234,7 +235,7 @@ def _clean_character(raw: Any, ep_dir: Path) -> dict[str, Any] | None:
         "id": cid, "name": name, "zh_role": _text(raw.get("zh_role"), 60),
         "actor": _text(raw.get("actor"), 40), "intro": _text(raw.get("intro"), 200),
         "style_line": _text(raw.get("style_line"), 80),
-        "portrait": str(raw.get("portrait") or "").strip().lower() or None,   # a poster id, checked once posters are in
+        "portrait": _img_info(ep_dir, raw.get("portrait"))[0],   # the person card's picture
         "looks": looks,
     }
 
@@ -356,10 +357,6 @@ def _load_meta(meta_path: Path, ep_dir: Path, slug: str) -> dict[str, Any] | Non
         if len(posters) >= MAX_POSTERS:
             break
     posters.sort(key=lambda p: POSTER_KINDS.index(p["kind"]))
-    with_picture = {p["id"] for p in posters if p["thumb"] or p["poster"]}
-    for ch in characters:
-        if ch["portrait"] not in with_picture:
-            ch["portrait"] = None
     synopsis = [_text(x, PARAGRAPH_LEN) for x in _paragraphs(film_raw.get("synopsis")) if x.strip()][:MAX_PARAGRAPHS]
 
     valid_tags = set(mag_tags_mod.TAGS)
@@ -448,6 +445,8 @@ def _referenced_images(ep: dict[str, Any]) -> set[str]:
     if ep.get("scene") and ep["scene"].get("image"):
         refs.add(ep["scene"]["image"])
     for ch in ep.get("characters") or []:
+        if ch.get("portrait"):
+            refs.add(ch["portrait"])
         for look in ch.get("looks") or []:
             if look.get("figure"):
                 refs.add(look["figure"])
@@ -619,6 +618,14 @@ def _region_anchor(fig_path: Path, region: str, side: str = "center") -> list[fl
     return _clean_anchor([x, y_frac])
 
 
+def _in_workspace(root: Path, rel: Any) -> Path | None:
+    """A file the yaml names, relative to the workspace, if it is there and inside it."""
+    if not isinstance(rel, str) or not rel.strip():
+        return None
+    path = (root / rel.strip()).resolve()
+    return path if path.is_relative_to(root.resolve()) and path.is_file() else None
+
+
 def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters: list[dict[str, Any]],
                     put_img: Callable[..., str | None], warn: Callable[[str], None]) -> list[dict[str, Any]]:
     """The episode's posters: the poster file (inside the workspace), the drawing film_gen.py made from it
@@ -637,10 +644,9 @@ def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters:
         if any(p["id"] == pid for p in out):
             warn(f"海报 {pid}：和前面的海报重名，先跳过")
             continue
-        poster_path = (root / str(raw.get("file") or "")).resolve() if raw.get("file") else None
-        if poster_path and (not poster_path.is_relative_to(root) or not poster_path.is_file()):
+        poster_path = _in_workspace(root, raw.get("file"))
+        if raw.get("file") and not poster_path:
             warn(f"海报 {pid}：找不到海报文件 {raw.get('file')}（要放在工作区里）")
-            poster_path = None
         drawing_path = root / "out" / slug / "posters" / f"{pid}.png"
         poster_img = put_img(poster_path, f"poster_{pid}") if poster_path else None
         drawing_img = put_img(drawing_path, f"draw_{pid}")
@@ -682,7 +688,7 @@ def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters:
             pins.append({"character": hit[0], "look": hit[1], "item": hit[2], "at": at, "zoom": _clean_zoom(pin.get("zoom"))})
         kind = str(raw.get("kind") or "official").strip()
         if kind not in POSTER_KINDS:
-            warn(f"海报 {pid}：kind 只能是 official、character 或 in_film，先当 official")
+            warn(f"海报 {pid}：kind 只能是 {' / '.join(POSTER_KINDS)}，先当 official")
             kind = "official"
         out.append({
             "id": pid, "label": str(raw.get("label") or ""), "kind": kind, "note": str(raw.get("note") or ""),
@@ -883,11 +889,17 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                     "story_note": look.get("story_note"),
                     "how_to_wear": look.get("how_to_wear", {}),
                 })
+            face = None
+            if cdata.get("portrait"):   # the person card's picture: a file in the workspace (a character poster)
+                face_path = _in_workspace(project_root, cdata["portrait"])
+                face = put_img(face_path, f"face_{cid}", THUMB_EDGE) if face_path else None
+                if not face:
+                    warn(f"{cid}：找不到人物卡的头像 {cdata['portrait']}（要放在工作区里），先不放")
             if looks_out:
                 characters_out.append({
                     "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""),
                     "actor": cdata.get("actor", ""), "intro": cdata.get("intro", ""),
-                    "style_line": cdata.get("style_line", ""), "portrait": cdata.get("portrait"), "looks": looks_out,
+                    "style_line": cdata.get("style_line", ""), "portrait": face, "looks": looks_out,
                 })
             else:
                 warn(f"{cid}：没有可导入的造型，这个角色先不出现")
@@ -915,9 +927,6 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             for cid, lid, title, why, _ in missing_sts:
                 if (cid, lid) not in gone:
                     warn(f"{cid}/{lid}：「{title}」{why}")
-        for c in characters_out:
-            if c["portrait"] and not any(p["id"] == str(c["portrait"]).strip().lower() for p in posters_out):
-                warn(f"{c['id']}：portrait 写的海报 {c['portrait']} 没导入，人物卡先不放头像")
         if posters_out:   # the page shows garments through the pins on posters: one with no pin is not seen
             pinned = {(p["character"], p["look"], p["item"]) for b in posters_out for p in b["pins"]}
             for c in characters_out:
