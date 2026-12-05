@@ -2211,7 +2211,6 @@ function renderWardrobeEpisode(ep, episodes) {
   renderWardrobePoster(ep);
   $("#w-body .wp-rail")?.addEventListener("scroll", wardrobeRailEnds, { passive: true });
   wardrobeRailEnds();
-  document.fonts?.ready.then(() => { wardrobeRailEnds(); wardrobeStick(); });   // labels can wrap once the fonts are in
 
   $("#w-archive").innerHTML = episodes.length > 1 ? `<section class="narch">
     <div class="narch-head">往期电影衣橱 · 共 ${episodes.length} 期</div>
@@ -2298,8 +2297,8 @@ function renderWardrobePanel(ep, fade = false) {
   const c = b.cast.find(x => x.character === WD.who) || b.cast[0];
   const { ch, look } = wardrobeLook(ep, c?.character, c?.look);
   if (!ch || !look) { host.innerHTML = ""; return; }
-  const mine = b.pins.map((p, i) => ({ p, i }))
-    .filter(x => x.p.character === ch.id && wardrobeLook(ep, x.p.character, x.p.look).look?.annotations[x.p.item]);
+  const mine = b.pins.map((p, i) => ({ p, i, m: p.character === ch.id && wardrobeLook(ep, p.character, p.look).look?.annotations[p.item] }))
+    .filter(x => x.m);
   const cur = WD.pin >= 0 && b.pins[WD.pin].character === ch.id ? b.pins[WD.pin] : null;
   const a = cur ? wardrobeLook(ep, cur.character, cur.look).look?.annotations[cur.item] : null;
   const posterIdx = b.poster || b.drawing ? 0 : -1;    // the first picture of the stage's gallery
@@ -2343,9 +2342,7 @@ function renderWardrobePanel(ep, fade = false) {
     card = `<p class="wp-none">这张${wdNoun(b)}上没有标 ${esc(ch.name)} 的单品。</p>`;
   }
   const rows = Math.ceil(mine.length / 3), cols = Math.ceil(mine.length / rows);   // even rows, at most three across
-  const minis = mine.length > 1 ? `<div class="wp-minis" style="--wp-cols:${cols}">${mine.map(({ p, i }) => {
-    const m = wardrobeLook(ep, p.character, p.look).look?.annotations[p.item];
-    if (!m) return "";
+  const minis = mine.length > 1 ? `<div class="wp-minis" style="--wp-cols:${cols}">${mine.map(({ p, i, m }) => {
     const crop = wardrobeCrop(ep, b, p);
     return `<button type="button" class="wp-mini${i === WD.pin ? " on" : ""}" data-wpin="${i}">
       <span class="wp-mini-st">${crop ? `<span class="wp-crop" style="${crop}"></span>`
@@ -2411,6 +2408,7 @@ function wardrobeStick() {
   st.style.top = wardrobeNarrow() ? "" : `${Math.min(16, view.clientHeight - st.offsetHeight - 16)}px`;
 }
 addEventListener("resize", () => { wardrobeRailEnds(); wardrobeStick(); });
+document.fonts?.addEventListener?.("loadingdone", () => { wardrobeRailEnds(); wardrobeStick(); });   // labels rewrap
 function wardrobeSplit(v) {
   WD.split = Math.max(0, Math.min(100, v));
   const f = $("#wp-frame");

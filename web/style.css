@@ -1039,7 +1039,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 }
 .wi-film { max-width: 760px; margin-bottom: 34px; }
 .wi-film p { margin: 0 0 8px; font-size: 15px; line-height: 1.85; color: var(--ink); }
-.wi-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px; }   /* three across */
+.wi-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; }
 .wi-card {
   display: flex; flex-direction: column; overflow: hidden; background: var(--paper);
   border: 2.5px solid var(--hard); border-radius: 10px; box-shadow: 5px 5px 0 var(--hard);
@@ -1343,6 +1343,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wp, .wp.solo { --wp-h: min(66vh, 620px); grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .wp-stage { order: 1; }
   .wp-rail, .wp-stage { position: static; }
+  .wi-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wp-rail {
     order: 2; flex-direction: row; max-height: none; overflow-x: auto; overflow-y: hidden; gap: 10px;
     margin: 0 -28px; padding: 4px 28px 10px; overscroll-behavior: auto;
