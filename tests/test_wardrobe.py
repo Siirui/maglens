@@ -257,12 +257,17 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     ("https://image.tmdb.org/t/p/original/x.jpg", "TMDB"),
     ("https://m.themoviedb.org/movie/466272", "TMDB"),
     ("https://film-grab.com/2020/08/21/once-upon-a-time-in-hollywood/", "FILMGRAB"),
-    ("https://notbamfstyle.com/a", "notbamfstyle"),
-    ("https://news.yahoo.com/a", "IndieWire / Yahoo"),
-    ("https://uk.news.yahoo.com/a", "uk"),             # another outlet's story: not credited to IndieWire
-    ("https://www.yahoo.com/a", "Yahoo"),
     ("https://screenmusings.org/movie/blu-ray/x/pages/x-001.htm", "Screenmusings"),
+    ("https://www2.impawards.com/2019/x.html", "IMP Awards"),
+    ("https://amp.indiewire.com/a", "IndieWire"),
+    ("https://news.yahoo.com/a", "Yahoo"),          # Yahoo carries many outlets' stories: never named for one
+    ("https://uk.news.yahoo.com/a", "Yahoo"),
+    ("https://finance.yahoo.com/news/a", "Yahoo"),
+    ("https://notbamfstyle.com/a", "notbamfstyle"),
+    ("https://digital.copcomm.com/i/1", "copcomm"),  # an unknown site: its name, not the subdomain
+    ("https://www.bbc.co.uk/a", "bbc"),
     ("https://example.org/a", "example"),
+    ("https://localhost/a", "localhost"),
 ])
 def test_still_sources_are_named(url, label):
     assert wardrobe._source_label(url) == label

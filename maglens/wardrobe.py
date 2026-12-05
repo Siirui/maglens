@@ -102,37 +102,41 @@ def _clean_url(raw: Any) -> str:
     return url if url and HTTP_RE.match(url) else ""
 
 
+# Sites a garment note or a picture comes from, by domain; a subdomain counts as its site (image.tmdb.org is
+# TMDB). Yahoo carries other outlets' stories, so it is only ever "Yahoo": a note quoting IndieWire through
+# Yahoo says so in its own source_label.
+KNOWN_SOURCES = {
+    "bamfstyle.com": "BAMF Style",
+    "filmmakermagazine.com": "Filmmaker Magazine",
+    "wmagazine.com": "W Magazine",
+    "theartofcostume.com": "The Art of Costume",
+    "impawards.com": "IMP Awards",
+    "screenmusings.org": "Screenmusings",
+    "themoviedb.org": "TMDB",
+    "tmdb.org": "TMDB",
+    "film-grab.com": "FILMGRAB",
+    "yahoo.com": "Yahoo",
+    "indiewire.com": "IndieWire",
+}
+_SECOND_LEVEL = {"co", "com", "org", "net", "ac", "gov", "edu", "ne", "or"}   # bbc.co.uk, asahi.com.cn …
+
+
 def _source_label(url: str, explicit: Any = "") -> str:
     s = str(explicit or "").strip()
     if s:
         return s[:40]
     if not url:
         return ""
-    host = (urlparse(url).hostname or "").lower()
-    if host.startswith("www."):
-        host = host[4:]
-    known = {
-        "bamfstyle.com": "BAMF Style",
-        "filmmakermagazine.com": "Filmmaker Magazine",
-        "wmagazine.com": "W Magazine",
-        "theartofcostume.com": "The Art of Costume",
-        "impawards.com": "IMP Awards",
-        "screenmusings.org": "Screenmusings",
-        "themoviedb.org": "TMDB",
-        "tmdb.org": "TMDB",          # image.tmdb.org serves TMDB's pictures
-        "film-grab.com": "FILMGRAB",
-        "news.yahoo.com": "IndieWire / Yahoo",
-        "yahoo.com": "Yahoo",
-        "indiewire.com": "IndieWire",
-    }
-    if host in known:
-        return known[host]
-    # TMDB serves the same site from subdomains (image.tmdb.org, m.themoviedb.org); other sites match the host
-    # exactly, since a subdomain there can be another outlet's story (uk.news.yahoo.com is not IndieWire)
-    for domain in ("themoviedb.org", "tmdb.org"):
-        if host.endswith("." + domain):
-            return known[domain]
-    return host.split(".")[0] if host else ""
+    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    parts = [x for x in host.split(".") if x]
+    for i in range(len(parts) - 1):          # the host itself first, then each parent domain
+        label = KNOWN_SOURCES.get(".".join(parts[i:]))
+        if label:
+            return label
+    # an unknown site: its own name, not a subdomain's (digital.copcomm.com is "copcomm")
+    if len(parts) >= 3 and parts[-2] in _SECOND_LEVEL:
+        return parts[-3]
+    return parts[-2] if len(parts) >= 2 else (parts[0] if parts else "")
 
 
 def _clean_anchor(raw: Any) -> list[float] | None:
