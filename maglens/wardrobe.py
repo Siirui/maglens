@@ -99,7 +99,12 @@ def _text(raw: Any, limit: int) -> str:
 
 def _clean_url(raw: Any) -> str:
     url = str(raw or "").strip()
-    return url if url and HTTP_RE.match(url) else ""
+    if not (url and HTTP_RE.match(url)):
+        return ""
+    try:
+        return url if urlparse(url).hostname else ""   # http:// alone or http://[abc goes nowhere: no link
+    except ValueError:
+        return ""
 
 
 # Sites a garment note or a picture comes from, by domain; a subdomain counts as its site (image.tmdb.org is
@@ -137,7 +142,15 @@ def _source_label(url: str, explicit: Any = "") -> str:
             return label
     # A site we don't know: its domain as it is. Guessing a name from it goes wrong on blog hosts
     # (someblog.wordpress.com), country domains (gov.uk) and bare addresses.
-    return host.removeprefix("www.")[:40]
+    if len(parts) > 2 and re.fullmatch(r"www\d*|m|amp", parts[0]):   # the same site as without it
+        parts = parts[1:]
+    try:
+        parts = [x.encode("ascii").decode("idna") if x.startswith("xn--") else x for x in parts]
+    except UnicodeError:
+        pass
+    while len(parts) > 2 and len(".".join(parts)) > 40:   # too long: drop subdomains, never cut a word
+        parts = parts[1:]
+    return ".".join(parts)
 
 
 def _clean_anchor(raw: Any) -> list[float] | None:

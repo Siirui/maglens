@@ -272,6 +272,13 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     ("https://1.2.3.4/a", "1.2.3.4"),
     ("http://", ""),
     ("http://[abc/x", ""),
+    ("https://m.someblog.com/a", "someblog.com"),
+    ("https://amp.someblog.com/a", "someblog.com"),
+    ("https://www2.someblog.com/a", "someblog.com"),
+    ("https://m.com/a", "m.com"),
+    ("https://xn--eckwd4c7c.xn--zckzah/a", "ドメイン.テスト"),
+    ("https://images.cdn.someverylongpublication-archive.com/x", "cdn.someverylongpublication-archive.com"),
+    ("https://a.b.someverylongpublication-archive-of-costumes.com/x", "someverylongpublication-archive-of-costumes.com"),
     ("https://www.bbc.co.uk/a", "bbc.co.uk"),
     ("https://example.org/a", "example.org"),
     ("https://localhost/a", "localhost"),
@@ -291,3 +298,13 @@ def test_a_character_keeps_twelve_looks_and_says_so_past_that(tmp_path):
     assert [lk["id"] for lk in ann["looks"]][-1] == "extra9"
     assert any("ann/extra10" in w and "最多 12 套" in w for w in warned)
     assert any("ann/extra11" in w and "最多 12 套" in w for w in warned)
+
+
+@pytest.mark.parametrize("raw, kept", [
+    ("https://bamfstyle.com/a", "https://bamfstyle.com/a"),
+    ("http://", ""),                 # no site: no link to nowhere
+    ("http://[abc/x", ""),
+    ("javascript:alert(1)", ""),
+])
+def test_a_source_link_needs_a_site(raw, kept):
+    assert wardrobe._clean_url(raw) == kept

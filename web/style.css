@@ -1275,7 +1275,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 .w-tier.style { background: var(--w-idea-bg); color: var(--w-idea); border-color: var(--w-idea-line); }
 .w-src {
   display: inline-block; margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--accent);
-  text-decoration: none;
+  text-decoration: none; overflow-wrap: anywhere;   /* an unknown site is credited by its domain: no spaces */
 }
 .w-src:hover { text-decoration: underline; text-underline-offset: 3px; }
 .w-story {
