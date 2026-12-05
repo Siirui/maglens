@@ -205,7 +205,8 @@ def test_what_the_limits_leave_out_is_said(tmp_path):
     text = (YAML.replace("          - {title: 裙子, id: skirt}", "          - {title: 裙子, id: skirt}" + items)
             .replace("          - {title: 帽子}", '          - {title: 帽子, sticker: "bob hat"}')
             .replace('synopsis: ["第一段。", "", 5, "第二段。", Note: 第三段]', "synopsis: [一, 二, 三, 四, 五, 六]")
-            .replace("portrait: ../outside.jpg", "portrait: duo")
+            .replace("portrait: ../outside.jpg", "portrait: 7")      # yaml reads it as a number
+            .replace("  - id: away\n", "  - {id: 7, file: assets/film1/posters/a.jpg}\n  - id: away\n")
             .replace("portrait: assets/film1/posters/b.jpg", "portrait: assets/film1/posters/bad.jpg"))
     bad = tmp_path / "hd" / "assets" / "film1" / "posters"
     bad.mkdir(parents=True)
@@ -218,3 +219,23 @@ def test_what_the_limits_leave_out_is_said(tmp_path):
     assert any("bob" in w and "不再写海报 id" in w for w in warned)       # the old way of naming a portrait
     assert any("bad.jpg" in w and "读不了" in w for w in warned)          # a file that is not a picture: said, not fatal
     assert ep["characters"][0]["portrait"] is None
+
+
+def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch):
+    """A portrait that opens but fails later on (its EXIF, when it is turned upright) is left out and said; the
+    import goes on."""
+    from PIL import ImageOps
+    real = ImageOps.exif_transpose
+
+    def broken_for_the_portrait(im, *a, **kw):
+        if im.size == (41, 61):
+            raise SyntaxError("not a TIFF file")
+        return real(im, *a, **kw)
+
+    monkeypatch.setattr(wardrobe.ImageOps, "exif_transpose", broken_for_the_portrait)
+    faces = tmp_path / "hd" / "assets" / "film1" / "posters"
+    faces.mkdir(parents=True)
+    Image.new("RGB", (41, 61)).save(faces / "c.jpg")
+    ep, _, warned = _import(tmp_path, YAML.replace("portrait: assets/film1/posters/b.jpg", "portrait: assets/film1/posters/c.jpg"))
+    assert ep["characters"][0]["portrait"] is None and len(ep["posters"]) == 4
+    assert any("ann" in w and "c.jpg" in w and "SyntaxError" in w for w in warned)

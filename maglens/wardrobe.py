@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import struct
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -569,6 +570,15 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
 def _encode_webp(src: Path, prefix: str, out_dir: Path, max_edge: int = WEBP_MAX_EDGE) -> str | None:
     if not src.is_file():
         return None
+    return _write_webp(_webp_bytes(src, max_edge), prefix, out_dir)
+
+
+# What decoding a broken picture can raise, from opening it to its EXIF to the WebP it becomes.
+DECODE_ERRORS = (OSError, ValueError, SyntaxError, struct.error, Image.DecompressionBombError)
+
+
+def _webp_bytes(src: Path, max_edge: int = WEBP_MAX_EDGE) -> bytes:
+    """The picture as WebP, long edge at most max_edge, turned upright."""
     with Image.open(src) as im:
         im = ImageOps.exif_transpose(im)
         has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
@@ -580,7 +590,11 @@ def _encode_webp(src: Path, prefix: str, out_dir: Path, max_edge: int = WEBP_MAX
             im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         im.save(buf, "WEBP", quality=WEBP_QUALITY, method=4)
-        raw = buf.getvalue()
+        return buf.getvalue()
+
+
+def _write_webp(raw: bytes, prefix: str, out_dir: Path) -> str:
+    """Write WebP bytes into out_dir under a name made from their content; the name."""
     digest = hashlib.sha1(raw).hexdigest()[:10]
     safe_prefix = re.sub(r"[^a-zA-Z0-9_-]+", "_", prefix).strip("_")[:32] or "img"
     name = f"{safe_prefix}_{digest}.webp"
@@ -625,16 +639,6 @@ def _in_workspace(root: Path, rel: Any) -> Path | None:
         return None
     path = (root / rel.strip()).resolve()
     return path if path.is_relative_to(root.resolve()) and path.is_file() else None
-
-
-def _unreadable(path: Path) -> str | None:
-    """Why Pillow cannot read this file as a picture, or None when it can."""
-    try:
-        with Image.open(path) as im:
-            im.load()
-    except (OSError, ValueError, Image.DecompressionBombError) as e:
-        return type(e).__name__
-    return None
 
 
 def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters: list[dict[str, Any]],
@@ -789,6 +793,19 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             kept_imgs.add(name)
         return name
 
+    def put_extra(path: Path, prefix: str, what: str) -> str | None:
+        """A picture the page can do without (a portrait): one that cannot be decoded is left out and said, the
+        import goes on. Writing it is not caught: a full disk stops the import as for any picture."""
+        try:
+            raw = _webp_bytes(path, THUMB_EDGE)
+        except DECODE_ERRORS as e:
+            why = "没有权限读" if isinstance(e, PermissionError) else f"不是图片或者坏了：{type(e).__name__}"
+            warn(f"{what} 读不了（{why}），先不放")
+            return None
+        name = _write_webp(raw, prefix, out_dir)
+        kept_imgs.add(name)
+        return name
+
     def bad_name(name: Any) -> str:
         return f"图的名字 {str(name)!r} 不能用（只能用字母、数字、- 和 _，最长 64 个字）"
 
@@ -909,16 +926,13 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             portrait = cdata.get("portrait")
             if portrait:   # the person card's picture: a file in the workspace (a character poster)
                 face_path = _in_workspace(project_root, portrait)
-                why = _unreadable(face_path) if face_path else None
                 if face_path is None and str(portrait).strip().lower() in poster_ids:   # the old form: a poster id
                     warn(f"{cid}：portrait 现在写工作区里的图片路径（比如 assets/<期号>/posters/x.jpg），"
                          f"不再写海报 id {portrait}，人物卡先不放头像")
                 elif face_path is None:
                     warn(f"{cid}：找不到人物卡的头像 {portrait}（要放在工作区里），先不放")
-                elif why:   # a portrait is an extra: one that is not a picture is left out, the import goes on
-                    warn(f"{cid}：人物卡的头像 {portrait} 读不了（不是图片或者坏了：{why}），先不放")
-                else:   # writing it is not caught: a full disk stops the import as for any picture
-                    face = put_img(face_path, f"face_{cid}", THUMB_EDGE)
+                else:
+                    face = put_extra(face_path, f"face_{cid}", f"{cid}：人物卡的头像 {portrait}")
             if looks_out:
                 characters_out.append({
                     "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""),
