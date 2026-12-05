@@ -357,6 +357,8 @@ def test_wardrobe_channel_wiring_and_csp():
     assert re.search(r"\.wp-rail \{[^}]*scrollbar-width: none", css) and ".wp-rail::-webkit-scrollbar { display: none; }" in css
     assert "wardrobeRailEnds" in app and ".wp-rail.more-down" in css
     assert 'classList.toggle("wide"' in app
+    # beside a still, how to wear it goes under the still where there is room (on a wide screen only)
+    assert 'id="wp-more"' in app and "wdRatio(b) > 1.2 && !wardrobeNarrow()" in app and ".wp-more:not(:empty)" in css
     assert re.search(r"@media not all and \(hover: hover\) and \(pointer: fine\) \{[^}]*\.wp-frame \.w-pin \{ opacity: \.75", css)
     # the pager sits above the picture, where a wide still and a tall poster both start: it stays under the pointer
     assert 'class="wp-bar"' in app and app.index('class="wp-bar"') < app.index('class="wp-frame-wrap')

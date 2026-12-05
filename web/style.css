@@ -1119,7 +1119,10 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 
 .wp-stage { min-width: 0; }
 /* the picture and what is under it are as wide as the picture: its column on a wide screen, centred on a narrow one */
-.wp-frame-wrap, .wp-cap { position: relative; width: min(100%, calc(var(--wp-h) * var(--wp-r))); margin: 0 auto; }
+.wp-frame-wrap, .wp-cap, .wp-more { position: relative; width: min(100%, calc(var(--wp-h) * var(--wp-r))); margin: 0 auto; }
+/* how to wear a still, under it (renderWardrobePanel) */
+.wp-more { display: flex; flex-direction: column; gap: 16px; }
+.wp-more:not(:empty) { margin-top: 22px; }
 .wp-in-r { animation: wp-in-r .28s ease-out; }
 .wp-in-l { animation: wp-in-l .28s ease-out; }
 .wp-fade { animation: wp-fade .28s ease-out; }

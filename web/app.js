@@ -2283,13 +2283,14 @@ function renderWardrobePoster(ep, step = 0) {
       <button type="button" class="wp-zoom" data-wlb="${posterIdx >= 0 ? posterIdx : drawIdx}" aria-label="放大看">${WD_ZOOM}</button>
     </div>
   </div>
-  ${cap ? `<div class="wp-cap">${cap}</div>` : ""}`;
-  wardrobeStick();
+  ${cap ? `<div class="wp-cap">${cap}</div>` : ""}
+  <div class="wp-more" id="wp-more"></div>`;
   renderWardrobePanel(ep, !!step);
 }
 
 // Who is on this poster (tabs when more than one), the garment picked, that character's other pins on this
-// poster, and how to wear the look worn on it.
+// poster, and how to wear the look worn on it. Beside a still (short and wide) on a wide screen, how to wear it
+// goes under the still instead (#wp-more), where there is room, and the two columns come out about even.
 function renderWardrobePanel(ep, fade = false) {
   const host = $("#wp-panel"), b = WD.boards[WD.pi];
   if (!host || !b) return;
@@ -2360,10 +2361,20 @@ function renderWardrobePanel(ep, fade = false) {
     ${look.how_to_wear?.tip ? `<p class="w-htw-tip">${esc(look.how_to_wear.tip.replace(/^今天怎么穿[：:]\s*/, ""))}</p>` : ""}
     ${wardrobeKws(look.how_to_wear?.keywords)}
   </div>` : "";
-  host.innerHTML = `${tabs}${head}${card}${minis}${story}${htw}`;
-  host.classList.toggle("wp-fade", fade);
-  if (fade) host.addEventListener("animationend", () => host.classList.remove("wp-fade"), { once: true });
+  const more = $("#wp-more"), under = !!more && wdRatio(b) > 1.2 && !wardrobeNarrow();
+  host.innerHTML = `${tabs}${head}${card}${minis}${under ? "" : story + htw}`;
+  if (more) more.innerHTML = under ? story + htw : "";
+  for (const el of [host, more]) {
+    if (!el) continue;
+    el.classList.toggle("wp-fade", fade);
+    if (fade) el.addEventListener("animationend", () => el.classList.remove("wp-fade"), { once: true });
+  }
+  wardrobeStick();
 }
+// Narrowing the window past one column (or widening it back) moves how to wear a still back beside it.
+matchMedia("(max-width: 960px)").addEventListener?.("change", () => {
+  if (WD.current && !$("#wardrobe").hidden) renderWardrobePanel(WD.current);
+});
 
 // A pin picked on the picture or under the card: the pins light up and the panel follows. On a phone the card
 // sits below the picture, so it is scrolled up into view when a pin on the picture was tapped.
