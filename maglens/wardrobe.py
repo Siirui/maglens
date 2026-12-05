@@ -419,8 +419,8 @@ def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
             "mag_tags": ep["mag_tags"],
             "character_names": [c["name"] for c in ep["characters"]],
             "character_count": len(ep["characters"]),
-            "poster_count": sum(p["kind"] != "still" for p in ep["posters"]),
-            "still_count": sum(p["kind"] == "still" for p in ep["posters"]),
+            "poster_count": sum(p["kind"] != "still" and bool(p["poster"]) for p in ep["posters"]),   # with a picture
+            "still_count": sum(p["kind"] == "still" and bool(p["poster"]) for p in ep["posters"]),
             "poster_thumb": next((p["thumb"] for p in ep["posters"] if p["thumb"]), None),
             "look_count": sum(len(c["looks"]) for c in ep["characters"]),
             "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
@@ -897,11 +897,15 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
             if cdata.get("portrait"):   # the person card's picture: a file in the workspace (a character poster)
                 face_path = _in_workspace(project_root, cdata["portrait"])
                 face = put_img(face_path, f"face_{cid}", THUMB_EDGE) if face_path else None
-                if not face:
-                    old = "/" not in str(cdata["portrait"])   # the old form named a poster id
-                    warn(f"{cid}：找不到人物卡的头像 {cdata['portrait']}" + (
-                        "（portrait 现在写工作区里的图片路径，比如 assets/<期号>/posters/x.jpg，不再写海报 id）"
-                        if old else "（要放在工作区里）") + "，先不放")
+                raw_posters = ep_yaml.get("posters") if isinstance(ep_yaml.get("posters"), list) else []
+                poster_ids = {str(p.get("id") or "").strip().lower() for p in raw_posters if isinstance(p, dict)}
+                if not face and face_path:
+                    warn(f"{cid}：人物卡的头像 {cdata['portrait']} 读不了（不是图片或者坏了），先不放")
+                elif not face and str(cdata["portrait"]).strip().lower() in poster_ids:   # the old form: a poster id
+                    warn(f"{cid}：portrait 现在写工作区里的图片路径（比如 assets/<期号>/posters/x.jpg），"
+                         f"不再写海报 id {cdata['portrait']}，人物卡先不放头像")
+                elif not face:
+                    warn(f"{cid}：找不到人物卡的头像 {cdata['portrait']}（要放在工作区里），先不放")
             if looks_out:
                 characters_out.append({
                     "id": cid, "name": cdata.get("name", ""), "zh_role": cdata.get("zh_role", ""),

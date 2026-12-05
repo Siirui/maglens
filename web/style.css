@@ -1159,7 +1159,6 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 }
 .wp-frame .w-pin:hover, .wp-frame .w-pin:focus-visible, .wp-frame .w-pin.on { opacity: 1; }
 .wp-frame .w-pin.on { z-index: 4; }
-.wp-frame .w-pin::after { content: ""; position: absolute; inset: -6px; border-radius: 50%; }   /* a bigger target */
 /* a touch screen has no pointing: the pins stay see-through, just less so */
 @media (hover: none) { .wp-frame .w-pin { opacity: .75; } }
 .wp-zoom {
@@ -1320,7 +1319,6 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wp-thumb { flex: none; width: 64px; }
   .wp-thumb-art { width: 64px; }
   .wp-thumb.wide, .wp-thumb.wide .wp-thumb-art { width: 104px; }
-  .wp.wide .wp-frame .w-pin { width: 22px; height: 22px; font-size: 10px; box-shadow: 0 0 0 2px var(--w-pin-ring); }
   .wp.wide .wp-zoom { width: 30px; height: 30px; right: 6px; bottom: 6px; }
   .wp-panel { order: 3; }
 }

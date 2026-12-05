@@ -102,7 +102,8 @@ def test_posters_pins_and_intros_import(tmp_path):
     for word in ("nope", "at", "bob_suit", "kind", "away", "nobody", "重名"):
         assert any(word in w for w in warned), word
     assert any("帽子" in w and "看不到" in w for w in warned)            # a garment no poster has a pin on
-    assert any("bob" in w and "头像" in w for w in warned)               # a portrait outside the workspace
+    assert any("bob" in w and "找不到人物卡的头像" in w for w in warned)   # a portrait outside the workspace
+    assert not any("不再写海报 id" in w for w in warned)                   # ...is not taken for the old form
     assert any("第 3 段" in w for w in warned) and any("第 5 段" in w for w in warned)   # not read as text
     assert any("ann/day" in w and "缺人物图" in w for w in warned)          # not drawn: on the posters only
     assert not any("ann/night" in w and "缺人物图" in w for w in warned)    # poster_only: never has one
