@@ -927,9 +927,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                     # the items in this list, and one more here would point them at the wrong garment.
                     title = str(ann.get("title") or "").strip()
                     if not title:
-                        named = ann.get("id") or ann.get("sticker")
-                        warn(f"{cid}/{lid}：第 {n_ann} 件单品" + (f"（{named}）" if named else "")
-                             + "没写 title，先跳过（海报上标它的圆点也不放）")
+                        named = str(ann.get("id") or ann.get("sticker") or "").strip()   # as the pins name it
+                        warn(f"{cid}/{lid}：第 {n_ann} 件单品" + (f"（{named}）" if named else "") + "没写 title，先跳过")
                         continue
                     st_img = None
                     if ann.get("sticker"):   # a drawing of the garment, if one was made (posters show it anyway)
