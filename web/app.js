@@ -2136,6 +2136,7 @@ const wdPictures = boards => {
   return still && poster ? "海报和剧照" : still ? "剧照" : "海报";
 };
 const wdRatio = b => { const [w, h] = b?.poster_size || b?.drawing_size || [2, 3]; return w > 0 && h > 0 ? w / h : 2 / 3; };
+const wdWide = b => wdRatio(b) > 1.2;   // a still (or any landscape picture): laid out as one everywhere
 const wdShort = name => String(name || "").split(/\s+/)[0];
 
 // The page reads top down: what the film is about, who the people are, then their clothes poster by poster.
@@ -2187,10 +2188,10 @@ function renderWardrobeEpisode(ep, episodes) {
   const rail = boards.length > 1 ? `<nav class="wp-rail" aria-label="${wdPictures(boards)}">${boards.map((b, i) => {
     const g = WD_GROUPS[b.kind] && b.kind !== group ? WD_GROUPS[b.kind] : "";
     if (g) group = b.kind;
-    return `${g ? `<div class="wp-rail-k">${g}</div>` : ""}<button type="button" class="wp-thumb${i === WD.pi ? " on" : ""}${wdRatio(b) > 1.2 ? " wide" : ""}"
+    return `${g ? `<div class="wp-rail-k">${g}</div>` : ""}<button type="button" class="wp-thumb${i === WD.pi ? " on" : ""}${wdWide(b) ? " wide" : ""}"
         data-wposter="${i}" aria-pressed="${i === WD.pi}">
       ${g ? `<small class="wp-grp">${g}</small>` : ""}
-      <span class="wp-thumb-art${b.cutout ? " cutout" : ""}${wdRatio(b) > 1.2 ? " wide" : ""}">${b.thumb
+      <span class="wp-thumb-art${b.cutout ? " cutout" : ""}${wdWide(b) ? " wide" : ""}">${b.thumb
         ? `<img loading="lazy" alt="" src="${wardrobeImgUrl(ep.slug, b.thumb)}">` : ""}</span>
       <span class="wp-thumb-t">${esc(b.label)}</span>
     </button>`;
@@ -2245,7 +2246,7 @@ function renderWardrobePoster(ep, step = 0) {
   WD.gallery = [];
   const both = !!(b.poster && b.drawing), film = ep.film?.zh || "", n = WD.boards.length;
   const ratio = wdRatio(b), wp = stage.closest(".wp");
-  wp?.classList.toggle("wide", ratio > 1.2);
+  wp?.classList.toggle("wide", wdWide(b));
   wp?.style.setProperty("--wp-r", ratio.toFixed(4));   // the picture's column follows its shape (style.css .wp)
   const posterIdx = b.poster ? wardrobeAddImg(ep, b.poster, `${film} · ${b.label}`, b.source || "") : -1;
   const drawIdx = b.drawing ? wardrobeAddImg(ep, b.drawing, `${film} · ${b.label} · 手绘`) : -1;
@@ -2365,8 +2366,9 @@ function renderWardrobePanel(ep, fade = false) {
   </div>` : "";
   const under = !!more && !!more.closest(".wp.wide") && !wardrobeNarrow();   // a still, two columns
   host.innerHTML = `${tabs}${head}${card}${minis}${under ? "" : story + htw}`;
-  if (more) more.innerHTML = under ? story + htw : "";
-  for (const el of [host, more]) {
+  const moreHtml = under ? story + htw : "", moreNew = !!more && more.dataset.html !== moreHtml;
+  if (moreNew) { more.innerHTML = moreHtml; more.dataset.html = moreHtml; }   // unchanged: not read out again
+  for (const el of [host, moreNew ? more : null]) {
     if (!el) continue;
     el.classList.toggle("wp-fade", fade);
     if (fade) el.addEventListener("animationend", () => el.classList.remove("wp-fade"), { once: true });
