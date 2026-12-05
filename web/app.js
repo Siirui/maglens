@@ -1995,7 +1995,8 @@ document.addEventListener("keydown", e => {
 // One film per episode, told through its posters. Each poster lies over the drawing made from it pose for pose:
 // drag across the picture to compare them. Numbered pins mark the garments; the panel beside it tells about the
 // one picked, the character's other pieces on this poster, and how to wear the look today.
-const WD = { episodes: [], current: null, boards: [], pi: 0, pin: -1, who: "", split: 50, gallery: [], stageLen: 0, req: 0 };
+const WD = { episodes: [], current: null, boards: [], pi: 0, pin: -1, who: "", split: 50, gallery: [], stageLen: 0, req: 0,
+  moreHtml: "" };   // what is under the still now (#wp-more), so the same again is not rewritten and read out
 const WARDROBE_TIER = { inferred: "推测", style: "穿搭思路" };     // a garment with a source needs no badge
 const wardrobeImgUrl = (slug, name) => `/api/wardrobe/${encodeURIComponent(slug)}/img/${encodeURIComponent(name)}`;
 const WD_NARROW = matchMedia("(max-width: 960px)");   // one column (style.css: the same width)
@@ -2287,6 +2288,7 @@ function renderWardrobePoster(ep, step = 0) {
   </div>
   ${cap ? `<div class="wp-cap">${cap}</div>` : ""}
   <div class="wp-more" id="wp-more" aria-live="polite"></div>`;
+  WD.moreHtml = "";
   renderWardrobePanel(ep, !!step);
 }
 
@@ -2300,7 +2302,7 @@ function renderWardrobePanel(ep, fade = false) {
   const c = b.cast.find(x => x.character === WD.who) || b.cast[0];
   const { ch, look } = wardrobeLook(ep, c?.character, c?.look);
   const more = $("#wp-more");
-  if (!ch || !look) { host.innerHTML = ""; if (more) more.innerHTML = ""; wardrobeStick(); return; }
+  if (!ch || !look) { host.innerHTML = ""; if (more) more.innerHTML = WD.moreHtml = ""; wardrobeStick(); return; }
   const mine = b.pins.map((p, i) => ({ p, i, m: p.character === ch.id && wardrobeLook(ep, p.character, p.look).look?.annotations[p.item] }))
     .filter(x => x.m);
   const cur = WD.pin >= 0 && b.pins[WD.pin]?.character === ch.id ? b.pins[WD.pin] : null;   // a number past this picture's pins: none
@@ -2366,8 +2368,8 @@ function renderWardrobePanel(ep, fade = false) {
   </div>` : "";
   const under = !!more && !!more.closest(".wp.wide") && !wardrobeNarrow();   // a still, two columns
   host.innerHTML = `${tabs}${head}${card}${minis}${under ? "" : story + htw}`;
-  const moreHtml = under ? story + htw : "", moreNew = !!more && more.dataset.html !== moreHtml;
-  if (moreNew) { more.innerHTML = moreHtml; more.dataset.html = moreHtml; }   // unchanged: not read out again
+  const moreHtml = under ? story + htw : "", moreNew = !!more && WD.moreHtml !== moreHtml;
+  if (moreNew) more.innerHTML = WD.moreHtml = moreHtml;   // unchanged: not rewritten, not read out again
   for (const el of [host, moreNew ? more : null]) {
     if (!el) continue;
     el.classList.toggle("wp-fade", fade);
