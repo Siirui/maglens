@@ -2125,7 +2125,9 @@ const WD_ARROWS = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" s
 const WD_ZOOM = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>`;
 
-const WD_GROUPS = { official: "正式海报", character: "角色海报", in_film: "片中片" };
+const WD_GROUPS = { official: "正式海报", regional: "各地海报", still: "剧照", in_film: "片中片" };
+const wdNoun = b => b?.kind === "still" ? "剧照" : "海报";
+const wdRatio = b => { const [w, h] = b?.poster_size || b?.drawing_size || [2, 3]; return w > 0 && h > 0 ? w / h : 2 / 3; };
 const wdShort = name => String(name || "").split(/\s+/)[0];
 
 // The page reads top down: what the film is about, who the people are, then their clothes poster by poster.
@@ -2158,8 +2160,7 @@ function renderWardrobeEpisode(ep, episodes) {
     </div>` : ""}
     ${people.length ? `<h2 class="wi-k">人物</h2>
     <div class="wi-cards">${people.map(c => {
-      const face = c.portrait && boards.find(b => b.id === c.portrait);
-      const img = face && (face.thumb || face.poster);
+      const img = c.portrait;
       const go = boards.some(b => b.pins.some(p => p.character === c.id));
       return `<article class="wi-card">
         ${img ? `<div class="wi-face"><img loading="lazy" alt="${esc(c.name)}" src="${wardrobeImgUrl(ep.slug, img)}"></div>` : ""}
@@ -2178,10 +2179,10 @@ function renderWardrobeEpisode(ep, episodes) {
   const rail = boards.length > 1 ? `<nav class="wp-rail" aria-label="海报">${boards.map((b, i) => {
     const g = WD_GROUPS[b.kind] && b.kind !== group ? WD_GROUPS[b.kind] : "";
     if (g) group = b.kind;
-    return `${g ? `<div class="wp-rail-k">${g}</div>` : ""}<button type="button" class="wp-thumb${i === WD.pi ? " on" : ""}"
+    return `${g ? `<div class="wp-rail-k">${g}</div>` : ""}<button type="button" class="wp-thumb${i === WD.pi ? " on" : ""}${wdRatio(b) > 1.2 ? " wide" : ""}"
         data-wposter="${i}" aria-pressed="${i === WD.pi}">
       ${g ? `<small class="wp-grp">${g}</small>` : ""}
-      <span class="wp-thumb-art${b.cutout ? " cutout" : ""}">${b.thumb
+      <span class="wp-thumb-art${b.cutout ? " cutout" : ""}${wdRatio(b) > 1.2 ? " wide" : ""}">${b.thumb
         ? `<img loading="lazy" alt="" src="${wardrobeImgUrl(ep.slug, b.thumb)}">` : ""}</span>
       <span class="wp-thumb-t">${esc(b.label)}</span>
     </button>`;
@@ -2195,7 +2196,8 @@ function renderWardrobeEpisode(ep, episodes) {
       `<a class="w-btag" href="#/t/${encodeURIComponent(t)}"># ${esc(t)}</a>`).join("")}</div>
   </section>` : "";
   $("#w-body").innerHTML = boards.length
-    ? `${introHtml}<h2 class="wx-h" id="wx">${boards.some(b => b.poster) ? "海报里的穿搭" : "造型拆解"}
+    ? `${introHtml}<h2 class="wx-h" id="wx">${!boards.some(b => b.poster) ? "造型拆解"
+        : boards.some(b => b.kind === "still") ? "海报和剧照里的穿搭" : "海报里的穿搭"}
         <small>点圆点看单品</small></h2>
       <section class="wp${rail ? "" : " solo"}">${rail}<div class="wp-stage" id="wp-stage"></div>
         <aside class="wp-panel" id="wp-panel" aria-live="polite"></aside></section>${bridgeHtml}`
@@ -2233,8 +2235,8 @@ function renderWardrobePoster(ep, step = 0) {
   if (!stage || !b) return;
   WD.gallery = [];
   const both = !!(b.poster && b.drawing), film = ep.film?.zh || "", n = WD.boards.length;
-  const [w, h] = b.poster_size || b.drawing_size || [2, 3];
-  const ratio = w > 0 && h > 0 ? w / h : 2 / 3;
+  const ratio = wdRatio(b);
+  $("#wp-stage").closest(".wp")?.classList.toggle("wide", ratio > 1.2);
   const posterIdx = b.poster ? wardrobeAddImg(ep, b.poster, `${film} · ${b.label}`, b.source || "") : -1;
   const drawIdx = b.drawing ? wardrobeAddImg(ep, b.drawing, `${film} · ${b.label} · 手绘`) : -1;
   WD.stageLen = WD.gallery.length;
@@ -2260,15 +2262,15 @@ function renderWardrobePoster(ep, step = 0) {
     <div class="wp-cap-t">
       ${WD_GROUPS[b.kind] ? `<span class="wp-kind ${esc(b.kind)}">${WD_GROUPS[b.kind]}</span>` : ""}<b>${esc(b.label)}</b>
       ${n > 1 ? `<span class="wp-nav">
-        <button type="button" data-wstep="-1" aria-label="上一张海报"${WD.pi === 0 ? " disabled" : ""}>‹</button>
+        <button type="button" data-wstep="-1" aria-label="上一张"${WD.pi === 0 ? " disabled" : ""}>‹</button>
         <span class="wp-count">${WD.pi + 1} / ${n}</span>
-        <button type="button" data-wstep="1" aria-label="下一张海报"${WD.pi === n - 1 ? " disabled" : ""}>›</button>
+        <button type="button" data-wstep="1" aria-label="下一张"${WD.pi === n - 1 ? " disabled" : ""}>›</button>
       </span>` : ""}
     </div>
     ${b.note ? `<p>${esc(b.note)}</p>` : ""}
-    ${b.source ? `<a class="w-src" href="${esc(b.source)}" target="_blank" rel="noopener noreferrer">海报出处 · ${
+    ${b.source ? `<a class="w-src" href="${esc(b.source)}" target="_blank" rel="noopener noreferrer">${wdNoun(b)}出处 · ${
       esc(b.source_label || "原文")} ↗</a>` : ""}
-    ${both ? `<div class="wp-hint">在图上左右拖，对照海报和手绘</div>` : n > 1 ? `<div class="wp-hint swipe">在图上左右滑，换一张海报</div>` : ""}
+    ${both ? `<div class="wp-hint">在图上左右拖，对照海报和手绘</div>` : n > 1 ? `<div class="wp-hint swipe">在图上左右滑，换一张</div>` : ""}
   </div>`;
   renderWardrobePanel(ep, !!step);
 }
@@ -2307,7 +2309,7 @@ function renderWardrobePanel(ep, fade = false) {
     const src = a.source ? `<a class="w-src" href="${esc(a.source)}" target="_blank" rel="noopener noreferrer">出处 · ${
       esc(a.source_label || "原文")} ↗</a>` : "";
     const tile = crop
-      ? `<div class="wp-crop" role="button" tabindex="0" data-wlb="${posterIdx}" aria-label="看整张海报：${esc(a.title)}" style="${crop}"></div>`
+      ? `<div class="wp-crop" role="button" tabindex="0" data-wlb="${posterIdx}" aria-label="看整张${wdNoun(b)}：${esc(a.title)}" style="${crop}"></div>`
       : st >= 0 ? `<div class="w-item-st wp-card-st" role="button" tabindex="0" data-wlb="${st}" aria-label="放大看：${esc(a.title)}">
           <img alt="${esc(a.title)}" src="${wardrobeImgUrl(ep.slug, a.sticker)}"></div>`
       : `<div class="w-item-st wp-card-st ph" aria-hidden="true">${n}</div>`;
@@ -2323,7 +2325,7 @@ function renderWardrobePanel(ep, fade = false) {
       ${src}
     </article>`;
   } else if (!mine.length) {
-    card = `<p class="wp-none">这张海报上没有标 ${esc(ch.name)} 的单品。</p>`;
+    card = `<p class="wp-none">这张${wdNoun(b)}上没有标 ${esc(ch.name)} 的单品。</p>`;
   }
   const minis = mine.length > 1 ? `<div class="wp-minis">${mine.map(({ p, i }) => {
     const m = wardrobeLook(ep, p.character, p.look).look?.annotations[p.item];

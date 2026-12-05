@@ -343,6 +343,12 @@ def test_wardrobe_channel_wiring_and_csp():
     assert "film.synopsis" in app and "data-wgo=" in app and 'id="wx"' in app
     assert "data-wposter=" in app and "data-wstep=" in app and "data-wpin=" in app and "data-wwho=" in app
     assert "WD_GROUPS" in app and "wardrobeCrop(" in app
+    for kind in ("official", "regional", "still", "in_film"):   # every kind the import keeps has a heading
+        assert re.search(rf"WD_GROUPS = \{{[^}}]*\b{kind}:", app), kind
+    # pins on the picture are see-through until picked or pointed at; a landscape still puts the panel under it
+    assert re.search(r"\.wp-frame \.w-pin \{[^}]*opacity: \.5", css)
+    assert re.search(r"\.wp-frame \.w-pin:hover[^{]*\.wp-frame \.w-pin\.on \{ opacity: 1", css)
+    assert ".wp.wide .wp-panel" in css and 'classList.toggle("wide"' in app
     for rule in (".shelf-banners", ".wdisp", ".wi-card", ".wi-go", ".wx-h", ".wp-rail", ".wp-frame", ".w-pin",
                  ".wp-nav", ".wp-crop", ".wp-panel", ".w-bridge"):
         assert rule in css, rule
