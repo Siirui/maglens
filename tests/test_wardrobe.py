@@ -228,7 +228,7 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch):
     real = ImageOps.exif_transpose
 
     def broken_for_the_portrait(im, *a, **kw):
-        if im.size == (41, 61):
+        if str(getattr(im, "filename", "")).endswith("c.jpg"):   # only the portrait's file
             raise SyntaxError("not a TIFF file")
         return real(im, *a, **kw)
 

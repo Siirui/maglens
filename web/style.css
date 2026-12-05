@@ -1147,10 +1147,17 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   box-shadow: 0 0 0 4px var(--w-pin-ring), 0 3px 10px rgba(0, 0, 0, .28);
   transition: transform .15s, background .15s, box-shadow .15s;
 }
-.w-pin:hover, .w-pin.on {
+.w-pin.on {
   transform: translate(-50%, -50%) scale(1.22); background: var(--yellow); color: var(--hard);
   border-color: var(--hard); box-shadow: 0 0 0 6px var(--w-pin-on-ring), 0 4px 12px rgba(0, 0, 0, .3);
   z-index: 3;
+}
+@media (hover: hover) and (pointer: fine) {   /* only a mouse points: a tap leaves :hover stuck on a touch screen */
+  .w-pin:hover {
+    transform: translate(-50%, -50%) scale(1.22); background: var(--yellow); color: var(--hard);
+    border-color: var(--hard); box-shadow: 0 0 0 6px var(--w-pin-on-ring), 0 4px 12px rgba(0, 0, 0, .3);
+    z-index: 3;
+  }
 }
 .wp-frame .w-pin {   /* z-index over the zoom button: a pin in the corner stays tappable */
   z-index: 3; width: 24px; height: 24px; font-size: 11px; border-width: 2px; opacity: .5;
@@ -1164,6 +1171,9 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 /* a touch screen has no pointing: the pins stay see-through, just less so */
 @media not all and (hover: hover) and (pointer: fine) {   /* anything else is a finger: no pointing, a bigger pin */
   .wp-frame .w-pin { opacity: .75; width: 28px; height: 28px; font-size: 12px; }
+  /* a still is short: its pins stay smaller so they cover less (the panel's garment tiles pick them too) */
+  .wp.wide .wp-frame .w-pin { width: 24px; height: 24px; font-size: 11px; }
+  .wp.wide .wp-frame .w-pin.on { transform: translate(-50%, -50%) scale(1.1); }
 }
 .wp-zoom {
   position: absolute; right: 10px; bottom: 10px; z-index: 2; width: 38px; height: 38px; padding: 0; border-radius: 8px;
