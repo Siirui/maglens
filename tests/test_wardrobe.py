@@ -87,8 +87,8 @@ def test_posters_pins_and_intros_import(tmp_path):
     """Posters come in with their pins resolved to (character, look, garment); a pin may name a garment of the
     same character's other look; zoom is kept in range; every poster or pin that cannot be used is reported."""
     ep, w_dir, warned = _import(tmp_path)
-    assert [p["id"] for p in ep["posters"]] == ["duo", "ann_face", "odd"]
-    duo, face, odd = ep["posters"]
+    assert [p["id"] for p in ep["posters"]] == ["duo", "odd", "ann_face"]   # grouped by kind, yaml order within
+    duo, odd, face = ep["posters"]
     assert [(p["character"], p["look"], p["item"], p["zoom"]) for p in duo["pins"]] == [
         ("ann", "day", 0, 3.0), ("ann", "day", 1, 6.0), ("ann", "night", 0, 2.0), ("bob", "suit", 0, 3.0)]
     assert duo["cast"] == [{"character": "ann", "look": "day"}, {"character": "bob", "look": "suit"}]
@@ -98,6 +98,9 @@ def test_posters_pins_and_intros_import(tmp_path):
         assert any(word in w for w in warned), word
     assert any("帽子" in w and "看不到" in w for w in warned)            # a garment no poster has a pin on
     assert any("gone" in w for w in warned)                              # a portrait poster that was not imported
+    assert any("ann/day" in w and "缺人物图" in w for w in warned)          # not drawn: on the posters only
+    assert not any("ann/night" in w and "缺人物图" in w for w in warned)    # poster_only: never has one
+    assert not any("缺单品图" in w for w in warned)                         # the posters show the garments
 
     # No figures and no garment drawings anywhere: the looks are still in, shown through the posters.
     ann, bob = ep["characters"]
@@ -137,3 +140,31 @@ def test_posters_read_back_for_the_page(tmp_path):
     assert ep["characters"][0]["portrait"] is None and ep["characters"][1]["portrait"] == "ann_face"
     listed = wardrobe.list_episodes(w_dir)[0]
     assert listed["poster_count"] == 3 and listed["poster_thumb"] == duo["thumb"]
+
+
+def test_without_posters_a_look_needs_its_figure(tmp_path):
+    """No poster: the page shows each look on its figure, so a look without one is skipped and said, as before,
+    and so is a garment drawing that is missing. A synopsis written as one string is one paragraph."""
+    text = """\
+film:
+  zh: 某部电影
+  synopsis: 一段话写成一个字符串。
+characters:
+  ann:
+    name: Ann
+    looks:
+      - id: day
+        annotations: [{title: 外套, sticker: ann_coat}]
+      - id: night
+        annotations: [{title: 裙子, sticker: ann_skirt}]
+"""
+    proj = tmp_path / "hd"
+    stickers = proj / "out" / "film1" / "stickers"
+    stickers.mkdir(parents=True)
+    Image.new("RGBA", (300, 900), (140, 80, 50, 255)).save(stickers / "figure_ann_day.png")
+    ep, _, warned = _import(tmp_path, text)
+    assert [lk["id"] for lk in ep["characters"][0]["looks"]] == ["day"]
+    assert any("ann/night" in w and "缺人物图" in w and "跳过" in w for w in warned)
+    assert any("ann_coat" in w and "缺单品图" in w for w in warned)
+    assert not any("ann_skirt" in w for w in warned)                     # its look is gone anyway
+    assert ep["film"]["synopsis"] == ["一段话写成一个字符串。"] and ep["posters"] == []

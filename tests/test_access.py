@@ -2109,6 +2109,7 @@ def test_wardrobe_access_sanitization_and_publish(libdir, tmp_path):
     assert [lk["id"] for lk in looks] == ["musso", "lancer"]
     assert any("airport" in w for w in warnings) and any("party" in w for w in warnings)
     assert any("cliff" in w for w in warnings)
+    assert not any("not_drawn_yet" in w for w in warnings)     # a poster shows the garments: no drawing needed
     assert looks[0]["when"] == "1969 年 2 月 8 日" and looks[0]["timecode"] == "0:12"
     # A pin given as a body region lands inside the figure's widest run at that height (torso x 100..220).
     x, y = looks[1]["annotations"][0]["anchor"]
