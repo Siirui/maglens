@@ -338,13 +338,19 @@ def test_wardrobe_channel_wiring_and_csp():
     assert '<main id="wardrobe" hidden>' in index
     assert "onclick=" not in index
     assert "openWardrobe(" in app and '"/api/wardrobe"' in app and "setWardrobeActive(" in app
-    # a character has looks: picked under the tabs, and each one is a card on the summary page
-    assert "data-wlook=" in app and "data-wgo=" in app and "ch.looks" in app
-    for rule in (".shelf-banners", ".wdisp", ".w-hero", ".w-stage", ".w-pin", ".w-bridge", ".w-looks", ".w-look.on",
-                 ".w-tab-short", "--w-tabs-h"):
+    # an episode reads top down: the film and its people (each card jumps to their clothes), then the posters:
+    # a rail grouped by kind, arrows and a swipe to change poster, pins, and the panel about the pin picked
+    assert "film.synopsis" in app and "data-wgo=" in app and 'id="wx"' in app
+    assert "data-wposter=" in app and "data-wstep=" in app and "data-wpin=" in app and "data-wwho=" in app
+    assert "WD_GROUPS" in app and "wardrobeCrop(" in app
+    for rule in (".shelf-banners", ".wdisp", ".wi-card", ".wi-go", ".wx-h", ".wp-rail", ".wp-frame", ".w-pin",
+                 ".wp-nav", ".wp-crop", ".wp-panel", ".w-bridge"):
         assert rule in css, rule
-    # the active look must not fall back to the dark `button.on` look
-    assert re.search(r"\.w-look\.on \{[^}]*background:", css)
+    # changing poster slides it in, unless the reader asked for less motion; no tilted card behind the poster
+    assert "@keyframes wp-in-r" in css and re.search(r"prefers-reduced-motion: reduce\) \{[^}]*\.wp-in-r", css)
+    assert ".wp-frame-wrap::before" not in css
+    # the picked person tab and garment must not fall back to the dark `button.on` look
+    assert re.search(r"\.wp-tab\.on \{[^}]*background:", css) and re.search(r"\.wp-mini\.on \{[^}]*background:", css)
     # #/wardrobe is the catalog of films; every episode page links back to it
     assert "renderWardrobeCatalog(episodes)" in app and 'class="wh-all" href="#/wardrobe"' in app
     for rule in (".wcat-grid", ".wcat-card", ".wcat-soon", ".wh-all"):
