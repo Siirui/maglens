@@ -325,6 +325,8 @@ def test_a_source_the_page_cannot_link_is_said(tmp_path):
 
 
 def test_an_untitled_item_is_not_warned_about_its_link(tmp_path):
-    text = YAML.replace("          - {title: 裙子, id: skirt}", "          - {title: 裙子, id: skirt}\n          - {source: foo}")
+    text = YAML.replace("          - {title: 裙子, id: skirt}",
+                        "          - {title: 裙子, id: skirt, source: bar}\n          - {source: foo}\n          - {title: '  ', source: baz}")
     _, _, warned = _import(tmp_path, text)
-    assert not any("不是能打开的网址" in w for w in warned)
+    assert any("「裙子」" in w and "出处 bar 不是能打开的网址" in w for w in warned)    # a kept item is warned about
+    assert not any("出处 foo" in w or "出处 baz" in w for w in warned)                 # items that are left out are not
