@@ -913,7 +913,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 fig_name = None if poster_only else str(look.get("figure") or f"figure_{cid_raw.strip()}_{lid_raw}")
                 fig_png = sticker_png(fig_name) if fig_name else None
                 fig_img = put_img(fig_png, f"fig_{cid}_{lid}") if fig_png else None
-                if not fig_img and not any(isinstance(a, dict) and a.get("title") for a in look.get("annotations") or []):
+                if not fig_img and not any(isinstance(a, dict) and str(a.get("title") or "").strip()
+                                           for a in look.get("annotations") or []):
                     warn(f"{cid}/{lid}：没有人物图，也没有单品，这套造型先跳过")
                     continue
                 if fig_name and not fig_img:
@@ -922,16 +923,20 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                 for ann in look.get("annotations") or []:
                     if not isinstance(ann, dict):
                         continue
+                    # The page leaves out an item without a title, so leave it out here too: the pins count
+                    # the items in this list, and one more here would point them at the wrong garment.
+                    title = str(ann.get("title") or "").strip()
+                    if not title:
+                        warn(f"{cid}/{lid}：有一件单品没写 title，先跳过")
+                        continue
                     st_img = None
                     if ann.get("sticker"):   # a drawing of the garment, if one was made (posters show it anyway)
                         st_png = sticker_png(ann["sticker"])
                         st_img = put_img(st_png, f"st_{ann['sticker']}") if st_png and st_png.is_file() else None
                         if not st_img:
-                            missing_sts.append((cid, lid, ann.get("title", ""),
+                            missing_sts.append((cid, lid, title,
                                                 f"缺单品图 {st_png}" if st_png else bad_name(ann["sticker"]), not st_png))
-                    title = str(ann.get("title") or "").strip()
-                    if title:   # an item without a title is left out anyway
-                        _check_source(ann.get("source"), f"{cid}/{lid}：「{title}」", warn)
+                    _check_source(ann.get("source"), f"{cid}/{lid}：「{title}」", warn)
                     anchor = ann.get("anchor")
                     if anchor is None and ann.get("region") and fig_png:
                         anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
