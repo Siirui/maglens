@@ -739,7 +739,7 @@ def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters:
         _check_source(raw.get("source"), f"海报 {pid}", warn)
         out.append({
             "id": pid, "label": str(raw.get("label") or ""), "kind": kind, "note": str(raw.get("note") or ""),
-            "source": str(raw.get("source") or ""), "source_label": str(raw.get("source_label") or ""),
+            "source": _clean_url(raw.get("source")), "source_label": str(raw.get("source_label") or ""),
             "poster": poster_img, "drawing": drawing_img, "thumb": thumb, "cast": cast, "pins": pins,
         })
     return out
@@ -929,7 +929,8 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                         if not st_img:
                             missing_sts.append((cid, lid, ann.get("title", ""),
                                                 f"缺单品图 {st_png}" if st_png else bad_name(ann["sticker"]), not st_png))
-                    _check_source(ann.get("source"), f"{cid}/{lid}：「{ann.get('title', '')}」", warn)
+                    if ann.get("title"):   # an item without a title is left out anyway
+                        _check_source(ann.get("source"), f"{cid}/{lid}：「{ann['title']}」", warn)
                     anchor = ann.get("anchor")
                     if anchor is None and ann.get("region") and fig_png:
                         anchor = _region_anchor(fig_png, ann["region"], ann.get("side", "center"))
@@ -939,7 +940,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
                         "tier": ann.get("tier", "confirmed"),
                         "anchor": anchor,
                         "note": ann.get("note", ""),
-                        "source": ann.get("source", ""),
+                        "source": _clean_url(ann.get("source")),
                         "source_label": ann.get("source_label", ""),
                         "sticker": st_img,
                     })

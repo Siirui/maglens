@@ -274,6 +274,7 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
     ("http://[abc/x", ""),
     ("https://m.someblog.com/a", "m.someblog.com"),        # as written: no guessing what to drop
     ("https://www.com/a", "www.com"),
+    ("https://www.co.uk/a", "co.uk"),   # not a site anyone links to: no list of country domains for it
     ("https://averylongblogname-about-costumes1.wordpress.com/a", "averylongblogname-about-costumes1.wordpress.com"),
     ("https://www.xn--80ak6aa92e.com/", "xn--80ak6aa92e.com"),   # not decoded into look-alike letters
     ("https://www.bbc.co.uk/a", "bbc.co.uk"),
@@ -318,3 +319,12 @@ def test_a_source_the_page_cannot_link_is_said(tmp_path):
     _, _, warned = _import(tmp_path, text)
     assert any("海报 duo" in w and "不是能打开的网址" in w for w in warned)
     assert any("ann/day" in w and "外套" in w and "不是能打开的网址" in w for w in warned)
+    stored = json.loads((tmp_path / "data" / "wardrobe" / "film1" / "episode.json").read_text(encoding="utf-8"))
+    assert next(p for p in stored["posters"] if p["id"] == "duo")["source"] == ""          # stored as the page shows it
+    assert stored["characters"][0]["looks"][0]["annotations"][0]["source"] == ""
+
+
+def test_an_untitled_item_is_not_warned_about_its_link(tmp_path):
+    text = YAML.replace("          - {title: 裙子, id: skirt}", "          - {title: 裙子, id: skirt}\n          - {source: foo}")
+    _, _, warned = _import(tmp_path, text)
+    assert not any("不是能打开的网址" in w for w in warned)
