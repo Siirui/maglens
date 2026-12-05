@@ -254,10 +254,25 @@ def test_a_portrait_that_breaks_late_is_left_out(tmp_path, monkeypatch, error, s
 
 @pytest.mark.parametrize("url, label", [
     ("https://www.themoviedb.org/movie/466272-once-upon-a-time-in-hollywood/images/backdrops", "TMDB"),
+    ("https://image.tmdb.org/t/p/original/x.jpg", "TMDB"),
+    ("https://m.themoviedb.org/movie/466272", "TMDB"),
     ("https://film-grab.com/2020/08/21/once-upon-a-time-in-hollywood/", "FILMGRAB"),
+    ("https://notbamfstyle.com/a", "notbamfstyle"),
     ("https://screenmusings.org/movie/blu-ray/x/pages/x-001.htm", "Screenmusings"),
     ("https://example.org/a", "example"),
 ])
 def test_still_sources_are_named(url, label):
     assert wardrobe._source_label(url) == label
     assert wardrobe._source_label(url, "剧照") == "剧照"
+
+
+def test_a_character_keeps_twelve_looks_and_says_so_past_that(tmp_path):
+    looks = "".join(f"\n      - id: extra{i}\n        poster_only: true\n        annotations: [{{title: 单品{i}}}]"
+                    for i in range(12))
+    text = YAML.replace("          - {title: 墨镜, sticker: ann_shades}", "          - {title: 墨镜, sticker: ann_shades}" + looks)
+    ep, _, warned = _import(tmp_path, text)
+    ann = next(c for c in ep["characters"] if c["id"] == "ann")
+    assert len(ann["looks"]) == wardrobe.MAX_LOOKS == 12
+    assert [lk["id"] for lk in ann["looks"]][-1] == "extra9"
+    assert any("ann/extra10" in w and "最多 12 套" in w for w in warned)
+    assert any("ann/extra11" in w and "最多 12 套" in w for w in warned)
