@@ -28,11 +28,15 @@ def main():
     ap.add_argument("--pics", default="0,last", help="picture numbers in page order, 'last', or 'all'")
     ap.add_argument("--pin", type=int, default=0, help="which pin to pick on each picture (0 = the first)")
     a = ap.parse_args()
+    sizes = [x for x in a.sizes.split(",") if x]
+    bad = [x for x in sizes if x not in SIZES]
+    if bad or not sizes:
+        ap.error(f"unknown size {', '.join(bad) or '(none)'}; use any of {','.join(SIZES)}")
     a.out_dir.mkdir(parents=True, exist_ok=True)
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        for name in a.sizes.split(","):
+        for name in sizes:
             w, h, scheme = SIZES[name]
             touch = w < 800
             page = browser.new_page(viewport={"width": w, "height": h}, color_scheme=scheme,
@@ -50,7 +54,9 @@ def main():
             if a.pics == "all":
                 picks = list(range(n))
             else:
-                picks = [n - 1 if x == "last" else int(x) for x in a.pics.split(",")]
+                picks = [n - 1 if x == "last" else int(x) for x in a.pics.split(",") if x]
+                if any(not 0 <= i < n for i in picks):
+                    raise SystemExit(f"--pics {a.pics}: this episode has pictures 0..{n - 1}")
             for i in picks:
                 page.evaluate(f"wardrobeShowPoster({i})")
                 page.wait_for_timeout(450)
@@ -64,7 +70,8 @@ def main():
                     page.evaluate("document.querySelector('#wx').scrollIntoView()")
                     page.wait_for_timeout(150)
                 page.screenshot(path=str(a.out_dir / f"{name}_{i:02d}.png"))
-            overflow = page.evaluate("document.querySelector('#wardrobe').scrollWidth > innerWidth")
+            overflow = page.evaluate("(() => { const w = document.querySelector('#wardrobe'), d = document.documentElement;"
+                                     " return w.scrollWidth > w.clientWidth + 1 || d.scrollWidth > d.clientWidth + 1; })()")
             print(f"{name} {w}x{h} {scheme}: errors={errors or 'none'} sideways-overflow={overflow}")
             page.close()
         browser.close()

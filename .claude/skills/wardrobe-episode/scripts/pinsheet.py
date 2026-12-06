@@ -4,8 +4,8 @@
 
 Reads <data_dir>/wardrobe/<slug>/episode.json (what the site shows, after the import), so run it after
 `python -m maglens.wardrobe --data-dir <data_dir> import ...`. Each pin is drawn as a yellow dot with its
-number and garment title; pins closer than 4% of the picture to each other are listed, because on a phone
-two dots that close are hard to tell apart and hard to tap.
+number and garment title. Pins that would sit closer than a dot's width (24px) on a 375px phone, where the
+picture is about 343px wide, are listed: dots that close overlap and are hard to tap.
 """
 import argparse
 import json
@@ -14,7 +14,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-CLOSE = 0.04
+PHONE_W, DOT = 343, 24   # the picture's width on a 375px phone and a pin's diameter there, in px
 
 
 def font(size: int):
@@ -46,6 +46,7 @@ def main():
         if only and p["id"] not in only:
             continue
         im = Image.open(root / (p.get("poster") or p["drawing"])).convert("RGB")
+        aspect = im.height / im.width
         im = im.resize((a.width, round(a.width * im.height / im.width)))
         d = ImageDraw.Draw(im)
         for i, pin in enumerate(p["pins"]):
@@ -57,8 +58,9 @@ def main():
             lx = x + 14 if x + 14 + lw <= im.width else max(0, x - 14 - lw)   # flip left near the right edge
             d.text((lx, y - 14), label, fill="black", font=small, stroke_width=3, stroke_fill="white")
             for j, q in enumerate(p["pins"][:i]):
-                if math.dist(pin["at"], q["at"]) < CLOSE:
-                    close.append(f"{p['id']}: {j + 1} and {i + 1} are {math.dist(pin['at'], q['at']):.3f} apart")
+                gap = math.hypot((pin["at"][0] - q["at"][0]) * PHONE_W, (pin["at"][1] - q["at"][1]) * PHONE_W * aspect)
+                if gap < DOT:
+                    close.append(f"{p['id']}: pins {j + 1} and {i + 1} are {gap:.0f}px apart on a phone")
         d.text((8, 8), f"{p['id']} · {p['kind']}", fill="red", font=f, stroke_width=3, stroke_fill="white")
         tiles.append(im)
     if not tiles:
@@ -74,7 +76,7 @@ def main():
         path.parent.mkdir(parents=True, exist_ok=True)
         out.save(path, quality=84)
         print(path)
-    print("\n".join(close) if close else f"no pins closer than {CLOSE}")
+    print("\n".join(close) if close else f"no two pins closer than {DOT}px on a phone")
 
 
 if __name__ == "__main__":

@@ -45,7 +45,7 @@ description: 做或更新 MagLens「电影衣橱」的一期：考据服装、�
 ### 1. 开工
 
 - **新的一期**：期号用英文片名的缩写（小写，比如 `ouatih`）。建 `episodes/<期号>/`、`assets/<期号>/posters/`、`assets/<期号>/stills/`，
-  yaml 照 `references/yaml.md` 的骨架写，ouatih 那份是完整的例子。
+  yaml 照 `references/yaml.md` 的骨架写，ouatih 那份是完整的例子。文件夹名和 yaml 的 `episode_id` 用同一个期号：网站、脚本都按 `episode_id` 认。
 - **更新一期**：先读那一期的 yaml（`posters` 和每个角色的 `looks`），列出现在每张图上是哪几套造型，后面加图时对着它查重。
 
 ### 2. 考据

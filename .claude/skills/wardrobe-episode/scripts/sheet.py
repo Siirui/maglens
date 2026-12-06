@@ -38,6 +38,8 @@ def main():
 
     files = []
     for s in a.sources:
+        if not s.exists():
+            raise SystemExit(f"not found: {s}")
         files += sorted((p for p in s.iterdir() if p.suffix.lower() in EXTS), key=natural) if s.is_dir() else [s]
     if not files:
         raise SystemExit("no pictures found")
