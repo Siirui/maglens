@@ -19,17 +19,19 @@ SIZES = {   # name: (width, height, colour scheme)
 }
 
 
-def pick_list(spec: str, n: int) -> list[int]:
-    picks = []
+def pick_list(spec: str, n: int | None) -> list[int]:
+    """Picture numbers from --pics; with n None, only the spelling is checked."""
+    picks, top = [], n if n is not None else float("inf")
+    have = f"0..{n - 1}" if n is not None else "numbers"
     for x in (t.strip() for t in spec.split(",")):
         if not x:
             continue
         if x == "last":
-            picks.append(n - 1)
-        elif x.isascii() and x.isdigit() and int(x) < n:
+            picks.append(n - 1 if n is not None else -1)
+        elif x.isascii() and x.isdigit() and int(x) < top:
             picks.append(int(x))
         else:
-            raise SystemExit(f"--pics {spec!r}: {x!r} is not a picture; this episode has 0..{n - 1}, 'last' or 'all'")
+            raise SystemExit(f"--pics {spec!r}: {x!r} is not a picture; use {have}, 'last' or 'all'")
     if not picks:
         raise SystemExit(f"--pics {spec!r}: no pictures named")
     return picks
@@ -48,6 +50,9 @@ def main():
     bad = [x for x in sizes if x not in SIZES]
     if bad or not sizes:
         ap.error(f"unknown size {', '.join(bad) or '(none)'}; use any of {','.join(SIZES)}")
+    a.pics = a.pics.strip()
+    if a.pics != "all":
+        pick_list(a.pics, None)   # catch a typo before the browser starts; the real count is checked per page
     a.out_dir.mkdir(parents=True, exist_ok=True)
 
     with sync_playwright() as p:
