@@ -2071,6 +2071,7 @@ async function openWardrobe(reqSlug) {
   WD.boards = wardrobeBoards(ep);
   WD.pi = 0;
   WD.split = 50;
+  WD.reveal++;   // (a card move still waiting for its frame belonged to the page before)
   wardrobeSelect(WD.boards[0]?.pins.length ? 0 : -1);
   renderWardrobeEpisode(ep, episodes);
   $("#wardrobe").scrollTop = 0;
@@ -2079,6 +2080,7 @@ async function openWardrobe(reqSlug) {
 // The catalog: one card per film, newest first. While there are only a few, a dashed card says more are coming.
 function renderWardrobeCatalog(episodes, missing = false) {
   WD.current = null;
+  WD.reveal++;
   WD.gallery = [];
   $("#w-head").innerHTML = `<header class="wh">
     <div class="wh-top">
@@ -2429,7 +2431,7 @@ function setWardrobeActive(idx, reveal = false, who = "") {
   wardrobeSelect(idx, who);
   for (const p of document.querySelectorAll("#wp-frame .w-pin")) p.classList.toggle("on", +p.dataset.wpin === WD.pin);
   renderWardrobePanel(WD.current);
-  const turn = ++WD.reveal;   // a later pick or another picture before the frame: this move is dropped
+  const turn = ++WD.reveal;   // a later pick, another picture or page before the frame: this move is dropped
   if (!reveal || !wardrobeNarrow()) return;
   requestAnimationFrame(() => {
     const card = $("#wp-pick .wp-card"), view = $("#wardrobe");
