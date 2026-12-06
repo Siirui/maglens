@@ -88,6 +88,11 @@ def main():
                 raise SystemExit(f"{name}: episode {a.slug!r} did not show on {a.base} (wrong slug, or not imported there?)"
                                  + (f"; script errors: {thrown}" if thrown else "")
                                  + (f"; console: {console}" if console else ""))
+            try:   # pictures and fonts, so a slow preview doesn't look like a broken layout
+                page.wait_for_load_state("load", timeout=30000)
+                page.evaluate("document.fonts.ready.then(() => true)")
+            except PlaywrightTimeout:
+                print(f"  {name}: pictures still loading after 30s; the screenshots may show gaps")
             page.wait_for_timeout(800)
             n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
             if n == 0:
