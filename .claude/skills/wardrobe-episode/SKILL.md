@@ -80,7 +80,7 @@ description: 做或更新 MagLens「电影衣橱」的一期：考据服装、�
 .venv/bin/python .claude/skills/wardrobe-episode/scripts/pinsheet.py $SCRATCH/wdtest/data <期号> $SCRATCH/pins [--only id,id]
 ```
 
-每张都用 Read 看：点在不在那件衣服上，编号对不对，有没有压着水印或片名字。脚本会列出在手机上会叠在一起的点（按 360 宽手机上的实际像素算），挪开。改了再导入、再画，直到都对。
+每张都用 Read 看：点在不在那件衣服上，编号对不对，有没有压着水印或片名字。脚本还会粗略列出在小手机上会挨在一起的点（按微信里 360 宽的手机算，连圆点的外圈），挪开；它宁可多报，没报的也还要看图。改了再导入、再画，直到都对。
 
 ### 6. 导入测试副本，看页面
 

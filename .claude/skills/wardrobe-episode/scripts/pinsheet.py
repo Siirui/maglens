@@ -4,9 +4,13 @@
 
 Reads <data_dir>/wardrobe/<slug>/episode.json (what the site shows, after the import), so run it after
 `python -m maglens.wardrobe --data-dir <data_dir> import ...`. Each pin is drawn as a yellow dot with its
-number and garment title. Pins that would overlap on the narrowest phone the site is checked at (360x780) are
-listed: there a picture is at most 328px wide and min(66vh, 620px) tall, and a pin is 28px across on a poster and
-24px on a still (style.css, the touch rules). Dots closer than that overlap and are hard to tap.
+number and garment title.
+
+It also lists pins whose dots would touch on a small phone. This is a rough check that errs on the cautious
+side: it takes a picture as small as it gets on a 360px-wide phone in WeChat (about 600px of height, so 66vh is
+about 396px), minus the frame's border, and a pin as its dot plus ring there (28 + 6px on a poster, 24 + 6px on a
+still; style.css, the touch rules). It does not count the picked pin growing a little, or the tap area around
+each pin, so pins it passes can still sit close: look at the sheet too.
 """
 import argparse
 import json
@@ -15,8 +19,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-PHONE_W, PHONE_H = 328, 0.66 * 780   # the most a picture gets on a 360x780 phone, in px
-POSTER_DOT, STILL_DOT = 28, 24        # a pin's diameter there; a still is a picture wider than 1.2:1
+PHONE_W, PHONE_H, BORDER = 360 - 32, 0.66 * 600, 5   # px: the frame's outer box at most, and its two borders
+POSTER_DOT, STILL_DOT = 28 + 6, 24 + 6               # a pin's dot plus its ring; a still is wider than 1.2:1
 
 
 def font(size: int):
@@ -48,9 +52,11 @@ def main():
         if only and p["id"] not in only:
             continue
         im = Image.open(root / (p.get("poster") or p["drawing"])).convert("RGB")
-        shown_w = min(PHONE_W, PHONE_H * im.width / im.height)
-        shown_h = shown_w * im.height / im.width
-        dot = STILL_DOT if im.width / im.height > 1.2 else POSTER_DOT
+        # the page takes a picture's shape from poster_size, which the server reads from this same file
+        ratio = im.width / im.height
+        shown_w = min(PHONE_W, PHONE_H * ratio) - BORDER   # the area inside the border, where pins sit
+        shown_h = shown_w / ratio
+        dot = STILL_DOT if ratio > 1.2 else POSTER_DOT
         im = im.resize((a.width, round(a.width * im.height / im.width)))
         d = ImageDraw.Draw(im)
         for i, pin in enumerate(p["pins"]):
@@ -65,7 +71,7 @@ def main():
                 gap = math.hypot((pin["at"][0] - q["at"][0]) * shown_w, (pin["at"][1] - q["at"][1]) * shown_h)
                 if gap < dot:
                     close.append(f"{p['id']}: pins {j + 1} and {i + 1} are {gap:.0f}px apart on a phone "
-                                 f"(a pin is {dot}px there)")
+                                 f"(a pin with its ring is {dot}px there)")
         d.text((8, 8), f"{p['id']} · {p['kind']}", fill="red", font=f, stroke_width=3, stroke_fill="white")
         tiles.append(im)
     if not tiles:
