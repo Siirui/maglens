@@ -10,6 +10,7 @@ of the screenshots) and the picture labels. Look at every screenshot before sayi
 import argparse
 from pathlib import Path
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from playwright.sync_api import sync_playwright
 
@@ -70,20 +71,23 @@ def main():
             touch = w < 800
             page = browser.new_page(viewport={"width": w, "height": h}, color_scheme=scheme,
                                     device_scale_factor=2 if touch else 1, has_touch=touch, is_mobile=touch)
-            errors = []
-            page.on("pageerror", lambda e: errors.append(str(e)))
+            errors, thrown = [], []   # every error the page logs; the scripts' own exceptions
+            page.on("pageerror", lambda e: (errors.append(str(e)), thrown.append(str(e))))
             page.on("console", lambda m: m.type == "error" and errors.append(m.text))
-            page.goto(f"{a.base}/#/wardrobe/{a.slug}")
+            try:
+                page.goto(f"{a.base}/#/wardrobe/{a.slug}")
+            except PlaywrightError as e:
+                raise SystemExit(f"nothing at {a.base}: start the preview first ({str(e).splitlines()[0]})")
             try:
                 page.wait_for_selector("#wp-frame", timeout=15000)
             except PlaywrightTimeout:
-                why = f"script errors: {errors}" if errors else "wrong slug, or not imported there?"
-                raise SystemExit(f"{name}: episode {a.slug!r} did not show on {a.base} ({why})")
+                raise SystemExit(f"{name}: episode {a.slug!r} did not show on {a.base} (wrong slug, or not imported there?)"
+                                 + (f"; script errors: {thrown}" if thrown else ""))
             page.wait_for_timeout(800)
             n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
             if n == 0:
                 raise SystemExit(f"{name}: the page shows no pictures for {a.slug}; check the import's messages"
-                                 + (f" (script errors: {errors})" if errors else ""))
+                                 + (f" (script errors: {thrown})" if thrown else ""))
             labels = page.evaluate("WD.boards.map(b => b.label || b.id)")
             picks = list(range(n)) if a.pics == "all" else pick_list(a.pics, n)   # before any screenshot
             picks = list(dict.fromkeys(picks))   # 0,last on a one-picture episode is one picture
@@ -94,22 +98,22 @@ def main():
                 page.wait_for_timeout(450)
                 page.evaluate("document.querySelector('#wx').scrollIntoView()")
                 page.wait_for_timeout(200)
-                have = page.evaluate(f"WD.boards[{i}].pins.length")   # pins the import could not match are not here
+                have = page.evaluate(f"WD.boards[{i}].pins.length")   # the import drops (and reports) pins it cannot match
+                want = a.pin
+                if have and want >= have:
+                    print(f"  {name} picture {i}: has {have} pins, no pin {want}; picking pin 0")
+                    want = 0
+                elif not have:
+                    print(f"  {name} picture {i}: no pins on this picture")
                 clicked = False
-                pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{a.pin}"]')
+                pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{want}"]') if have else None
                 if pin:
                     try:
                         pin.click(timeout=5000)
                         clicked = True
                         page.wait_for_timeout(400)
-                    except PlaywrightTimeout as e:   # covered or off screen: say so and go on with the next one
-                        print(f"  {name} picture {i}: could not click pin {a.pin}: {str(e).splitlines()[0]}")
-                elif have == 0:
-                    print(f"  {name} picture {i}: no pins on this picture")
-                elif a.pin >= have:
-                    print(f"  {name} picture {i}: has {have} pins, no pin {a.pin}; the page's first pin is picked")
-                else:
-                    print(f"  {name} picture {i}: pin {a.pin} is not on the page")
+                    except PlaywrightError as e:   # covered, off screen or redrawn: say so and go on
+                        print(f"  {name} picture {i}: could not click pin {want}: {str(e).splitlines()[0]}")
                 if touch and clicked:   # a pick on a phone scrolls the card into view itself, smoothly
                     page.evaluate(SETTLE)
                 else:
