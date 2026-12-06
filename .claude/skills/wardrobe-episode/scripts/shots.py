@@ -1,0 +1,76 @@
+"""Screenshot a film-wardrobe episode at the sizes the site must work at, with a pin picked on each picture.
+
+    python shots.py <out_dir> --slug ouatih [--base http://127.0.0.1:8766] [--sizes d1440,phone]
+                    [--pics 0,3,last | all] [--pin 0]
+
+Needs Playwright (in the MagLens venv). For each size it saves <size>_top.png (the film and the people) and
+<size>_<nn>.png for each chosen picture with pin --pin picked, and prints script errors, sideways overflow and
+the picture labels. Look at every screenshot before saying the page is fine.
+"""
+import argparse
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+SIZES = {   # name: (width, height, colour scheme)
+    "d1440": (1440, 900, "light"), "d1280": (1280, 800, "dark"), "d1100": (1100, 800, "light"),
+    "d1024": (1024, 768, "light"), "t768": (768, 1024, "light"), "phone": (375, 812, "light"),
+    "android": (360, 780, "dark"),
+}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("out_dir", type=Path)
+    ap.add_argument("--slug", required=True)
+    ap.add_argument("--base", default="http://127.0.0.1:8766", help="the preview server (default: the test copy)")
+    ap.add_argument("--sizes", default="d1440,d1280,d1024,phone,android", help=f"any of {','.join(SIZES)}")
+    ap.add_argument("--pics", default="0,last", help="picture numbers in page order, 'last', or 'all'")
+    ap.add_argument("--pin", type=int, default=0, help="which pin to pick on each picture (0 = the first)")
+    a = ap.parse_args()
+    a.out_dir.mkdir(parents=True, exist_ok=True)
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        for name in a.sizes.split(","):
+            w, h, scheme = SIZES[name]
+            touch = w < 800
+            page = browser.new_page(viewport={"width": w, "height": h}, color_scheme=scheme,
+                                    device_scale_factor=2 if touch else 1, has_touch=touch, is_mobile=touch)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+            page.goto(f"{a.base}/#/wardrobe/{a.slug}")
+            page.wait_for_selector("#wp-frame", timeout=15000)
+            page.wait_for_timeout(800)
+            page.screenshot(path=str(a.out_dir / f"{name}_top.png"))
+            labels = page.evaluate("[...document.querySelectorAll('.wp-thumb')]"
+                                   ".map(t => (t.querySelector('.wp-thumb-t') || t).textContent.trim())")
+            n = len(labels) or 1
+            if a.pics == "all":
+                picks = list(range(n))
+            else:
+                picks = [n - 1 if x == "last" else int(x) for x in a.pics.split(",")]
+            for i in picks:
+                page.evaluate(f"wardrobeShowPoster({i})")
+                page.wait_for_timeout(450)
+                page.evaluate("document.querySelector('#wx').scrollIntoView()")
+                page.wait_for_timeout(200)
+                pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{a.pin}"]')
+                if pin:
+                    pin.click()
+                    page.wait_for_timeout(400)
+                if not touch:   # on a phone the pick scrolls the card into view itself
+                    page.evaluate("document.querySelector('#wx').scrollIntoView()")
+                    page.wait_for_timeout(150)
+                page.screenshot(path=str(a.out_dir / f"{name}_{i:02d}.png"))
+            overflow = page.evaluate("document.querySelector('#wardrobe').scrollWidth > innerWidth")
+            print(f"{name} {w}x{h} {scheme}: errors={errors or 'none'} sideways-overflow={overflow}")
+            page.close()
+        browser.close()
+    print("pictures in page order:", " | ".join(f"{i} {t}" for i, t in enumerate(labels)))
+    print("saved to", a.out_dir)
+
+
+if __name__ == "__main__":
+    main()
