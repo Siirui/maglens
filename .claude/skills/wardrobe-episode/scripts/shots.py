@@ -19,6 +19,18 @@ SIZES = {   # name: (width, height, colour scheme)
 }
 
 
+def pick_list(spec: str, n: int) -> list[int]:
+    picks = []
+    for x in (t.strip() for t in spec.split(",")):
+        if x == "last":
+            picks.append(n - 1)
+        elif x.isdigit() and int(x) < n:
+            picks.append(int(x))
+        else:
+            raise SystemExit(f"--pics {spec!r}: {x!r} is not a picture; this episode has 0..{n - 1}, 'last' or 'all'")
+    return picks
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("out_dir", type=Path)
@@ -48,15 +60,9 @@ def main():
             page.wait_for_selector("#wp-frame", timeout=15000)
             page.wait_for_timeout(800)
             page.screenshot(path=str(a.out_dir / f"{name}_top.png"))
-            labels = page.evaluate("[...document.querySelectorAll('.wp-thumb')]"
-                                   ".map(t => (t.querySelector('.wp-thumb-t') || t).textContent.trim())")
-            n = len(labels) or 1
-            if a.pics == "all":
-                picks = list(range(n))
-            else:
-                picks = [n - 1 if x == "last" else int(x) for x in a.pics.split(",") if x]
-                if any(not 0 <= i < n for i in picks):
-                    raise SystemExit(f"--pics {a.pics}: this episode has pictures 0..{n - 1}")
+            n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
+            labels = page.evaluate("WD.boards.map(b => b.label || b.id)")
+            picks = list(range(n)) if a.pics == "all" else pick_list(a.pics, n)
             for i in picks:
                 page.evaluate(f"wardrobeShowPoster({i})")
                 page.wait_for_timeout(450)

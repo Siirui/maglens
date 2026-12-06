@@ -18,14 +18,13 @@ mkdir -p "$D/data" "$D/mags"
 D=$(cd "$D" && pwd)
 
 "$PY" -m maglens.wardrobe --data-dir "$D/data" import "$WS/episodes/$FOLDER"
-SLUG=$("$PY" -c 'import sys, yaml
-y = yaml.safe_load(open(sys.argv[1], encoding="utf-8")) or {}
-print(str(y.get("episode_id") or sys.argv[2]).strip().lower())' "$WS/episodes/$FOLDER/episode.yaml" "$FOLDER")
-[ "$SLUG" = "$FOLDER" ] || echo "!! episode_id is $SLUG, not $FOLDER: use $SLUG with pinsheet.py and shots.py"
+# the slug the import really used: the episode folder it has just (re)written
+SLUG=$(basename "$(ls -td "$D"/data/wardrobe/*/ | head -1)")
+[ "$SLUG" = "$FOLDER" ] || echo "!! the site calls this episode $SLUG, not $FOLDER (episode_id): use $SLUG with pinsheet.py and shots.py"
 
 PID=$(lsof -nP -iTCP:8766 -sTCP:LISTEN -t 2>/dev/null | head -1)
 if [ -n "$PID" ]; then
-  ARGS=$(ps -o args= -p "$PID")
+  ARGS=$(ps -ww -o args= -p "$PID")   # -ww: never cut a long data path short
   case "$ARGS" in
     *"--data-dir $D/data "*|*"--data-dir $D/data") ;;
     *) echo "!! 8766 is already served from another data folder:"; echo "   $ARGS"
