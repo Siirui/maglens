@@ -4,14 +4,16 @@
                     [--pics 0,3,last | all] [--pin 0]
 
 Needs Playwright (in the MagLens venv). For each size it saves <size>_top.png (the film and the people) and
-<size>_<nn>.png for each chosen picture with pin --pin picked, and prints script errors, sideways overflow and
-the picture labels. Look at every screenshot before saying the page is fine.
+<size>_<nn>.png for each chosen picture with pin --pin picked, and prints script errors, sideways overflow (on any
+of the screenshots) and the picture labels. Look at every screenshot before saying the page is fine.
 """
 import argparse
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
+OVERFLOW = ("(() => { const w = document.querySelector('#wardrobe'), d = document.documentElement;"
+            " return w.scrollWidth > w.clientWidth + 1 || d.scrollWidth > d.clientWidth + 1; })()")
 SIZES = {   # name: (width, height, colour scheme)
     "d1440": (1440, 900, "light"), "d1280": (1280, 800, "dark"), "d1100": (1100, 800, "light"),
     "d1024": (1024, 768, "light"), "t768": (768, 1024, "light"), "phone": (375, 812, "light"),
@@ -68,29 +70,44 @@ def main():
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.on("console", lambda m: m.type == "error" and errors.append(m.text))
             page.goto(f"{a.base}/#/wardrobe/{a.slug}")
-            page.wait_for_selector("#wp-frame", timeout=15000)
+            try:
+                page.wait_for_selector("#wp-frame", timeout=15000)
+            except Exception:
+                raise SystemExit(f"{name}: no episode {a.slug!r} on {a.base} (wrong slug, or not imported there?)")
             page.wait_for_timeout(800)
             n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
+            if n == 0:
+                raise SystemExit(f"{name}: the page shows no pictures for {a.slug}; check the import's messages")
             labels = page.evaluate("WD.boards.map(b => b.label || b.id)")
             picks = list(range(n)) if a.pics == "all" else pick_list(a.pics, n)   # before any screenshot
+            picks = list(dict.fromkeys(picks))   # 0,last on a one-picture episode is one picture
             page.screenshot(path=str(a.out_dir / f"{name}_top.png"))
+            overflow = page.evaluate(OVERFLOW)
             for i in picks:
-                page.evaluate(f"wardrobeShowPoster({i})")
+                page.evaluate(f"wardrobeShowPoster({i})")   # the page picks the picture's first pin itself
                 page.wait_for_timeout(450)
                 page.evaluate("document.querySelector('#wx').scrollIntoView()")
                 page.wait_for_timeout(200)
+                have = page.evaluate(f"WD.boards[{i}].pins.length")
+                drawn = page.evaluate("document.querySelectorAll('#wp-frame .w-pin').length")
+                if drawn < have:
+                    print(f"  {name} picture {i}: {have - drawn} of its {have} pins are not drawn; check them in episode.yaml")
+                clicked = False
                 pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{a.pin}"]')
                 if pin:
-                    pin.click()
-                    page.wait_for_timeout(400)
-                else:
-                    print(f"  {name} picture {i}: no pin {a.pin}, nothing picked")
-                if not touch:   # on a phone the pick scrolls the card into view itself
+                    try:
+                        pin.click(timeout=5000)
+                        clicked = True
+                        page.wait_for_timeout(400)
+                    except Exception as e:   # covered or off screen: say so and go on with the next one
+                        print(f"  {name} picture {i}: could not click pin {a.pin} ({type(e).__name__})")
+                elif a.pin >= have:
+                    print(f"  {name} picture {i}: has {have} pins, no pin {a.pin}; the page's own pick is shown")
+                if not (touch and clicked):   # a pick on a phone scrolls the card into view itself
                     page.evaluate("document.querySelector('#wx').scrollIntoView()")
                     page.wait_for_timeout(150)
                 page.screenshot(path=str(a.out_dir / f"{name}_{i:02d}.png"))
-            overflow = page.evaluate("(() => { const w = document.querySelector('#wardrobe'), d = document.documentElement;"
-                                     " return w.scrollWidth > w.clientWidth + 1 || d.scrollWidth > d.clientWidth + 1; })()")
+                overflow = overflow or page.evaluate(OVERFLOW)
             print(f"{name} {w}x{h} {scheme}: errors={errors or 'none'} sideways-overflow={overflow}")
             page.close()
         browser.close()
