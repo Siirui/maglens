@@ -2013,7 +2013,7 @@ document.addEventListener("keydown", e => {
 // drag across the picture to compare them. Numbered pins mark the garments; the panel beside it tells about the
 // one picked, the character's other pieces on this poster, and how to wear the look today.
 const WD = { episodes: [], current: null, boards: [], pi: 0, pin: -1, who: "", split: 50, gallery: [], stageLen: 0, req: 0,
-  moreHtml: "" };   // what is under the still now (#wp-more), so the same again is not rewritten and read out
+  moreHtml: "", reveal: 0 };   // what is under the still now (#wp-more), so the same again is not rewritten and read out
 const WARDROBE_TIER = { inferred: "推测", style: "穿搭思路" };     // a garment with a source needs no badge
 const wardrobeImgUrl = (slug, name) => `/api/wardrobe/${encodeURIComponent(slug)}/img/${encodeURIComponent(name)}`;
 const WD_NARROW = matchMedia("(max-width: 960px)");   // one column (style.css: the same width)
@@ -2429,10 +2429,11 @@ function setWardrobeActive(idx, reveal = false, who = "") {
   wardrobeSelect(idx, who);
   for (const p of document.querySelectorAll("#wp-frame .w-pin")) p.classList.toggle("on", +p.dataset.wpin === WD.pin);
   renderWardrobePanel(WD.current);
+  const turn = ++WD.reveal;   // a later pick or another picture before the frame: this move is dropped
   if (!reveal || !wardrobeNarrow()) return;
   requestAnimationFrame(() => {
     const card = $("#wp-pick .wp-card"), view = $("#wardrobe");
-    if (!card || view.hidden) return;
+    if (turn !== WD.reveal || !card || view.hidden || (reveal instanceof Element && !reveal.isConnected)) return;
     const r = card.getBoundingClientRect(), v = view.getBoundingClientRect(), need = Math.min(r.height, 180) + 12;
     let dy = r.top + need > v.bottom ? r.top + need - v.bottom
       : r.top >= v.top ? 0 : r.bottom - v.top >= need ? r.top - v.top - 12
@@ -2447,6 +2448,7 @@ function wardrobeShowPoster(i, who = "") {
   const step = Math.sign(i - WD.pi);
   WD.pi = i;
   WD.split = 50;
+  WD.reveal++;
   const b = WD.boards[i], first = who ? b.pins.findIndex(p => p.character === who) : (b.pins.length ? 0 : -1);
   wardrobeSelect(first, who);
   for (const t of document.querySelectorAll(".wp-thumb")) {
