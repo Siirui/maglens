@@ -1562,9 +1562,10 @@ function renderShelfBanners(newsIssues, wardrobeEpisodes) {
   }
   if (wardrobeEpisodes.length) {
     const ep = wardrobeEpisodes[0];
-    const art = ep.cover ? `<span class="wdisp-art"><img alt="" src="${wardrobeImgUrl(ep.slug, ep.cover)}"></span>` : "";
+    const artName = ep.poster_thumb || ep.cover;   // what the episode is made of: its posters (else its drawing)
+    const art = artName ? `<span class="wdisp-art${ep.poster_thumb ? " poster" : ""}"><img alt="" src="${wardrobeImgUrl(ep.slug, artName)}"></span>` : "";
     const chars = (ep.character_names || []).join(" · ");
-    const count = (ep.look_count || 0) > (ep.character_count || 0) ? `${ep.look_count} 套造型` : `${ep.item_count} 件单品`;
+    const count = wdCounts(ep);
     const yr = ep.film?.year ? ` (${ep.film.year})` : "";
     cards.push(`<a class="wdisp" href="#/wardrobe/${esc(ep.slug)}">
       <span class="sticker" aria-hidden="true">CINEMA!</span>
@@ -1815,15 +1816,25 @@ function openNewsLightbox(idx, step = 1) {
   const g = all[idx];
   $("#nlb-img").src = g.src;
   $("#nlb-img").alt = g.title;
-  $("#nlb-count").textContent = `${shown.indexOf(g) + 1} / ${shown.length}`;
+  const one = shown.length < 2;
+  $("#nlb-prev").hidden = $("#nlb-next").hidden = one;
+  $("#nlb-count").textContent = one ? "" : `${shown.indexOf(g) + 1} / ${shown.length}`;
   $("#nlb-title").textContent = g.title;
   const lk = $("#nlb-link");
+  lk.textContent = NEWS.lbWardrobe ? "出处 ↗" : "原文 ↗";
   if (g.url) { lk.href = g.url; lk.hidden = false; } else lk.hidden = true;
-  $("#news-lb").hidden = false;
+  const lb = $("#news-lb");
+  if (lb.hidden) {   // opening: the focus goes in, and back where it was on closing
+    NEWS.lbBack = document.activeElement;
+    lb.hidden = false;
+    $("#nlb-close").focus({ preventScroll: true });
+  }
 }
 function closeNewsLightbox() {
-  const lb = $("#news-lb");
+  const lb = $("#news-lb"), back = lb && !lb.hidden ? NEWS.lbBack : null;
+  NEWS.lbBack = null;
   if (lb) lb.hidden = true;
+  if (back?.isConnected) back.focus({ preventScroll: true });
   NEWS.lbIdx = -1;
   NEWS.lbWardrobe = false;
   if (lb) lb.classList.remove("w-lb");
@@ -1975,6 +1986,12 @@ $("#nlb-next").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx + 1))
 $("#news-lb").addEventListener("click", e => { if (e.target === $("#news-lb")) closeNewsLightbox(); });
 document.addEventListener("keydown", e => {
   if ($("#news-lb").hidden) return;
+  if (e.key === "Tab") {   // the focus stays in the view while it is open
+    const f = [...$("#news-lb").querySelectorAll("button, a[href]")].filter(x => !x.hidden);
+    const i = f.indexOf(document.activeElement);
+    if (f.length && (e.shiftKey ? i <= 0 : i < 0 || i === f.length - 1)) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+    return;
+  }
   if (e.key === "Escape") closeNewsLightbox();
   else if (e.key === "ArrowLeft") openNewsLightbox(NEWS.lbIdx - 1, -1);
   else if (e.key === "ArrowRight") openNewsLightbox(NEWS.lbIdx + 1);
@@ -2034,7 +2051,8 @@ async function openWardrobe(reqSlug) {
   }
   // #/wardrobe is the catalog; an episode that is not there (taken down, a bad link) lands there too
   if (!reqSlug || !episodes.some(e => e.slug === reqSlug)) {
-    renderWardrobeCatalog(episodes);
+    renderWardrobeCatalog(episodes, !!reqSlug);
+    if (reqSlug) history.replaceState(null, "", "#/wardrobe");   // (no hashchange: nothing renders twice)
     $("#wardrobe").scrollTop = 0;
     return;
   }
@@ -2058,7 +2076,7 @@ async function openWardrobe(reqSlug) {
 }
 
 // The catalog: one card per film, newest first. While there are only a few, a dashed card says more are coming.
-function renderWardrobeCatalog(episodes) {
+function renderWardrobeCatalog(episodes, missing = false) {
   WD.current = null;
   WD.gallery = [];
   $("#w-head").innerHTML = `<header class="wh">
@@ -2067,11 +2085,11 @@ function renderWardrobeCatalog(episodes) {
     </div>
     <h1>电影衣橱</h1>
     <p class="wh-sub">一部电影一期：角色的衣服、配饰一件件标出来，再说说今天怎么穿。</p>
+    ${missing ? `<p class="wh-miss" role="status">这一期找不到了，看看下面这些。</p>` : ""}
   </header>`;
   const cards = episodes.map(e => {
     const f = e.film || {};
-    const count = e.poster_count || e.still_count ? wdCounts(e)
-      : (e.look_count || 0) > (e.character_count || 0) ? `${e.look_count} 套造型` : `${e.item_count} 件单品`;
+    const count = wdCounts(e);
     const who = (e.character_names || []).join(" · ");
     const art = e.poster_thumb || e.cover;
     return `<a class="wcat-card" href="#/wardrobe/${esc(e.slug)}">
@@ -2084,7 +2102,7 @@ function renderWardrobeCatalog(episodes) {
       <span class="wcat-s">${who ? `${esc(who)} · ` : ""}${count}</span>
     </a>`;
   });
-  if (episodes.length < 3) cards.push(`<div class="wcat-card wcat-soon"><span class="wcat-art">下一部<br>正在画</span></div>`);
+  if (episodes.length < 3) cards.push(`<div class="wcat-card wcat-soon"><span class="wcat-art">下一部<br>准备中</span></div>`);
   $("#w-body").innerHTML = `<div class="wcat-grid">${cards.join("")}</div>`;
   $("#w-archive").innerHTML = "";
 }
@@ -2129,8 +2147,11 @@ const WD_ZOOM = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" str
 
 const WD_GROUPS = { official: "正式海报", regional: "各地海报", still: "剧照", in_film: "片中片" };
 const wdNoun = b => b?.kind === "still" ? "剧照" : "海报";
-const wdCounts = e => [e.poster_count && `${e.poster_count} 张海报`, e.still_count && `${e.still_count} 张剧照`]
-  .filter(Boolean).join(" · ");
+function wdCounts(e) {
+  const pics = (e.poster_count || 0) + (e.still_count || 0);
+  const what = (e.look_count || 0) > (e.character_count || 0) ? `${e.look_count} 套造型` : `${e.item_count || 0} 件单品`;
+  return [pics && `${pics} 张图`, what].filter(Boolean).join(" · ");
+}
 // the section's name: what the pictures in it are
 const wdPictures = boards => {
   const still = boards.some(b => b.kind === "still"), poster = boards.some(b => b.poster && b.kind !== "still");
@@ -2139,13 +2160,14 @@ const wdPictures = boards => {
 const wdRatio = b => { const [w, h] = b?.poster_size || b?.drawing_size || [2, 3]; return w > 0 && h > 0 ? w / h : 2 / 3; };
 const wdWide = b => wdRatio(b) > 1.2;   // a still (or any landscape picture): laid out as one everywhere
 const wdShort = name => String(name || "").split(/\s+/)[0];
+const wdScroll = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 // The page reads top down: what the film is about, who the people are, then their clothes poster by poster.
 function renderWardrobeEpisode(ep, episodes) {
   const film = ep.film || {};
   const yr = film.year ? ` (${film.year})` : "";
   const meta = [
-    film.setting && `年代 · ${film.setting}`,
+    film.setting && `时间地点 · ${film.setting}`,
     film.costume_designer && `服装设计 · ${film.costume_designer}`,
     film.director && `导演 · ${film.director}`,
   ].filter(Boolean);
@@ -2171,7 +2193,8 @@ function renderWardrobeEpisode(ep, episodes) {
     ${people.length ? `<h2 class="wi-k">人物</h2>
     <div class="wi-cards">${people.map(c => {
       const img = c.portrait;
-      const go = boards.some(b => b.pins.some(p => p.character === c.id));
+      const looks = c.looks.map(lk => ({ lk, at: boards.findIndex(b => b.cast.some(x => x.character === c.id && x.look === lk.id)
+        && b.pins.some(p => p.character === c.id)) })).filter(x => x.at >= 0);
       return `<article class="wi-card">
         ${img ? `<div class="wi-face"><img loading="lazy" alt="${esc(c.name)}" src="${wardrobeImgUrl(ep.slug, img)}"></div>` : ""}
         <div class="wi-body">
@@ -2179,8 +2202,12 @@ function renderWardrobeEpisode(ep, episodes) {
           <div class="wi-actor">${c.actor ? `${esc(c.actor)} 饰 · ` : ""}${esc(c.zh_role)}</div>
           ${c.intro ? `<p>${esc(c.intro)}</p>` : ""}
           ${c.style_line ? `<div class="wi-style">${esc(c.style_line)}</div>` : ""}
-          ${go ? `<button type="button" class="wi-go" data-wgo="${esc(c.id)}">看 ${esc(wdShort(c.name))} 的穿搭 →</button>` : ""}
         </div>
+        ${looks.length ? `<div class="wi-looks" role="group" aria-label="${esc(wdShort(c.name))} 的 ${looks.length} 套造型">
+          <div class="wi-looks-k">${esc(wdShort(c.name))} 的 ${looks.length} 套造型</div>
+          ${looks.map(x => `<button type="button" class="wi-look" data-wgo="${esc(c.id)}" data-wat="${x.at}">${
+            esc(x.lk.label || x.lk.id)}</button>`).join("")}
+        </div>` : ""}
       </article>`;
     }).join("")}</div>` : ""}
   </section>` : "";
@@ -2222,7 +2249,7 @@ function renderWardrobeEpisode(ep, episodes) {
       return `<a class="narch-card${e.slug === ep.slug ? " cur" : ""}" href="#/wardrobe/${esc(e.slug)}">
         ${art ? `<img loading="lazy" alt="" src="${wardrobeImgUrl(e.slug, art)}">` : ""}
         <span class="nt">${esc(e.film?.zh || e.slug)}</span>
-        <span class="ns">${esc(e.issue_no || "")}${e.poster_count || e.still_count ? ` · ${wdCounts(e)}` : ""}</span>
+        <span class="ns">${esc(e.issue_no || "")} · ${wdCounts(e)}</span>
       </a>`;
     }).join("")}</div>
   </section>` : "";
@@ -2232,7 +2259,7 @@ function renderWardrobeEpisode(ep, episodes) {
 function wardrobeCrop(ep, b, pin) {
   const name = b.poster || b.drawing, [w, h] = b.poster_size || b.drawing_size || [2, 3];
   if (!name || b.cutout) return "";
-  const z = pin.zoom || 3, r = w > 0 && h > 0 ? w / h : 2 / 3, zy = z / r;
+  const r = w > 0 && h > 0 ? w / h : 2 / 3, z = (pin.zoom || 3) * Math.max(1, r), zy = z / r;   // zy: the height's zoom
   const clamp = v => Math.max(0, Math.min(1, v));
   const px = clamp((pin.at[0] * z - .5) / (z - 1)), py = zy > 1 ? clamp((pin.at[1] * zy - .5) / (zy - 1)) : .5;
   return `background-image:url('${wardrobeImgUrl(ep.slug, name)}');background-size:${(z * 100).toFixed(1)}% auto;` +
@@ -2286,6 +2313,7 @@ function renderWardrobePoster(ep, step = 0) {
       <button type="button" class="wp-zoom" data-wlb="${posterIdx >= 0 ? posterIdx : drawIdx}" aria-label="放大看">${WD_ZOOM}</button>
     </div>
   </div>
+  <div class="wp-pick" id="wp-pick" aria-live="polite"></div>
   ${cap ? `<div class="wp-cap">${cap}</div>` : ""}
   <div class="wp-more" id="wp-more" aria-live="polite"></div>`;
   WD.moreHtml = "";
@@ -2294,7 +2322,8 @@ function renderWardrobePoster(ep, step = 0) {
 
 // Who is on this poster (tabs when more than one), the garment picked, that character's other pins on this
 // poster, and how to wear the look worn on it. Beside a still (short and wide) on a wide screen, how to wear it
-// goes under the still instead (#wp-more), where there is room, and the two columns come out about even.
+// goes under the still instead (#wp-more), where there is room, and the two columns come out about even. On one
+// column the garment picked goes right under the picture (#wp-pick), so a tap shows it with the picture in view.
 function renderWardrobePanel(ep, fade = false) {
   const host = $("#wp-panel"), b = WD.boards[WD.pi];
   if (!host || !b) return;
@@ -2302,7 +2331,11 @@ function renderWardrobePanel(ep, fade = false) {
   const c = b.cast.find(x => x.character === WD.who) || b.cast[0];
   const { ch, look } = wardrobeLook(ep, c?.character, c?.look);
   const more = $("#wp-more");
-  if (!ch || !look) { host.innerHTML = ""; if (more) more.innerHTML = WD.moreHtml = ""; wardrobeStick(); return; }
+  const pick = $("#wp-pick");
+  if (!ch || !look) {
+    host.innerHTML = ""; if (more) more.innerHTML = WD.moreHtml = ""; if (pick) pick.innerHTML = "";
+    wardrobeStick(); return;
+  }
   const mine = b.pins.map((p, i) => ({ p, i, m: p.character === ch.id && wardrobeLook(ep, p.character, p.look).look?.annotations[p.item] }))
     .filter(x => x.m);
   const cur = WD.pin >= 0 && b.pins[WD.pin]?.character === ch.id ? b.pins[WD.pin] : null;   // a number past this picture's pins: none
@@ -2315,7 +2348,7 @@ function renderWardrobePanel(ep, fade = false) {
   }).join("")}</div>` : "";
   const when = [look.label, look.when].filter(Boolean).join(" · ");
   const head = `<div class="wp-head">
-    <h2>${esc(ch.name)}</h2>
+    ${tabs ? "" : `<h2>${esc(ch.name)}</h2>`}
     <div class="wp-role">${esc(ch.zh_role)}${look.vibe ? ` · 「${esc(look.vibe)}」` : ""}</div>
     ${when ? `<div class="wp-when">${esc(when)}</div>` : ""}
     ${wardrobePal(look.palette)}
@@ -2326,7 +2359,8 @@ function renderWardrobePanel(ep, fade = false) {
     const n = WD.pin + 1, crop = wardrobeCrop(ep, b, cur);
     const st = !crop && a.sticker ? wardrobeAddImg(ep, a.sticker, `${ch.name} · ${a.title}`, a.source || "") : -1;
     const badge = WARDROBE_TIER[a.tier] ? `<span class="w-tier ${esc(a.tier)}">${WARDROBE_TIER[a.tier]}</span>` : "";
-    const src = a.source ? `<a class="w-src" href="${esc(a.source)}" target="_blank" rel="noopener noreferrer">出处 · ${
+    const src = a.source && a.source !== b.source   // the picture's own source is under the picture already
+      ? `<a class="w-src" href="${esc(a.source)}" target="_blank" rel="noopener noreferrer">出处 · ${
       esc(a.source_label || "原文")} ↗</a>` : "";
     const tile = crop
       ? `<div class="wp-crop" role="button" tabindex="0" data-wlb="${posterIdx}" aria-label="看整张${wdNoun(b)}：${esc(a.title)}" style="${crop}"></div>`
@@ -2367,10 +2401,12 @@ function renderWardrobePanel(ep, fade = false) {
     ${wardrobeKws(look.how_to_wear?.keywords)}
   </div>` : "";
   const under = !!more && !!more.closest(".wp.wide") && !wardrobeNarrow();   // a still, two columns
-  host.innerHTML = `${tabs}${head}${card}${minis}${under ? "" : story + htw}`;
+  const pickHere = !!pick && wardrobeNarrow();
+  host.innerHTML = `${tabs}${head}${pickHere ? "" : card}${minis}${under ? "" : story + htw}`;
+  if (pick) pick.innerHTML = pickHere ? card : "";
   const moreHtml = under ? story + htw : "", moreNew = !!more && WD.moreHtml !== moreHtml;
   if (moreNew) more.innerHTML = WD.moreHtml = moreHtml;   // unchanged: not rewritten, not read out again
-  for (const el of [host, moreNew ? more : null]) {
+  for (const el of [host, moreNew ? more : null, pickHere ? pick : null]) {
     if (!el) continue;
     el.classList.toggle("wp-fade", fade);
     if (fade) el.addEventListener("animationend", () => el.classList.remove("wp-fade"), { once: true });
@@ -2382,16 +2418,16 @@ WD_NARROW.addEventListener?.("change", () => {
   if (WD.current && !$("#wardrobe").hidden) renderWardrobePanel(WD.current);
 });
 
-// A pin picked on the picture or under the card: the pins light up and the panel follows. On a phone the card
-// sits below the picture, so it is scrolled up into view when a pin on the picture was tapped.
+// A pin picked on the picture or under the card: the pins light up and the panel follows. On one column the card
+// is right under the picture; when a tap on the picture leaves its top off screen, the page moves just enough.
 function setWardrobeActive(idx, reveal = false, who = "") {
   wardrobeSelect(idx, who);
   for (const p of document.querySelectorAll("#wp-frame .w-pin")) p.classList.toggle("on", +p.dataset.wpin === WD.pin);
   renderWardrobePanel(WD.current);
-  const card = $("#wp-panel .wp-card");
+  const card = $("#wp-pick .wp-card"), view = $("#wardrobe");
   if (reveal && card && wardrobeNarrow()) {
-    const r = card.getBoundingClientRect(), end = $("#wardrobe").getBoundingClientRect().bottom;
-    if (r.top > end - 120) card.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const r = card.getBoundingClientRect(), need = Math.min(r.height, 180) + 12, end = view.getBoundingClientRect().bottom;
+    if (r.top + need > end) view.scrollBy({ top: r.top + need - end, behavior: wdScroll() });
   }
 }
 // Another poster: from the rail, the arrows, a swipe, or a person's card above (`who`: start on that person).
@@ -2406,7 +2442,7 @@ function wardrobeShowPoster(i, who = "") {
     const on = +t.dataset.wposter === i;
     t.classList.toggle("on", on);
     t.setAttribute("aria-pressed", String(on));
-    if (on) t.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    if (on) t.scrollIntoView({ block: "nearest", inline: "nearest", behavior: wdScroll() });
   }
   renderWardrobePoster(WD.current, step);
 }
@@ -2446,17 +2482,40 @@ function wardrobeLightbox(idx) {
 }
 
 $("#w-body").addEventListener("click", e => {
+  const el = document.activeElement, back = el?.closest?.("#w-body [data-wpin], #w-body [data-wwho], #w-body [data-wstep]");
+  wardrobeClick(e);
+  if (back && !back.isConnected) wardrobeRefocus(back);
+});
+// The same control in what was drawn instead of it (a step button that is now off: the other one).
+function wardrobeRefocus(old) {
+  const d = old.dataset, sel = d.wstep ? `[data-wstep="${d.wstep}"]` : d.wwho ? `[data-wwho="${CSS.escape(d.wwho)}"]`
+    : `.${old.classList.contains("w-pin") ? "w-pin" : "wp-mini"}[data-wpin="${d.wpin}"]`;
+  let to = $(`#w-body ${sel}`);
+  if (!to || to.disabled) to = $("#w-body [data-wstep]:not(:disabled)");
+  to?.focus({ preventScroll: true });
+}
+document.addEventListener("keydown", e => {
+  if ($("#wardrobe").hidden || !WD.current || !$("#news-lb").hidden || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+  if (e.target.closest?.("input, textarea, select, [contenteditable], .wp-knob") || document.querySelector("dialog[open]")) return;
+  const to = WD.pi + (e.key === "ArrowRight" ? 1 : -1);
+  if (!WD.boards[to]) return;
+  e.preventDefault();
+  wardrobeShowPoster(to);
+});
+function wardrobeClick(e) {
   const poster = e.target.closest("[data-wposter]");
   if (poster) return wardrobeShowPoster(+poster.dataset.wposter);
   const step = e.target.closest("[data-wstep]");
   if (step) return wardrobeShowPoster(WD.pi + +step.dataset.wstep);
   const go = e.target.closest("[data-wgo]");
   if (go) {
-    const who = go.dataset.wgo, i = WD.boards.findIndex(b => b.pins.some(p => p.character === who));
+    const who = go.dataset.wgo, i = go.dataset.wat !== undefined ? +go.dataset.wat
+      : WD.boards.findIndex(b => b.pins.some(p => p.character === who));
     if (i < 0) return;
     if (i === WD.pi) setWardrobeActive(WD.boards[i].pins.findIndex(p => p.character === who), false, who);
     else wardrobeShowPoster(i, who);
-    $("#wx")?.scrollIntoView({ block: "start", behavior: "smooth" });
+    $("#wx")?.scrollIntoView({ block: "start", behavior: wdScroll() });
     return;
   }
   const who = e.target.closest("[data-wwho]");
@@ -2468,7 +2527,7 @@ $("#w-body").addEventListener("click", e => {
   if (lb) { e.stopPropagation(); wardrobeLightbox(+lb.dataset.wlb); return; }
   const pin = e.target.closest("[data-wpin]");
   if (pin) { e.stopPropagation(); setWardrobeActive(+pin.dataset.wpin, pin.classList.contains("w-pin")); }
-});
+}
 $("#w-body").addEventListener("keydown", e => {
   const knob = e.target.closest(".wp-knob");
   if (knob) {

@@ -90,7 +90,8 @@ def test_pages_that_are_one_picture_are_shown_together():
 LIGHTBOX = r"""
 const src = require("fs").readFileSync(process.argv[1], "utf8");
 const els = {};
-var $ = sel => els[sel] || (els[sel] = { hidden: true });
+var $ = sel => els[sel] || (els[sel] = { hidden: true, focus() {} });
+var document = { activeElement: null };
 var NEWS = { gallery: [], lbIdx: -1 };
 var closed = 0;
 function closeNewsLightbox() { closed++; NEWS.lbIdx = -1; }
@@ -345,27 +346,30 @@ def test_wardrobe_channel_wiring_and_csp():
     assert "WD_GROUPS" in app and "wardrobeCrop(" in app
     for kind in ("official", "regional", "still", "in_film"):   # every kind the import keeps has a heading
         assert re.search(rf"WD_GROUPS = \{{[^}}]*\b{kind}:", app), kind
-    # pins on the picture are see-through until picked or pointed at
-    assert re.search(r"\.wp-frame \.w-pin \{[^}]*opacity: \.5", css)
-    assert re.search(r"\.wp-frame \.w-pin\.on \{ opacity: 1", css)
+    # pins on the picture have a see-through fill until picked or pointed at (ring and number stay solid)
+    assert re.search(r"\.wp-frame \.w-pin \{[^}]*background: var\(--w-pin-fill\)", css)
+    assert re.search(r"\.wp-frame \.w-pin\.on \{[^}]*background: var\(--yellow\)", css)
     # pointing makes a pin solid only where there is a pointer: a tap leaves :hover stuck on a phone
-    assert re.search(r"@media \(hover: hover\) and \(pointer: fine\) \{ \.wp-frame \.w-pin:hover \{ opacity: 1", css)
-    # a still keeps the panel beside it, like a poster: the picture's column follows its shape, short of the
-    # panel's room, and the rail has no scrollbar (it fades at an end with more past it)
+    assert re.search(r"@media \(hover: hover\) and \(pointer: fine\) \{ \.wp-frame \.w-pin:hover \{ background: var\(--yellow\)", css)
+    # a still keeps the panel beside it, like a poster; the panel keeps one width so paging never moves the text,
+    # and the rail has no scrollbar (it fades at an end with more past it)
     assert ".wp.wide .wp-panel" not in css and 'style.setProperty("--wp-r"' in app
-    assert re.search(r"\.wp \{[^}]*grid-template-columns: var\(--wp-rail\)\s+min\(calc\(var\(--wp-h\) \* var\(--wp-r", css)
+    assert re.search(r"\.wp \{[^}]*grid-template-columns: var\(--wp-rail\) minmax\(0, 1fr\) var\(--wp-side\)", css)
+    # on one column the garment picked sits right under the picture; each person's looks open their picture
+    assert 'id="wp-pick"' in app and "pickHere ? card" in app and 'data-wat="' in app
     assert re.search(r"\.wp-rail \{[^}]*scrollbar-width: none", css) and ".wp-rail::-webkit-scrollbar { display: none; }" in css
     assert "wardrobeRailEnds" in app and ".wp-rail.more-down" in css
     assert 'classList.toggle("wide"' in app
     # beside a still, how to wear it goes under the still where there is room (on a wide screen only)
     assert 'id="wp-more" aria-live="polite"' in app and 'more.closest(".wp.wide") && !wardrobeNarrow()' in app
     assert ".wp-more:not(:empty)" in css
-    assert re.search(r"@media not all and \(hover: hover\) and \(pointer: fine\) \{[^}]*\.wp-frame \.w-pin \{ opacity: \.75", css)
+    assert re.search(r"@media not all and \(hover: hover\) and \(pointer: fine\) \{[^@]*\.wp-frame \.w-pin \{ background: var\(--w-pin-fill-touch\)", css)
+    assert "--w-pin-fill:" in css and "--w-pin-fill-touch:" in css
     # the pager sits above the picture, where a wide still and a tall poster both start: it stays under the pointer
     assert 'class="wp-bar"' in app and app.index('class="wp-bar"') < app.index('class="wp-frame-wrap')
-    # the catalog counts posters and stills apart
-    assert "still_count" in app and "张剧照" in app
-    for rule in (".shelf-banners", ".wdisp", ".wi-card", ".wi-go", ".wx-h", ".wp-rail", ".wp-frame", ".w-pin",
+    # every entry (shelf banner, catalog, archive) counts the same way: pictures and looks
+    assert "function wdCounts(e)" in app and "张图" in app and app.count("wdCounts(") >= 4
+    for rule in (".shelf-banners", ".wdisp", ".wi-card", ".wi-look", ".wx-h", ".wp-rail", ".wp-frame", ".w-pin",
                  ".wp-nav", ".wp-crop", ".wp-panel", ".w-bridge"):
         assert rule in css, rule
     # changing poster slides it in, unless the reader asked for less motion; no tilted card behind the poster
@@ -374,6 +378,7 @@ def test_wardrobe_channel_wiring_and_csp():
     # the picked person tab and garment must not fall back to the dark `button.on` look
     assert re.search(r"\.wp-tab\.on \{[^}]*background:", css) and re.search(r"\.wp-mini\.on \{[^}]*background:", css)
     # #/wardrobe is the catalog of films; every episode page links back to it
-    assert "renderWardrobeCatalog(episodes)" in app and 'class="wh-all" href="#/wardrobe"' in app
+    assert "renderWardrobeCatalog(episodes, !!reqSlug)" in app and 'class="wh-all" href="#/wardrobe"' in app
+    assert "这一期找不到了" in app   # a link to an episode that is gone says so on the catalog
     for rule in (".wcat-grid", ".wcat-card", ".wcat-soon", ".wh-all"):
         assert rule in css, rule
