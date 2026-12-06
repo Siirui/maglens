@@ -2016,7 +2016,8 @@ const WD = { episodes: [], current: null, boards: [], pi: 0, pin: -1, who: "", s
   moreHtml: "" };   // what is under the still now (#wp-more), so the same again is not rewritten and read out
 const WARDROBE_TIER = { inferred: "推测", style: "穿搭思路" };     // a garment with a source needs no badge
 const wardrobeImgUrl = (slug, name) => `/api/wardrobe/${encodeURIComponent(slug)}/img/${encodeURIComponent(name)}`;
-const WD_NARROW = matchMedia("(max-width: 960px)");   // one column (style.css: the same width)
+const WD_NARROW = matchMedia("(max-width: 960px)");
+const WD_ROW = matchMedia("(max-width: 1199px)");   // the rail runs across the top (style.css)   // one column (style.css: the same width)
 const wardrobeNarrow = () => WD_NARROW.matches;
 
 async function openWardrobe(reqSlug) {
@@ -2457,9 +2458,13 @@ function wardrobeRailShow(t) {
   const rail = t.closest(".wp-rail");
   if (!rail) return;
   const r = rail.getBoundingClientRect(), q = t.getBoundingClientRect();
-  const dx = q.left < r.left ? q.left - r.left - 12 : q.right > r.right ? q.right - r.right + 12 : 0;
-  const dy = q.top < r.top ? q.top - r.top - 12 : q.bottom > r.bottom ? q.bottom - r.bottom + 12 : 0;
-  if (dx || dy) rail.scrollBy({ left: dx, top: dy, behavior: wdScroll() });
+  if (WD_ROW.matches) {   // a row: sideways
+    const dx = q.left < r.left ? q.left - r.left - 12 : q.right > r.right ? q.right - r.right + 12 : 0;
+    if (dx) rail.scrollBy({ left: dx, behavior: wdScroll() });
+  } else {   // a column: up or down, clear of the 48px fades at its ends (style.css .wp-rail.more-*)
+    const dy = q.top < r.top + 48 ? q.top - r.top - 48 : q.bottom > r.bottom - 48 ? q.bottom - r.bottom + 48 : 0;
+    if (dy) rail.scrollBy({ top: dy, behavior: wdScroll() });
+  }
 }
 // The rail has no scrollbar: it fades out at an end with more posters past it (style.css .wp-rail.more-*).
 function wardrobeRailEnds() {
@@ -2498,23 +2503,25 @@ function wardrobeLightbox(idx) {
 
 const WD_REFOCUS = "#w-body [data-wpin], #w-body [data-wwho], #w-body [data-wstep], #w-body [data-wlb]";   // redrawn controls
 $("#w-body").addEventListener("click", e => {
-  // a pointer's click: the control clicked (Safari does not focus a clicked button); a key's: the focused one
-  const back = (e.detail > 0 ? e.target.closest(WD_REFOCUS) : null) || document.activeElement?.closest?.(WD_REFOCUS);
+  // Only a key's click (Enter, Space: detail 0) hands the focus on; a pointer's leaves it alone, and the page's
+  // moves to the card are not fought.
+  const back = e.detail === 0 ? document.activeElement?.closest?.(WD_REFOCUS) : null;
   wardrobeClick(e);
   if (back && !back.isConnected) wardrobeRefocus(back);
 });
-// The same control in what was drawn instead of it (a step button that is now off: the other one). After paging to
-// another picture a pin's number means another garment, so a pin or a garment tile gives way to the picked one.
-// Off screen, the page moves just enough to show it.
+// The same control in what was drawn instead of it, in the same place. After paging to another picture (`paged`) a
+// pin's number means another garment: a garment tile or a pin gives way to the picked one (the tile, else the pin),
+// and what gets the focus is scrolled into view. Last of all: a step button that is on.
 function wardrobeRefocus(old, paged = false) {
-  const d = old.dataset, kind = old.classList.contains("w-pin") ? "#wp-frame .w-pin" : "#wp-panel .wp-mini";
-  const sel = d.wstep ? `[data-wstep="${d.wstep}"]` : d.wwho ? `[data-wwho="${CSS.escape(d.wwho)}"]`
-    : old.classList.contains("wp-zoom") ? ".wp-zoom" : d.wlb !== undefined ? ".wp-card [data-wlb]"
-    : paged ? `${kind}.on` : `${kind}[data-wpin="${d.wpin}"]`;
-  let to = $(`#w-body ${sel}`);
-  if (!to || to.disabled) to = $("#w-body [data-wstep]:not(:disabled)");
+  const d = old.dataset, pin = old.classList.contains("w-pin");
+  const sels = d.wstep ? [`[data-wstep="${d.wstep}"]`] : d.wwho ? [`[data-wwho="${CSS.escape(d.wwho)}"]`]
+    : old.classList.contains("wp-zoom") ? [".wp-zoom"] : d.wlb !== undefined ? [".wp-card [data-wlb]"]
+    : paged ? (pin ? ["#wp-frame .w-pin.on"] : ["#wp-panel .wp-mini.on", "#wp-frame .w-pin.on"])
+    : [`${pin ? "#wp-frame .w-pin" : "#wp-panel .wp-mini"}[data-wpin="${d.wpin}"]`];
+  const to = [...sels, "[data-wstep]:not(:disabled)"].map(x => $(`#w-body ${x}`)).find(x => x && !x.disabled);
   if (!to) return;
   to.focus({ preventScroll: true });
+  if (!paged) return;
   const r = to.getBoundingClientRect(), v = $("#wardrobe").getBoundingClientRect();
   if (r.top < v.top || r.bottom > v.bottom) to.scrollIntoView({ block: "nearest", behavior: wdScroll() });
 }
@@ -2523,7 +2530,7 @@ document.addEventListener("keydown", e => {
   if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
   if (e.target.closest?.("input, textarea, select, [contenteditable], .wp-knob") || document.querySelector("dialog[open]")) return;
   const rail = e.target.closest?.(".wp-rail");   // a row of thumbs that scrolls sideways keeps its arrows
-  if (rail && getComputedStyle(rail).flexDirection === "row" && rail.scrollWidth > rail.clientWidth + 1) return;
+  if (rail && WD_ROW.matches && rail.scrollWidth > rail.clientWidth + 1) return;
   const to = WD.pi + (e.key === "ArrowRight" ? 1 : -1);
   if (!WD.boards[to]) return;
   e.preventDefault();
@@ -2549,12 +2556,12 @@ function wardrobeClick(e) {
   const who = e.target.closest("[data-wwho]");
   if (who) {
     const b = WD.boards[WD.pi], first = b ? b.pins.findIndex(p => p.character === who.dataset.wwho) : -1;
-    return setWardrobeActive(first, e.detail > 0, who.dataset.wwho);   // (a key's pick: the page stays, focus too)
+    return setWardrobeActive(first, e.detail > 0, who.dataset.wwho);   // (a key's: the page stays, with the focus)
   }
   const lb = e.target.closest("[data-wlb]");
   if (lb) { e.stopPropagation(); wardrobeLightbox(+lb.dataset.wlb); return; }
   const pin = e.target.closest("[data-wpin]");
-  if (pin) { e.stopPropagation(); setWardrobeActive(+pin.dataset.wpin, e.detail > 0); }
+  if (pin) { e.stopPropagation(); setWardrobeActive(+pin.dataset.wpin, pin.classList.contains("w-pin") || e.detail > 0); }
 }
 $("#w-body").addEventListener("keydown", e => {
   const knob = e.target.closest(".wp-knob");

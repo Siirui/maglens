@@ -360,7 +360,9 @@ def test_wardrobe_channel_wiring_and_csp():
     # keyboard: a redrawn control gets the focus back (after a click or an arrow key); the rail keeps its arrows
     assert re.search(r'addEventListener\("click", e => \{[^}]*wardrobeClick\(e\);\s*if \(back && !back\.isConnected\) wardrobeRefocus\(', app)
     assert re.search(r"wardrobeShowPoster\(to\);\s*if \(back && !back\.isConnected\) wardrobeRefocus\(", app)
-    assert 'flexDirection === "row" && rail.scrollWidth > rail.clientWidth' in app   # only a row that scrolls keeps them
+    assert "rail && WD_ROW.matches && rail.scrollWidth > rail.clientWidth" in app   # only a row that scrolls keeps them
+    assert 'WD_ROW = matchMedia("(max-width: 1199px)")' in app and "@media (max-width: 1199px)" in css
+    assert "const back = e.detail === 0 ?" in app   # only a key's click hands the focus on
     # paging scrolls the rail to its thumb, never the page (the rail is above the picture on one column)
     assert "function wardrobeRailShow(t)" in app and "t.scrollIntoView(" not in app
     assert re.search(r"\.wp-rail \{[^}]*scrollbar-width: none", css) and ".wp-rail::-webkit-scrollbar { display: none; }" in css
