@@ -22,12 +22,16 @@ SIZES = {   # name: (width, height, colour scheme)
 def pick_list(spec: str, n: int) -> list[int]:
     picks = []
     for x in (t.strip() for t in spec.split(",")):
+        if not x:
+            continue
         if x == "last":
             picks.append(n - 1)
-        elif x.isdigit() and int(x) < n:
+        elif x.isascii() and x.isdigit() and int(x) < n:
             picks.append(int(x))
         else:
             raise SystemExit(f"--pics {spec!r}: {x!r} is not a picture; this episode has 0..{n - 1}, 'last' or 'all'")
+    if not picks:
+        raise SystemExit(f"--pics {spec!r}: no pictures named")
     return picks
 
 
