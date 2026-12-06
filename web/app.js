@@ -2016,8 +2016,8 @@ const WD = { episodes: [], current: null, boards: [], pi: 0, pin: -1, who: "", s
   moreHtml: "" };   // what is under the still now (#wp-more), so the same again is not rewritten and read out
 const WARDROBE_TIER = { inferred: "推测", style: "穿搭思路" };     // a garment with a source needs no badge
 const wardrobeImgUrl = (slug, name) => `/api/wardrobe/${encodeURIComponent(slug)}/img/${encodeURIComponent(name)}`;
-const WD_NARROW = matchMedia("(max-width: 960px)");
-const WD_ROW = matchMedia("(max-width: 1199px)");   // the rail runs across the top (style.css)   // one column (style.css: the same width)
+const WD_NARROW = matchMedia("(max-width: 960px)");   // one column (style.css: the same width)
+const WD_ROW = matchMedia("(max-width: 1199px)");      // the rail runs across the top (style.css: the same width)
 const wardrobeNarrow = () => WD_NARROW.matches;
 
 async function openWardrobe(reqSlug) {
@@ -2423,17 +2423,18 @@ WD_NARROW.addEventListener?.("change", () => {
 // is right under the picture: picked from the picture and its top is off screen below, the page moves up just
 // enough; picked from the panel further down (a garment tile, a person) with the card off screen above, the page
 // goes back to it, the picture over it.
-function setWardrobeActive(idx, reveal = false, who = "") {
+function setWardrobeActive(idx, reveal = false, who = "") {   // reveal: true, or an element to keep in view
   wardrobeSelect(idx, who);
   for (const p of document.querySelectorAll("#wp-frame .w-pin")) p.classList.toggle("on", +p.dataset.wpin === WD.pin);
   renderWardrobePanel(WD.current);
   const card = $("#wp-pick .wp-card"), view = $("#wardrobe");
   if (reveal && card && wardrobeNarrow()) {
     const r = card.getBoundingClientRect(), v = view.getBoundingClientRect(), need = Math.min(r.height, 180) + 12;
-    const dy = r.top + need > v.bottom ? r.top + need - v.bottom
+    let dy = r.top + need > v.bottom ? r.top + need - v.bottom
       : r.top >= v.top ? 0 : r.bottom - v.top >= need ? r.top - v.top - 12
       : Math.max(r.bottom + 12 - v.bottom, r.top - v.top - 12);   // (never past the card's top)
-    if (dy) view.scrollBy({ top: dy, behavior: wdScroll() });
+    if (dy > 0 && reveal instanceof Element) dy = Math.min(dy, reveal.getBoundingClientRect().top - v.top - 8);
+    if (dy > 0 || (dy < 0 && reveal === true)) view.scrollBy({ top: dy, behavior: wdScroll() });
   }
 }
 // Another poster: from the rail, the arrows, a swipe, or a person's card above (`who`: start on that person).
@@ -2502,17 +2503,19 @@ function wardrobeLightbox(idx) {
 }
 
 const WD_REFOCUS = "#w-body [data-wpin], #w-body [data-wwho], #w-body [data-wstep], #w-body [data-wlb]";   // redrawn controls
+// Focus: whatever activated a control that gets redrawn (a key, a pointer, a screen reader's double tap) hands the
+// focus on to what replaced it. The page: a key's activation keeps the focused control in view; a pointer's moves the
+// page only to show the card (setWardrobeActive), and the focus is put back without scrolling.
 $("#w-body").addEventListener("click", e => {
-  // Only a key's click (Enter, Space: detail 0) hands the focus on; a pointer's leaves it alone, and the page's
-  // moves to the card are not fought.
-  const back = e.detail === 0 ? document.activeElement?.closest?.(WD_REFOCUS) : null;
+  const key = e.detail === 0;   // Enter, Space
+  const back = (key ? document.activeElement : e.target)?.closest?.(WD_REFOCUS);
   wardrobeClick(e);
-  if (back && !back.isConnected) wardrobeRefocus(back);
+  if (back && !back.isConnected) wardrobeRefocus(back, false, key);
 });
-// The same control in what was drawn instead of it, in the same place. After paging to another picture (`paged`) a
-// pin's number means another garment: a garment tile or a pin gives way to the picked one (the tile, else the pin),
-// and what gets the focus is scrolled into view. Last of all: a step button that is on.
-function wardrobeRefocus(old, paged = false) {
+// The same control in what was drawn instead of it. After paging to another picture (`paged`) a pin's number means
+// another garment: a garment tile or a pin gives way to the picked one (the tile, else the pin). Last of all: a step
+// button that is on. `show`: scroll what gets the focus into view when it is off screen.
+function wardrobeRefocus(old, paged = false, show = false) {
   const d = old.dataset, pin = old.classList.contains("w-pin");
   const sels = d.wstep ? [`[data-wstep="${d.wstep}"]`] : d.wwho ? [`[data-wwho="${CSS.escape(d.wwho)}"]`]
     : old.classList.contains("wp-zoom") ? [".wp-zoom"] : d.wlb !== undefined ? [".wp-card [data-wlb]"]
@@ -2521,7 +2524,7 @@ function wardrobeRefocus(old, paged = false) {
   const to = [...sels, "[data-wstep]:not(:disabled)"].map(x => $(`#w-body ${x}`)).find(x => x && !x.disabled);
   if (!to) return;
   to.focus({ preventScroll: true });
-  if (!paged) return;
+  if (!show) return;
   const r = to.getBoundingClientRect(), v = $("#wardrobe").getBoundingClientRect();
   if (r.top < v.top || r.bottom > v.bottom) to.scrollIntoView({ block: "nearest", behavior: wdScroll() });
 }
@@ -2536,7 +2539,7 @@ document.addEventListener("keydown", e => {
   e.preventDefault();
   const back = document.activeElement?.closest?.(WD_REFOCUS);
   wardrobeShowPoster(to);
-  if (back && !back.isConnected) wardrobeRefocus(back, true);
+  if (back && !back.isConnected) wardrobeRefocus(back, true, true);
 });
 function wardrobeClick(e) {
   const poster = e.target.closest("[data-wposter]");
@@ -2561,7 +2564,10 @@ function wardrobeClick(e) {
   const lb = e.target.closest("[data-wlb]");
   if (lb) { e.stopPropagation(); wardrobeLightbox(+lb.dataset.wlb); return; }
   const pin = e.target.closest("[data-wpin]");
-  if (pin) { e.stopPropagation(); setWardrobeActive(+pin.dataset.wpin, pin.classList.contains("w-pin") || e.detail > 0); }
+  if (pin) {   // (a key on a pin on the picture: the card shows as far as the pin stays in view)
+    e.stopPropagation();
+    setWardrobeActive(+pin.dataset.wpin, e.detail > 0 || (pin.classList.contains("w-pin") && pin));
+  }
 }
 $("#w-body").addEventListener("keydown", e => {
   const knob = e.target.closest(".wp-knob");

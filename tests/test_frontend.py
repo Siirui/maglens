@@ -357,12 +357,14 @@ def test_wardrobe_channel_wiring_and_csp():
     assert re.search(r"\.wp \{[^}]*grid-template-columns: var\(--wp-rail\) minmax\(0, 1fr\) var\(--wp-side\)", css)
     # on one column the garment picked sits right under the picture; each person's looks open their picture
     assert 'id="wp-pick"' in app and "pickHere ? card" in app and 'data-wat="' in app
-    # keyboard: a redrawn control gets the focus back (after a click or an arrow key); the rail keeps its arrows
+    # a redrawn control hands the focus on (after any click, and after an arrow key); only a key's moves the page
+    # to it; the rail keeps its arrows
     assert re.search(r'addEventListener\("click", e => \{[^}]*wardrobeClick\(e\);\s*if \(back && !back\.isConnected\) wardrobeRefocus\(', app)
     assert re.search(r"wardrobeShowPoster\(to\);\s*if \(back && !back\.isConnected\) wardrobeRefocus\(", app)
     assert "rail && WD_ROW.matches && rail.scrollWidth > rail.clientWidth" in app   # only a row that scrolls keeps them
     assert 'WD_ROW = matchMedia("(max-width: 1199px)")' in app and "@media (max-width: 1199px)" in css
-    assert "const back = e.detail === 0 ?" in app   # only a key's click hands the focus on
+    assert "const back = (key ? document.activeElement : e.target)?.closest?.(WD_REFOCUS)" in app
+    assert "wardrobeRefocus(back, false, key)" in app and "wardrobeRefocus(back, true, true)" in app
     # paging scrolls the rail to its thumb, never the page (the rail is above the picture on one column)
     assert "function wardrobeRailShow(t)" in app and "t.scrollIntoView(" not in app
     assert re.search(r"\.wp-rail \{[^}]*scrollbar-width: none", css) and ".wp-rail::-webkit-scrollbar { display: none; }" in css
