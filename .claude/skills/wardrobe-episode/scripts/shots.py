@@ -4,8 +4,9 @@
                     [--pics 0,3,last | all] [--pin 0]
 
 Needs Playwright (in the MagLens venv). For each size it saves <size>_top.png (the film and the people) and
-<size>_<nn>.png for each chosen picture with pin --pin picked, and prints script errors, sideways overflow (on any
-of the screenshots) and the picture labels. Look at every screenshot before saying the page is fine.
+<size>_<nn>.png for each chosen picture with pin --pin picked (the first pin when that picture has no such
+pin), and prints script errors, sideways overflow (on any of the screenshots) and the picture labels.
+Look at every screenshot before saying the page is fine.
 """
 import argparse
 from pathlib import Path
@@ -122,11 +123,15 @@ def main():
                         pin.click(timeout=5000)
                         clicked = True
                         page.wait_for_timeout(400)
-                    except PlaywrightTimeout as e:   # covered or off screen: say so and go on
+                    except PlaywrightError as e:
+                        if not isinstance(e, PlaywrightTimeout) and "not attached" not in str(e):
+                            raise SystemExit(f"{name} picture {i}: clicking pin {want} broke the page: "
+                                             f"{str(e).splitlines()[0]}" + (f"; script errors: {thrown}" if thrown else "")
+                                             + (f"; console: {console}" if console else ""))
+                        # covered, off screen, or redrawn as it was clicked: say so and go on
                         print(f"  {name} picture {i}: could not click pin {want}: {str(e).splitlines()[0]}")
-                    except PlaywrightError as e:      # the page itself broke: stop, saying where
-                        raise SystemExit(f"{name} picture {i}: clicking pin {want} failed: {str(e).splitlines()[0]}"
-                                         + (f"; script errors: {thrown}" if thrown else ""))
+                else:
+                    print(f"  {name} picture {i}: pin {want} was redrawn before the click; nothing picked")
                 if touch and clicked:   # a pick on a phone scrolls the card into view itself, smoothly
                     page.evaluate(SETTLE)
                 else:
