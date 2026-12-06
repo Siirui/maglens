@@ -358,7 +358,9 @@ def test_wardrobe_channel_wiring_and_csp():
     # on one column the garment picked sits right under the picture; each person's looks open their picture
     assert 'id="wp-pick"' in app and "pickHere ? card" in app and 'data-wat="' in app
     # keyboard: a redrawn control gets the focus back (after a click or an arrow key); the rail keeps its arrows
-    assert app.count("wardrobeRefocus(back)") == 2 and '.wp-knob, .wp-rail")' in app
+    assert re.search(r'addEventListener\("click", e => \{[^}]*wardrobeClick\(e\);\s*if \(back && !back\.isConnected\) wardrobeRefocus\(', app)
+    assert re.search(r"wardrobeShowPoster\(to\);\s*if \(back && !back\.isConnected\) wardrobeRefocus\(", app)
+    assert "rail.scrollWidth > rail.clientWidth" in app   # only a rail that scrolls sideways keeps the arrows
     assert re.search(r"\.wp-rail \{[^}]*scrollbar-width: none", css) and ".wp-rail::-webkit-scrollbar { display: none; }" in css
     assert "wardrobeRailEnds" in app and ".wp-rail.more-down" in css
     assert 'classList.toggle("wide"' in app
