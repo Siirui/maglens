@@ -76,13 +76,16 @@ def main():
             page.on("console", lambda m: m.type == "error" and errors.append(m.text))
             try:
                 page.goto(f"{a.base}/#/wardrobe/{a.slug}")
+            except PlaywrightTimeout:
+                raise SystemExit(f"{name}: {a.base} did not answer in time; is the preview busy or stuck?")
             except PlaywrightError as e:
-                raise SystemExit(f"nothing at {a.base}: start the preview first ({str(e).splitlines()[0]})")
+                raise SystemExit(f"{name}: nothing at {a.base}: start the preview first ({str(e).splitlines()[0]})")
             try:
                 page.wait_for_selector("#wp-frame", timeout=15000)
             except PlaywrightTimeout:
                 raise SystemExit(f"{name}: episode {a.slug!r} did not show on {a.base} (wrong slug, or not imported there?)"
-                                 + (f"; script errors: {thrown}" if thrown else ""))
+                                 + (f"; script errors: {thrown}" if thrown else "")
+                                 + (f"; console: {[e for e in errors if e not in thrown]}" if len(errors) > len(thrown) else ""))
             page.wait_for_timeout(800)
             n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
             if n == 0:
@@ -98,22 +101,26 @@ def main():
                 page.wait_for_timeout(450)
                 page.evaluate("document.querySelector('#wx').scrollIntoView()")
                 page.wait_for_timeout(200)
-                have = page.evaluate(f"WD.boards[{i}].pins.length")   # the import drops (and reports) pins it cannot match
-                want = a.pin
-                if have and want >= have:
-                    print(f"  {name} picture {i}: has {have} pins, no pin {want}; picking pin 0")
-                    want = 0
-                elif not have:
-                    print(f"  {name} picture {i}: no pins on this picture")
+                # the pins the episode lists for this picture, and the buttons the page really drew
+                listed, drawn = page.evaluate(f"""[WD.current.posters?.[{i}]?.pins.length ?? WD.boards[{i}].pins.length,
+                    [...document.querySelectorAll('#wp-frame .w-pin')].map(b => +b.dataset.wpin)]""")
+                if len(drawn) < listed:
+                    print(f"  {name} picture {i}: only {len(drawn)} of its {listed} pins are drawn; check episode.yaml")
                 clicked = False
-                pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{want}"]') if have else None
-                if pin:
+                pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{a.pin}"]') if a.pin in drawn else None
+                if not drawn:
+                    print(f"  {name} picture {i}: no pins on this picture")
+                elif pin is None:
+                    print(f"  {name} picture {i}: no pin {a.pin} (it has {len(drawn)}); the page's own pick is shown")
+                else:
                     try:
                         pin.click(timeout=5000)
                         clicked = True
                         page.wait_for_timeout(400)
                     except PlaywrightError as e:   # covered, off screen or redrawn: say so and go on
-                        print(f"  {name} picture {i}: could not click pin {want}: {str(e).splitlines()[0]}")
+                        if not isinstance(e, PlaywrightTimeout) and "not attached" not in str(e):
+                            raise   # the page itself broke: stop here, with the real error
+                        print(f"  {name} picture {i}: could not click pin {a.pin}: {str(e).splitlines()[0]}")
                 if touch and clicked:   # a pick on a phone scrolls the card into view itself, smoothly
                     page.evaluate(SETTLE)
                 else:
