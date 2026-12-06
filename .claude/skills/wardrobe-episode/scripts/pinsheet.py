@@ -6,11 +6,11 @@ Reads <data_dir>/wardrobe/<slug>/episode.json (what the site shows, after the im
 `python -m maglens.wardrobe --data-dir <data_dir> import ...`. Each pin is drawn as a yellow dot with its
 number and garment title.
 
-It also lists pins whose dots would touch on a small phone. This is a rough check that errs on the cautious
-side: it takes a picture as small as it gets on a 360px-wide phone in WeChat (about 600px of height, so 66vh is
-about 396px), minus the frame's border, and a pin as its dot plus ring there (28 + 6px on a poster, 24 + 6px on a
-still; style.css, the touch rules). It does not count the picked pin growing a little, or the tap area around
-each pin, so pins it passes can still sit close: look at the sheet too.
+It also lists pins whose dots would touch on a phone. This is a rough check, not a guarantee: it takes the
+picture at about its size on a 360px-wide phone in WeChat (66vh of about 600px), inside the frame's border, and
+a pin as its dot plus ring there (28 + 6px on a poster, 24 + 6px on a still; style.css, the touch rules).
+Smaller or shorter phones, the picked pin growing a little and the tap area around each pin all bring pins
+closer than this, so look at the sheet too.
 """
 import argparse
 import json
@@ -54,8 +54,8 @@ def main():
         im = Image.open(root / (p.get("poster") or p["drawing"])).convert("RGB")
         # the page takes a picture's shape from poster_size, which the server reads from this same file
         ratio = im.width / im.height
-        shown_w = min(PHONE_W, PHONE_H * ratio) - BORDER   # the area inside the border, where pins sit
-        shown_h = shown_w / ratio
+        outer_w = min(PHONE_W, PHONE_H * ratio)           # the frame is border-box: its shape is the outer box
+        shown_w, shown_h = outer_w - BORDER, outer_w / ratio - BORDER   # inside the border, where pins sit
         dot = STILL_DOT if ratio > 1.2 else POSTER_DOT
         im = im.resize((a.width, round(a.width * im.height / im.width)))
         d = ImageDraw.Draw(im)
