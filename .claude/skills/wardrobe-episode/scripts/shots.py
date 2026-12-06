@@ -9,6 +9,7 @@ pin), and prints script errors, sideways overflow (on any of the screenshots) an
 Look at every screenshot before saying the page is fine.
 """
 import argparse
+import time
 from pathlib import Path
 
 from playwright.sync_api import Error as PlaywrightError
@@ -25,6 +26,20 @@ SIZES = {   # name: (width, height, colour scheme)
     "d1024": (1024, 768, "light"), "t768": (768, 1024, "light"), "phone": (375, 812, "light"),
     "android": (360, 780, "dark"),
 }
+
+
+def settle(page, where: str, timeout: int = 30000) -> None:
+    """Wait until the pictures in the frame have loaded and the fonts are in, so a slow preview doesn't pass
+    for a broken layout. The page adds its <img> tags itself, after the load event, so wait for them directly."""
+    # polled from here with evaluate: the site's CSP forbids the eval that wait_for_function uses
+    ready = ("[...document.querySelectorAll('#wp-frame img')].every(i => i.complete)"
+             " && document.fonts.status === 'loaded'")
+    end = time.monotonic() + timeout / 1000
+    while not page.evaluate(ready):
+        if time.monotonic() > end:
+            print(f"  {where}: picture or fonts still loading after {timeout // 1000}s; the screenshot may show gaps")
+            return
+        page.wait_for_timeout(100)
 
 
 def pick_list(spec: str, n: int | None) -> list[int]:
@@ -88,11 +103,7 @@ def main():
                 raise SystemExit(f"{name}: episode {a.slug!r} did not show on {a.base} (wrong slug, or not imported there?)"
                                  + (f"; script errors: {thrown}" if thrown else "")
                                  + (f"; console: {console}" if console else ""))
-            try:   # pictures and fonts, so a slow preview doesn't look like a broken layout
-                page.wait_for_load_state("load", timeout=30000)
-                page.evaluate("document.fonts.ready.then(() => true)")
-            except PlaywrightTimeout:
-                print(f"  {name}: pictures still loading after 30s; the screenshots may show gaps")
+            settle(page, f"{name} top")
             page.wait_for_timeout(800)
             n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
             if n == 0:
@@ -107,6 +118,7 @@ def main():
             for i in picks:
                 page.evaluate(f"wardrobeShowPoster({i})")   # the page picks the picture's first pin itself
                 page.wait_for_timeout(450)
+                settle(page, f"{name} picture {i}")
                 page.evaluate("document.querySelector('#wx').scrollIntoView()")
                 page.wait_for_timeout(200)
                 # the pins the episode lists for this picture, and the buttons the page really drew
