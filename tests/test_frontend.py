@@ -357,6 +357,8 @@ def test_wardrobe_channel_wiring_and_csp():
     assert re.search(r"\.wp \{[^}]*grid-template-columns: var\(--wp-rail\) minmax\(0, 1fr\) var\(--wp-side\)", css)
     # on one column the garment picked sits right under the picture; each person's looks open their picture
     assert 'id="wp-pick"' in app and "pickHere ? card" in app and 'data-wat="' in app
+    # keyboard: a redrawn control gets the focus back (after a click or an arrow key); the rail keeps its arrows
+    assert app.count("wardrobeRefocus(back)") == 2 and '.wp-knob, .wp-rail")' in app
     assert re.search(r"\.wp-rail \{[^}]*scrollbar-width: none", css) and ".wp-rail::-webkit-scrollbar { display: none; }" in css
     assert "wardrobeRailEnds" in app and ".wp-rail.more-down" in css
     assert 'classList.toggle("wide"' in app

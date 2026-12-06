@@ -13,6 +13,7 @@
   --w-board-dot: rgba(90, 74, 54, .09); --w-halo: #fcfaf6; --w-cast: rgba(34, 24, 16, .18);
   --w-pin-on-ring: rgba(255, 212, 0, .35); --w-mark: var(--yellow); --w-kicker: var(--blue); --w-text: #3e3a34;
   --w-edge: var(--hard); --w-pin-fill: rgba(210, 69, 45, .5); --w-pin-fill-touch: rgba(210, 69, 45, .75);
+  --w-pin-num-shadow: rgba(0, 0, 0, .45);
   --w-guess: #8c5d18; --w-guess-bg: rgba(196, 138, 38, .15); --w-guess-line: rgba(196, 138, 38, .32);
   --w-idea: var(--blue); --w-idea-bg: rgba(45, 91, 227, .12); --w-idea-line: rgba(45, 91, 227, .28);
   --font: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
@@ -27,6 +28,7 @@
     --w-board: #dfd7c8; --w-board-line: #524b40; --w-pin-ring: rgba(255, 106, 77, .3);
     --w-mark: #6b5a00; --w-kicker: #8cb0ff; --w-text: #d6d0c5;
     --w-edge: #615a50; --w-pin-fill: rgba(255, 106, 77, .5); --w-pin-fill-touch: rgba(255, 106, 77, .75);
+    --w-pin-num-shadow: rgba(0, 0, 0, .6);
     --w-guess: #f0ca7a; --w-guess-bg: rgba(230, 180, 75, .16); --w-idea: #96b7ff; --w-idea-bg: rgba(110, 150, 255, .16); }
 }
 * { box-sizing: border-box; }
@@ -1188,7 +1190,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 }
 .wp-frame .w-pin {   /* z-index over the zoom button: a pin in the corner stays tappable */
   z-index: 3; width: 24px; height: 24px; font-size: 11px; border-width: 2px; background: var(--w-pin-fill);
-  text-shadow: 0 0 3px rgba(0, 0, 0, .45); box-shadow: 0 0 0 3px var(--w-pin-ring), 0 2px 6px rgba(0, 0, 0, .2);
+  text-shadow: 0 0 3px var(--w-pin-num-shadow); box-shadow: 0 0 0 3px var(--w-pin-ring), 0 2px 6px rgba(0, 0, 0, .2);
   transition: transform .15s, background .15s, box-shadow .15s;
 }
 .wp-frame .w-pin::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; }   /* a bigger target */
