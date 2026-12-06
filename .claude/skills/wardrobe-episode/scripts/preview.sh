@@ -17,9 +17,12 @@ PY="$APP/.venv/bin/python"
 mkdir -p "$D/data" "$D/mags"
 D=$(cd "$D" && pwd)
 
-"$PY" -m maglens.wardrobe --data-dir "$D/data" import "$WS/episodes/$FOLDER"
-# the slug the import really used: the episode folder it has just (re)written
-SLUG=$(basename "$(ls -td "$D"/data/wardrobe/*/ | head -1)")
+OUT=$("$PY" -m maglens.wardrobe --data-dir "$D/data" import "$WS/episodes/$FOLDER" 2>&1) || {
+  printf '%s\n' "$OUT"; echo "!! the import failed"; exit 1; }
+printf '%s\n' "$OUT"
+# the slug the import really used, from its own last line: 已导入电影衣橱：<slug> · 《…》…
+SLUG=$(printf '%s\n' "$OUT" | sed -n 's/^已导入电影衣橱：\([a-z0-9_-]*\) · .*/\1/p' | tail -1)
+[ -n "$SLUG" ] || { echo "!! could not read the episode's slug from the import's output"; exit 1; }
 [ "$SLUG" = "$FOLDER" ] || echo "!! the site calls this episode $SLUG, not $FOLDER (episode_id): use $SLUG with pinsheet.py and shots.py"
 
 PID=$(lsof -nP -iTCP:8766 -sTCP:LISTEN -t 2>/dev/null | head -1)
