@@ -64,6 +64,7 @@ def main():
         pick_list(a.pics, None)   # catch a typo before the browser starts; the real count is checked per page
     a.out_dir.mkdir(parents=True, exist_ok=True)
 
+    labels = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
         for name in sizes:
@@ -71,11 +72,11 @@ def main():
             touch = w < 800
             page = browser.new_page(viewport={"width": w, "height": h}, color_scheme=scheme,
                                     device_scale_factor=2 if touch else 1, has_touch=touch, is_mobile=touch)
-            errors, thrown = [], []   # every error the page logs; the scripts' own exceptions
-            page.on("pageerror", lambda e: (errors.append(str(e)), thrown.append(str(e))))
-            page.on("console", lambda m: m.type == "error" and errors.append(m.text))
+            thrown, console = [], []   # the page scripts' own exceptions; errors logged to the console
+            page.on("pageerror", lambda e: thrown.append(str(e)))
+            page.on("console", lambda m: m.type == "error" and console.append(m.text))
             try:
-                page.goto(f"{a.base}/#/wardrobe/{a.slug}")
+                page.goto(f"{a.base}/#/wardrobe/{a.slug}", wait_until="domcontentloaded")
             except PlaywrightTimeout:
                 raise SystemExit(f"{name}: {a.base} did not answer in time; is the preview busy or stuck?")
             except PlaywrightError as e:
@@ -85,12 +86,13 @@ def main():
             except PlaywrightTimeout:
                 raise SystemExit(f"{name}: episode {a.slug!r} did not show on {a.base} (wrong slug, or not imported there?)"
                                  + (f"; script errors: {thrown}" if thrown else "")
-                                 + (f"; console: {[e for e in errors if e not in thrown]}" if len(errors) > len(thrown) else ""))
+                                 + (f"; console: {console}" if console else ""))
             page.wait_for_timeout(800)
             n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
             if n == 0:
                 raise SystemExit(f"{name}: the page shows no pictures for {a.slug}; check the import's messages"
-                                 + (f" (script errors: {thrown})" if thrown else ""))
+                                 + (f" (script errors: {thrown})" if thrown else "")
+                                 + (f" (console: {console})" if console else ""))
             labels = page.evaluate("WD.boards.map(b => b.label || b.id)")
             picks = list(range(n)) if a.pics == "all" else pick_list(a.pics, n)   # before any screenshot
             picks = list(dict.fromkeys(picks))   # 0,last on a one-picture episode is one picture
@@ -102,25 +104,29 @@ def main():
                 page.evaluate("document.querySelector('#wx').scrollIntoView()")
                 page.wait_for_timeout(200)
                 # the pins the episode lists for this picture, and the buttons the page really drew
-                listed, drawn = page.evaluate(f"""[WD.current.posters?.[{i}]?.pins.length ?? WD.boards[{i}].pins.length,
+                # (an old figure-only episode has no posters: its list is the drawn one, so this is loose there)
+                listed, drawn = page.evaluate(f"""[WD.current.posters?.[{i}]?.pins?.length ?? WD.boards[{i}].pins.length,
                     [...document.querySelectorAll('#wp-frame .w-pin')].map(b => +b.dataset.wpin)]""")
                 if len(drawn) < listed:
-                    print(f"  {name} picture {i}: only {len(drawn)} of its {listed} pins are drawn; check episode.yaml")
-                clicked = False
-                pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{a.pin}"]') if a.pin in drawn else None
+                    print(f"  {name} picture {i}: only {len(drawn)} of its {listed} pins are drawn;"
+                          " check that each pin's item names a garment of that look in episode.yaml")
+                clicked, want = False, a.pin
+                if drawn and want not in drawn:
+                    print(f"  {name} picture {i}: no pin {want} (it has {len(drawn)}); picking pin {drawn[0]} instead")
+                    want = drawn[0]
+                pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{want}"]') if drawn else None
                 if not drawn:
                     print(f"  {name} picture {i}: no pins on this picture")
-                elif pin is None:
-                    print(f"  {name} picture {i}: no pin {a.pin} (it has {len(drawn)}); the page's own pick is shown")
-                else:
+                elif pin is not None:
                     try:
                         pin.click(timeout=5000)
                         clicked = True
                         page.wait_for_timeout(400)
-                    except PlaywrightError as e:   # covered, off screen or redrawn: say so and go on
-                        if not isinstance(e, PlaywrightTimeout) and "not attached" not in str(e):
-                            raise   # the page itself broke: stop here, with the real error
-                        print(f"  {name} picture {i}: could not click pin {a.pin}: {str(e).splitlines()[0]}")
+                    except PlaywrightTimeout as e:   # covered or off screen: say so and go on
+                        print(f"  {name} picture {i}: could not click pin {want}: {str(e).splitlines()[0]}")
+                    except PlaywrightError as e:      # the page itself broke: stop, saying where
+                        raise SystemExit(f"{name} picture {i}: clicking pin {want} failed: {str(e).splitlines()[0]}"
+                                         + (f"; script errors: {thrown}" if thrown else ""))
                 if touch and clicked:   # a pick on a phone scrolls the card into view itself, smoothly
                     page.evaluate(SETTLE)
                 else:
@@ -128,7 +134,7 @@ def main():
                     page.wait_for_timeout(150)
                 page.screenshot(path=str(a.out_dir / f"{name}_{i:02d}.png"))
                 overflow = overflow or page.evaluate(OVERFLOW)
-            print(f"{name} {w}x{h} {scheme}: errors={errors or 'none'} sideways-overflow={overflow}")
+            print(f"{name} {w}x{h} {scheme}: errors={(thrown + console) or 'none'} sideways-overflow={overflow}")
             page.close()
         browser.close()
     print("pictures in page order:", " | ".join(f"{i} {t}" for i, t in enumerate(labels)))
