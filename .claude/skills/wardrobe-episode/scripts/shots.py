@@ -130,7 +130,7 @@ def main():
                           " check that each pin's item names a garment of that look in episode.yaml")
                 clicked, want = False, a.pin
                 if drawn and want not in drawn:
-                    print(f"  {name} picture {i}: no pin {want} (it has {len(drawn)}); picking pin {drawn[0]} instead")
+                    print(f"  {name} picture {i}: no pin {want} (drawn: {drawn}); picking pin {drawn[0]} instead")
                     want = drawn[0]
                 pin = page.query_selector(f'#wp-frame .w-pin[data-wpin="{want}"]') if drawn else None
                 if not drawn:
@@ -141,14 +141,14 @@ def main():
                         clicked = True
                         page.wait_for_timeout(400)
                     except PlaywrightError as e:
-                        if not isinstance(e, PlaywrightTimeout) and "not attached" not in str(e):
+                        if not isinstance(e, PlaywrightTimeout) and not ("attached" in str(e) or "detached" in str(e)):
                             raise SystemExit(f"{name} picture {i}: clicking pin {want} broke the page: "
                                              f"{str(e).splitlines()[0]}" + (f"; script errors: {thrown}" if thrown else "")
                                              + (f"; console: {console}" if console else ""))
                         # covered, off screen, or redrawn as it was clicked: say so and go on
                         print(f"  {name} picture {i}: could not click pin {want}: {str(e).splitlines()[0]}")
                 else:
-                    print(f"  {name} picture {i}: pin {want} was redrawn before the click; nothing picked")
+                    print(f"  {name} picture {i}: pin {want} not found on the page (redrawn, or not drawn); nothing picked")
                 if touch and clicked:   # a pick on a phone scrolls the card into view itself, smoothly
                     page.evaluate(SETTLE)
                 else:
