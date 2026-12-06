@@ -31,7 +31,7 @@ def pick_list(spec: str, n: int | None) -> list[int]:
         elif x.isascii() and x.isdigit() and int(x) < top:
             picks.append(int(x))
         else:
-            raise SystemExit(f"--pics {spec!r}: {x!r} is not a picture; use {have}, 'last' or 'all'")
+            raise SystemExit(f"--pics {spec!r}: {x!r} is not a picture; use {have} or 'last', or 'all' on its own")
     if not picks:
         raise SystemExit(f"--pics {spec!r}: no pictures named")
     return picks
@@ -51,6 +51,8 @@ def main():
     if bad or not sizes:
         ap.error(f"unknown size {', '.join(bad) or '(none)'}; use any of {','.join(SIZES)}")
     a.pics = a.pics.strip()
+    if a.pin < 0:
+        ap.error("--pin counts from 0")
     if a.pics != "all":
         pick_list(a.pics, None)   # catch a typo before the browser starts; the real count is checked per page
     a.out_dir.mkdir(parents=True, exist_ok=True)
@@ -68,10 +70,10 @@ def main():
             page.goto(f"{a.base}/#/wardrobe/{a.slug}")
             page.wait_for_selector("#wp-frame", timeout=15000)
             page.wait_for_timeout(800)
-            page.screenshot(path=str(a.out_dir / f"{name}_top.png"))
             n = page.evaluate("WD.boards.length")   # the page's own list (a one-picture episode has no rail)
             labels = page.evaluate("WD.boards.map(b => b.label || b.id)")
-            picks = list(range(n)) if a.pics == "all" else pick_list(a.pics, n)
+            picks = list(range(n)) if a.pics == "all" else pick_list(a.pics, n)   # before any screenshot
+            page.screenshot(path=str(a.out_dir / f"{name}_top.png"))
             for i in picks:
                 page.evaluate(f"wardrobeShowPoster({i})")
                 page.wait_for_timeout(450)
@@ -81,6 +83,8 @@ def main():
                 if pin:
                     pin.click()
                     page.wait_for_timeout(400)
+                else:
+                    print(f"  {name} picture {i}: no pin {a.pin}, nothing picked")
                 if not touch:   # on a phone the pick scrolls the card into view itself
                     page.evaluate("document.querySelector('#wx').scrollIntoView()")
                     page.wait_for_timeout(150)
