@@ -2420,22 +2420,26 @@ WD_NARROW.addEventListener?.("change", () => {
 });
 
 // A pin picked on the picture or in the panel: the pins light up and the panel follows. On one column the card
-// is right under the picture: picked from the picture and its top is off screen below, the page moves up just
-// enough; picked from the panel further down (a garment tile, a person) with the card off screen above, the page
-// goes back to it, the picture over it.
-function setWardrobeActive(idx, reveal = false, who = "") {   // reveal: true, or an element to keep in view
+// is right under the picture. `reveal` true (a pointer's pick): the card's top off screen below, the page moves
+// up just enough; the card off screen above (picked from the panel further down), the page goes back to it, the
+// picture over it. `reveal` an element (a key on a pin): the same move up, but only as far as that element stays
+// in view (the picture is at most 66vh tall, so the card's top still shows under it). The move waits a frame, after
+// the focus has been handed on: a browser that ignores preventScroll (iOS before 15) would otherwise undo it.
+function setWardrobeActive(idx, reveal = false, who = "") {
   wardrobeSelect(idx, who);
   for (const p of document.querySelectorAll("#wp-frame .w-pin")) p.classList.toggle("on", +p.dataset.wpin === WD.pin);
   renderWardrobePanel(WD.current);
-  const card = $("#wp-pick .wp-card"), view = $("#wardrobe");
-  if (reveal && card && wardrobeNarrow()) {
+  if (!reveal || !wardrobeNarrow()) return;
+  requestAnimationFrame(() => {
+    const card = $("#wp-pick .wp-card"), view = $("#wardrobe");
+    if (!card || view.hidden) return;
     const r = card.getBoundingClientRect(), v = view.getBoundingClientRect(), need = Math.min(r.height, 180) + 12;
     let dy = r.top + need > v.bottom ? r.top + need - v.bottom
       : r.top >= v.top ? 0 : r.bottom - v.top >= need ? r.top - v.top - 12
       : Math.max(r.bottom + 12 - v.bottom, r.top - v.top - 12);   // (never past the card's top)
     if (dy > 0 && reveal instanceof Element) dy = Math.min(dy, reveal.getBoundingClientRect().top - v.top - 8);
     if (dy > 0 || (dy < 0 && reveal === true)) view.scrollBy({ top: dy, behavior: wdScroll() });
-  }
+  });
 }
 // Another poster: from the rail, the arrows, a swipe, or a person's card above (`who`: start on that person).
 function wardrobeShowPoster(i, who = "") {
