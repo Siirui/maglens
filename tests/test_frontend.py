@@ -379,6 +379,8 @@ def test_wardrobe_channel_wiring_and_csp():
     assert 'class="wp-bar"' in app and app.index('class="wp-bar"') < app.index('class="wp-frame-wrap')
     # every entry (shelf banner, catalog, archive) counts the same way: pictures and looks
     assert "function wdCounts(e)" in app and "张图" in app and app.count("wdCounts(") >= 4
+    # the archive heading mixes the display font's own 期 with the Chinese fallback: both heavy, or 期 stands out
+    assert re.search(r"\.narch-head \{[^}]*font-weight: 800; font-synthesis: none", css)
     for rule in (".shelf-banners", ".wdisp", ".wi-card", ".wi-look", ".wx-h", ".wp-rail", ".wp-frame", ".w-pin",
                  ".wp-nav", ".wp-crop", ".wp-panel", ".w-bridge"):
         assert rule in css, rule

@@ -852,7 +852,8 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 
 /* bottom archive strip */
 .narch { margin-top: 56px; padding-top: 22px; border-top: 1.5px solid var(--ink); }
-.narch-head { font-family: var(--display); font-size: 16px; color: var(--ink2); margin-bottom: 14px; }
+.narch-head { font-family: var(--display); font-weight: 800; font-synthesis: none; font-size: 16px; color: var(--ink2);
+  margin-bottom: 14px; }   /* heavy CJK fallback beside the subset's own 期 (like .wdisp .ttl) */
 .narch-row { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 8px; }
 .narch-card {
   flex: 0 0 180px; display: flex; flex-direction: column; text-decoration: none; color: var(--ink);
