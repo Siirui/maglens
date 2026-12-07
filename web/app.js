@@ -1564,7 +1564,8 @@ function renderShelfBanners(newsIssues, wardrobeEpisodes) {
     const ep = wardrobeEpisodes[0];
     const artName = ep.poster_thumb || ep.cover;   // what the episode is made of: its posters (else its drawing)
     const art = artName ? `<span class="wdisp-art${ep.poster_thumb ? " poster" : ""}"><img alt="" src="${wardrobeImgUrl(ep.slug, artName)}"></span>` : "";
-    const chars = (ep.character_names || []).join(" · ");
+    // the issue's one line (its people's names say nothing to someone who has not seen the film), else the names
+    const line = ep.film?.subtitle || (ep.character_names || []).join(" · ");
     const count = wdCounts(ep);
     const yr = ep.film?.year ? ` (${ep.film.year})` : "";
     cards.push(`<a class="wdisp" href="#/wardrobe/${esc(ep.slug)}">
@@ -1573,7 +1574,7 @@ function renderShelfBanners(newsIssues, wardrobeEpisodes) {
       <span class="info">
         <span class="k">电影衣橱 · ${esc(ep.issue_no || "VOL.01")}（共 ${wardrobeEpisodes.length} 期）</span>
         <span class="ttl">${esc(ep.film?.zh || ep.slug)}${esc(yr)}</span>
-        ${chars ? `<span class="sub">${esc(chars)} · ${count}</span>` : ""}
+        ${line ? `<span class="sub">${esc(line)} · <span class="n">${count}</span></span>` : ""}
       </span>
       <span class="go">打开衣橱 →</span>
     </a>`);
@@ -2093,7 +2094,7 @@ function renderWardrobeCatalog(episodes, missing = false) {
   const cards = episodes.map(e => {
     const f = e.film || {};
     const count = wdCounts(e);
-    const who = (e.character_names || []).join(" · ");
+    const line = f.subtitle || (e.character_names || []).join(" · ");   // as on the shelf banner
     const art = e.poster_thumb || e.cover;
     return `<a class="wcat-card" href="#/wardrobe/${esc(e.slug)}">
       <span class="wcat-art">
@@ -2102,7 +2103,7 @@ function renderWardrobeCatalog(episodes, missing = false) {
       </span>
       <span class="wcat-t">${esc(f.zh || e.slug)}</span>
       ${f.en ? `<span class="wcat-en">${esc(f.en)}${f.year ? ` · ${esc(String(f.year))}` : ""}</span>` : ""}
-      <span class="wcat-s">${who ? `${esc(who)} · ` : ""}${count}</span>
+      <span class="wcat-s">${line ? `${esc(line)} · ` : ""}${count}</span>
     </a>`;
   });
   if (episodes.length < 3) cards.push(`<div class="wcat-card wcat-soon"><span class="wcat-art">下一部<br>准备中</span></div>`);

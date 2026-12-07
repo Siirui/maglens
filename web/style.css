@@ -968,8 +968,9 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .wdisp .ttl { font-family: var(--display); font-weight: 800; font-synthesis: none; font-size: 21px; line-height: 1.2; color: var(--ink); }
 .wdisp .sub {
   font-size: 13px; color: var(--ink2); line-height: 1.5;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;   /* subtitle + counts, 360px */
 }
+.wdisp .sub .n { white-space: nowrap; }   /* the counts never break mid-word (「16 套造 / 型」) */
 .wdisp .go {
   flex: none; font-family: var(--display); font-weight: 800; font-synthesis: none; font-size: 15px; color: var(--hard); background: var(--yellow);
   border: 2px solid var(--w-edge); padding: 9px 16px; border-radius: 12px; box-shadow: 3px 3px 0 var(--w-edge);
