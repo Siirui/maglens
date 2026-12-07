@@ -49,6 +49,7 @@ MAX_PINS = 16
 MAX_PARAGRAPHS, PARAGRAPH_LEN = 5, 200   # the film synopsis
 DEFAULT_ZOOM = 3.0
 THUMB_EDGE = 640          # a poster's small picture: the poster rail and the catalog card
+PORTRAIT_EDGE = 1200      # a person card's picture: up to ~380px wide on a desktop card, sharp on a 2x screen
 POSTER_KINDS = ("official", "regional", "still", "in_film")   # the rail shows them in this order, yaml order within
 ITEM_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
 
@@ -826,7 +827,7 @@ def import_episode(source: Path, wardrobe_dir: Path, slug_override: str | None =
         """A picture the page can do without (a portrait): one that cannot be decoded is left out and said, the
         import goes on. Writing it is not caught: a full disk stops the import as for any picture."""
         try:
-            raw = _webp_bytes(path, THUMB_EDGE)   # all in memory: nothing written yet, so it can be let go
+            raw = _webp_bytes(path, PORTRAIT_EDGE)   # all in memory: nothing written yet, so it can be let go
         except DECODE_ERRORS as e:
             if isinstance(e, PermissionError):
                 why = "没有权限读"

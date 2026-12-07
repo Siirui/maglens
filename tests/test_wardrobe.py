@@ -88,6 +88,16 @@ def _import(tmp_path, text=YAML):
     return wardrobe.import_episode(ep, w_dir, warn=warned.append), w_dir, warned
 
 
+def test_a_large_portrait_stays_sharp_on_a_card(tmp_path):
+    """A person card shows its picture up to ~380px wide on a desktop: a big portrait is kept to 1200px on its long
+    edge (sharp on a 2x screen), not shrunk to the rail's small 640px pictures."""
+    ep, w_dir, _ = _import(tmp_path, YAML.replace("portrait: assets/film1/posters/b.jpg", "portrait: assets/film1/posters/a.jpg"))
+    with Image.open(w_dir / "film1" / ep["characters"][0]["portrait"]) as im:
+        assert im.size == (wardrobe.PORTRAIT_EDGE // 2, wardrobe.PORTRAIT_EDGE) == (600, 1200)
+    with Image.open(w_dir / "film1" / ep["posters"][0]["thumb"]) as im:   # the same picture in the rail stays small
+        assert max(im.size) == wardrobe.THUMB_EDGE
+
+
 def test_posters_pins_and_intros_import(tmp_path):
     """Posters come in with their pins resolved to (character, look, garment); a pin may name a garment of the
     same character's other look; zoom is kept in range; every poster or pin that cannot be used is reported."""
