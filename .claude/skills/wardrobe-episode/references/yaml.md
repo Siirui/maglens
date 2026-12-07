@@ -49,7 +49,7 @@ characters:
     name: "Rick Dalton"                       # 角色名照原文
     zh_role: "过气西部片电视明星"
     actor: "莱昂纳多·迪卡普里奥"               # 真人用通用的中文译名
-    portrait: assets/<期号>/posters/p10_rick.jpg   # 人物卡头像：一般是角色海报，不进图列表
+    portrait: assets/<期号>/posters/p10_rick.jpg   # 人物卡头像：一般是角色海报，不进图列表；4:5、宽 760px 以上（导入时长边留到 1200）
     intro: "两三句：这个人是谁、处境、性格。"   # 200 字以内
     style_line: "一句话说他的穿搭"             # 80 字以内
     looks:
