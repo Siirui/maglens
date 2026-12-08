@@ -441,7 +441,9 @@ def test_wardrobe_picture_area_reads_on():
     assert 'img.addEventListener("error", ready, { once: true })' in app
     assert ".wp-frame:not(.ready) .w-pin { opacity: 0; pointer-events: none; }" in css
     # beside the panel the picture and its pager keep to the column's left edge: the arrows stay put
-    mq = css.index("@media not all and (max-width: 960px) {")
+    mq = css.index(".wp-frame-wrap, .wp-bar, .wp-cap, .wp-more, .wp-stage > .wp-hint { margin-inline: 0; }")
+    mq = css.rindex("@media", 0, mq)
+    assert css[mq:].startswith("@media not all and (max-width: 960px) {")
     assert css.index(".wp-frame-wrap, .wp-bar, .wp-cap, .wp-more, .wp-stage > .wp-hint { margin-inline: 0; }", mq) < css.index("}", mq)
     # a look picked on a person's card: to the picture when the rail runs across the top above it
     assert '$(WD_ROW.matches ? "#wp-stage" : "#wx")?.scrollIntoView(' in app and "scroll-margin-top: 12px" in css
@@ -495,6 +497,21 @@ def test_wardrobe_tablet_person_cards():
     tablet = css[mq:css.index("@media (max-width: 720px) {", mq)]
     assert ".wi-cards { grid-template-columns: minmax(0, 1fr);" in tablet and "width: 168px; height: 210px;" in tablet
     assert ".wi-face { width: 104px; height: 132px; }" in css   # a phone's
+
+
+def test_wardrobe_person_cards_follow_count():
+    """An issue has only its main people, however many: one, two or four are wide cards (the picture beside the
+    words) in two columns; three, or five and more, three columns."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert '<div class="wi-cards${[1, 2, 4].includes(people.length) ? " row" : ""}" data-n="${people.length}">' in app
+    desk = css[css.index("@media not all and (max-width: 960px) {\n  .wi-cards.row"):]
+    desk = desk[:desk.index("\n}\n")]
+    for rule in (".wi-cards.row { grid-template-columns: repeat(2, minmax(0, 1fr)); }",
+                 '.wi-cards[data-n="1"] { grid-template-columns: minmax(0, 760px); }',
+                 ".wi-cards.row .wi-card { flex-direction: row;"):
+        assert rule in desk, rule
+    assert ".wi-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));" in css
 
 
 def test_shelf_and_news_details():

@@ -2238,7 +2238,7 @@ function renderWardrobeEpisode(ep, episodes) {
       ${film.synopsis.map(p => `<p>${esc(p)}</p>`).join("")}
     </div>` : ""}
     ${people.length ? `<h2 class="wi-k">人物</h2>
-    <div class="wi-cards">${people.map(c => {
+    <div class="wi-cards${[1, 2, 4].includes(people.length) ? " row" : ""}" data-n="${people.length}">${people.map(c => {
       const img = c.portrait;
       const looks = c.looks.map(lk => ({ lk, at: boards.findIndex(b => b.cast.some(x => x.character === c.id && x.look === lk.id)
         && b.pins.some(p => p.character === c.id)) })).filter(x => x.at >= 0);

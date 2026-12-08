@@ -1067,6 +1067,21 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   display: flex; flex-direction: column; overflow: hidden; background: var(--paper);
   border: 2.5px solid var(--w-edge); border-radius: 10px; box-shadow: 5px 5px 0 var(--w-edge);
 }
+/* the cards follow how many people the issue has (only its main ones, app.js): one, two or four are wide cards
+   (.row), the picture beside the words, in two columns (one card alone: 760px); three, or five and more, stay in
+   three columns. A tablet or a phone: one a row at any count (the 960px block). */
+@media not all and (max-width: 960px) {
+  .wi-cards.row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wi-cards[data-n="1"] { grid-template-columns: minmax(0, 760px); }
+  .wi-cards.row .wi-card { flex-direction: row; flex-wrap: wrap; }
+  .wi-cards.row .wi-body { flex: 1 1 0; min-width: 0; padding-top: 18px; }
+  .wi-cards.row .wi-looks { flex-basis: 100%; padding-top: 4px; }
+  .wi-cards.row .wi-face {
+    flex: none; align-self: flex-start; width: 200px; height: 250px; aspect-ratio: auto;
+    border-right: 2.5px solid var(--w-edge); border-radius: 0 0 8px 0;
+  }
+  .wi-cards.row .wi-face img { object-position: 50% 12%; }
+}
 .wi-card:nth-child(odd) { transform: rotate(-.6deg); }
 .wi-card:nth-child(even) { transform: rotate(.6deg); }
 .wi-face { aspect-ratio: 3 / 2; overflow: hidden; background: var(--w-board); border-bottom: 2.5px solid var(--w-edge); }
