@@ -472,7 +472,8 @@ def test_wardrobe_catalog_fills_its_row():
     assert 'data-full="${wardrobeImgUrl(e.slug, e.poster_full)}"' in app and "data-thumb-w=" in app
     # a wide poster fills the 3:4 box's height; the choice is made again when the window changes
     assert "const need = Math.max(r.width, r.height * +img.dataset.ratio) * (window.devicePixelRatio || 1);" in app
-    assert "if (need > +img.dataset.thumbW * 1.25) { img.src = img.dataset.full; delete img.dataset.full; }" in app
+    assert "if (need <= +img.dataset.thumbW * 1.25) continue;" in app and "img.src = img.dataset.full;" in app
+    assert 'img.addEventListener("error", () => { img.src = small; }, { once: true });' in app   # back to the small one
     assert 'addEventListener("resize", () => { wardrobeRailEnds(); wardrobeStick(); wardrobeCatalogPics(); });' in app
     assert ".wcat-art img.poster { object-fit: cover;" in css   # (what the sum above counts on)
     assert "const WD_THUMB = 640;" in app
