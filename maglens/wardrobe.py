@@ -434,31 +434,34 @@ def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
         if ep:
             loaded.append(ep)
     loaded.sort(key=lambda e: (e["published_at"], e["issue_no"], e["slug"]), reverse=True)
-    return [
-        {
-            "slug": ep["slug"],
-            "issue_no": ep["issue_no"],
-            "published_at": ep["published_at"],
-            "film": ep["film"],
-            "cover": ep["cover"],
-            "cover_size": ep["cover_size"],
-            "scene": ep["scene"],
-            "palette": ep["palette"],
-            "mag_tags": ep["mag_tags"],
-            "character_names": [c["name"] for c in ep["characters"]],
-            "character_count": len(ep["characters"]),
-            "poster_count": sum(p["kind"] != "still" for p in ep["posters"]),   # each has a poster or a drawing
-            "still_count": sum(p["kind"] == "still" for p in ep["posters"]),
-            "poster_thumb": _first_thumb(ep).get("thumb"),
-            # the same picture in full, for a catalog card wider than the small one is sharp for (app.js srcset);
-            # not when the small one was made from a drawing over it
-            "poster_full": None if _first_thumb(ep).get("drawing") else _first_thumb(ep).get("poster"),
-            "poster_size": None if _first_thumb(ep).get("drawing") else _first_thumb(ep).get("poster_size"),
-            "look_count": sum(len(c["looks"]) for c in ep["characters"]),
-            "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
-        }
-        for ep in loaded
-    ]
+    return [_summary(ep) for ep in loaded]
+
+
+def _summary(ep: dict[str, Any]) -> dict[str, Any]:
+    """An issue as the catalog and the shelf list it."""
+    first = _first_thumb(ep)
+    return {
+        "slug": ep["slug"],
+        "issue_no": ep["issue_no"],
+        "published_at": ep["published_at"],
+        "film": ep["film"],
+        "cover": ep["cover"],
+        "cover_size": ep["cover_size"],
+        "scene": ep["scene"],
+        "palette": ep["palette"],
+        "mag_tags": ep["mag_tags"],
+        "character_names": [c["name"] for c in ep["characters"]],
+        "character_count": len(ep["characters"]),
+        "poster_count": sum(p["kind"] != "still" for p in ep["posters"]),   # each has a poster or a drawing
+        "still_count": sum(p["kind"] == "still" for p in ep["posters"]),
+        "poster_thumb": first.get("thumb"),
+        # the same picture in full, for a catalog card wider than the small one is sharp for (app.js srcset);
+        # not when the small one was made from a drawing over it
+        "poster_full": None if first.get("drawing") else first.get("poster"),
+        "poster_size": None if first.get("drawing") else first.get("poster_size"),
+        "look_count": sum(len(c["looks"]) for c in ep["characters"]),
+        "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
+    }
 
 
 def _first_thumb(ep: dict[str, Any]) -> dict[str, Any]:
