@@ -473,6 +473,15 @@ def test_wardrobe_catalog_fills_its_row():
     assert wardrobe.THUMB_EDGE == 640
 
 
+def test_wardrobe_lightbox_pages_the_issue():
+    """The zoom button (or a garment's crop) opens every picture of the issue; a sticker opens alone. Closing it on
+    another picture leaves the page on that one, the focus on its zoom button."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    assert "WD.lbAll || WD.gallery" in app and "if (ep && idx < WD.stageLen)" in app
+    assert "WD.lbAll = WD.boards.flatMap(" in app and "WD.lbAll = null;" in app
+    assert "if (seen !== undefined && seen !== WD.pi && WD.current" in app and "wardrobeShowPoster(seen);" in app
+
+
 def test_shelf_and_news_details():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")

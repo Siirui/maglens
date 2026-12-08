@@ -1818,7 +1818,7 @@ function renderNewsIssue(issue, issues) {
 // The film wardrobe borrows the view for its own pictures (NEWS.lbWardrobe, see wardrobeLightbox): the news
 // page's list and everything that looks after its pictures are left out of it.
 function openNewsLightbox(idx, step = 1) {
-  const all = NEWS.lbWardrobe ? WD.gallery : NEWS.gallery, n = all.length, shown = all.filter(g => !g.gone);
+  const all = NEWS.lbWardrobe ? WD.lbAll || WD.gallery : NEWS.gallery, n = all.length, shown = all.filter(g => !g.gone);
   if (!shown.length) return closeNewsLightbox();
   idx = (idx % n + n) % n;
   while (all[idx].gone) idx = (idx + step + n) % n;
@@ -1843,12 +1843,19 @@ function openNewsLightbox(idx, step = 1) {
 }
 function closeNewsLightbox() {
   const lb = $("#news-lb"), back = lb && !lb.hidden ? NEWS.lbBack : null;
+  const seen = lb && !lb.hidden && NEWS.lbWardrobe ? WD.lbAll?.[NEWS.lbIdx]?.board : undefined;   // (wardrobeLightbox)
   NEWS.lbBack = null;
   if (lb) lb.hidden = true;
   if (back?.isConnected) back.focus({ preventScroll: true });
   NEWS.lbIdx = -1;
   NEWS.lbWardrobe = false;
+  WD.lbAll = null;
   if (lb) lb.classList.remove("w-lb");
+  // the wardrobe's view paged on to another picture: the page shows that one now, its zoom button with the focus
+  if (seen !== undefined && seen !== WD.pi && WD.current && !$("#wardrobe").hidden) {
+    wardrobeShowPoster(seen);
+    $("#w-body .wp-zoom")?.focus({ preventScroll: true });
+  }
 }
 $("#news-body").addEventListener("click", e => {
   const ph = e.target.closest(".nphoto[data-lb-idx]");
@@ -2576,11 +2583,24 @@ const wardrobeSplitAt = (frame, x) => {
   if (r.width) wardrobeSplit((x - r.left) / r.width * 100);
 };
 // The news page's full-screen view, borrowed for the wardrobe's pictures until it closes (closeNewsLightbox).
+// A picture on the page (the zoom button, a garment's crop): the view pages through every picture of the issue, as
+// the news's does, from this one (closeNewsLightbox then leaves the page on the last one seen). A garment's own
+// picture (a sticker, past the stage's in WD.gallery) opens alone.
 function wardrobeLightbox(idx) {
   if (!(idx >= 0)) return;
+  const ep = WD.current, film = ep?.film?.zh || "";
+  let at = idx;
+  WD.lbAll = null;
+  if (ep && idx < WD.stageLen) {
+    WD.lbAll = WD.boards.flatMap((b, i) => [b.poster, b.drawing].filter(Boolean).map(name => ({
+      src: wardrobeImgUrl(ep.slug, name), title: `${film} · ${b.label}${name === b.drawing && b.poster ? " · 手绘" : ""}`,
+      url: name === b.poster ? b.source || "" : "", item: {}, gone: false, board: i,
+    })));
+    at = WD.lbAll.findIndex(g => g.board === WD.pi) + idx;   // (the stage's gallery: its poster, then its drawing)
+  }
   NEWS.lbWardrobe = true;
   $("#news-lb")?.classList.add("w-lb");
-  openNewsLightbox(idx);
+  openNewsLightbox(at);
 }
 
 const WD_REFOCUS = "#w-body [data-wpin], #w-body [data-wwho], #w-body [data-wstep], #w-body [data-wlb]";   // redrawn controls
