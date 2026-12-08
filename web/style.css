@@ -21,7 +21,10 @@
   --w-idea: var(--blue); --w-idea-bg: rgba(45, 91, 227, .12); --w-idea-line: rgba(45, 91, 227, .28);
   --font: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
   --display: "Dela Gothic One", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
-  --serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "Microsoft YaHei", serif;
+  --serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", serif;
+  /* the bold headings of the news and the wardrobe: on Chinese Windows (no Songti, no Noto Serif) YaHei, not SimSun
+     with a faked bold. The reader's titles and quotes keep --serif. */
+  --serif-head: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "Microsoft YaHei", serif;
   --ja: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -616,7 +619,7 @@ html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #s
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .ndisp .go {
-  flex: none; font-family: var(--display); font-size: 15px; color: #fff; background: var(--hard);
+  flex: none; font-family: var(--display); font-weight: 800; font-synthesis: none; font-size: 15px; color: #fff; background: var(--hard);
   padding: 11px 18px; border-radius: 12px; box-shadow: 3px 3px 0 var(--blue); white-space: nowrap;
 }
 @media (prefers-color-scheme: dark) {
@@ -683,7 +686,7 @@ html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #s
 @media (prefers-color-scheme: dark) {
   .ntrend-num { background-image: linear-gradient(transparent 62%, #6b5a00 62%, #6b5a00 96%, transparent 96%); }
 }
-.ntrend-lead { font-family: var(--serif); font-size: 16.5px; font-weight: 700; line-height: 1.45; margin-bottom: 8px; }
+.ntrend-lead { font-family: var(--serif-head); font-size: 16.5px; font-weight: 700; line-height: 1.45; margin-bottom: 8px; }
 .ntrend-txt { font-size: 13.5px; line-height: 1.75; color: var(--ink2); margin: 0; }
 
 /* section headings */
@@ -692,7 +695,7 @@ html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #s
   display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
   padding-bottom: 10px; border-bottom: 1.5px solid var(--ink); margin-bottom: 22px;
 }
-.nsec-head h2 { margin: 0; font-family: var(--serif); font-size: 22px; font-weight: 700; letter-spacing: .03em; }
+.nsec-head h2 { margin: 0; font-family: var(--serif-head); font-size: 22px; font-weight: 700; letter-spacing: .03em; }
 .nsec-head .nsec-en { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--ink2); font-weight: 700; }
 
 /* shared photo frames & source footer inside editorial cards */
@@ -780,7 +783,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   color: var(--accent); border: 1.5px solid var(--accent); padding: 1px 7px; border-radius: 4px; margin-bottom: 12px;
 }
 .ndrop-lead h3 {
-  margin: 0 0 12px; font-family: var(--serif); font-size: 23px; font-weight: 700; line-height: 1.4;
+  margin: 0 0 12px; font-family: var(--serif-head); font-size: 23px; font-weight: 700; line-height: 1.4;
 }
 .ndrop-lead h3 a, .ncard h3 a, .nshop h3 a, .nbrief h3 a, .nmedia h3 a {
   color: inherit; text-decoration: none;
@@ -798,7 +801,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .ncard.no-media h3, .nmedia.no-media h3 { font-size: 20.5px; line-height: 1.4; margin-bottom: 10px; }
 .ncard.no-media .nbody, .nmedia.no-media .nbody { font-size: 15.5px; line-height: 1.9; }
 .nbrief.no-media .nbrief-body { padding: 18px 18px 16px 23px; }
-.nbrief.no-media h3 { font-family: var(--serif); font-size: 17.5px; margin-bottom: 8px; }
+.nbrief.no-media h3 { font-family: var(--serif-head); font-size: 17.5px; margin-bottom: 8px; }
 .nbrief.no-media .nbody { font-size: 14.5px; line-height: 1.8; }
 /* Card grids (.ndrop-grid, .nmedia-grid: two columns; .nbrief-grid: three). app.js deals the cards out to
    the columns in turn, and each column stacks cards as tall as their own picture and text: pictures differ in
@@ -812,7 +815,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 }
 .ncard:hover { border-color: var(--ink3); }
 .ncard-body { padding: 18px 20px 20px; display: flex; flex-direction: column; flex: 1; }
-.ncard-body h3 { margin: 0 0 8px; font-family: var(--serif); font-size: 17.5px; font-weight: 700; line-height: 1.45; }
+.ncard-body h3 { margin: 0 0 8px; font-family: var(--serif-head); font-size: 17.5px; font-weight: 700; line-height: 1.45; }
 .ncard-body .nmeta { margin-top: auto; padding-top: 12px; }
 
 /* kind = shops: horizontal print "Shop News" editorial strips */
@@ -830,7 +833,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .nshop-media { position: relative; background: var(--line); }
 .nshop-media .nphoto { width: 100%; height: 100%; }
 .nshop-body { padding: 20px 24px; display: flex; flex-direction: column; justify-content: center; }
-.nshop-body h3 { margin: 0 0 8px; font-family: var(--serif); font-size: 18px; font-weight: 700; line-height: 1.45; }
+.nshop-body h3 { margin: 0 0 8px; font-family: var(--serif-head); font-size: 18px; font-weight: 700; line-height: 1.45; }
 .nshop .nsrc { border-color: color-mix(in srgb, var(--blue) 45%, var(--line)); color: var(--blue); }
 @media (prefers-color-scheme: dark) { .nshop .nsrc { color: #7ca4ff; border-color: rgba(124, 164, 255, .4); } }
 
@@ -850,7 +853,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   display: flex; flex-direction: column;
 }
 .nmedia-body { padding: 16px 20px 18px; display: flex; flex-direction: column; flex: 1; }
-.nmedia-body h3 { margin: 0 0 8px; font-family: var(--serif); font-size: 17px; font-weight: 700; line-height: 1.45; }
+.nmedia-body h3 { margin: 0 0 8px; font-family: var(--serif-head); font-size: 17px; font-weight: 700; line-height: 1.45; }
 .nmedia-body .nmeta { margin-top: auto; padding-top: 10px; }
 
 /* bottom archive strip */
@@ -1028,7 +1031,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   font-family: var(--display); font-weight: 800; font-synthesis: none; font-size: 15px; line-height: 1.6; text-align: center; color: var(--ink2);
 }
 .wh h1 {
-  display: inline-block; margin: 0; font-family: var(--serif); font-weight: 800; font-size: 44px; line-height: 1.1;
+  display: inline-block; margin: 0; font-family: var(--serif-head); font-weight: 800; font-size: 44px; line-height: 1.1;
   padding: 0 4px; letter-spacing: .02em;
   background-image: linear-gradient(transparent 66%, var(--w-mark) 66%, var(--w-mark) 94%, transparent 94%);
 }
@@ -1063,7 +1066,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 .wi-face { aspect-ratio: 3 / 2; overflow: hidden; background: var(--w-board); border-bottom: 2.5px solid var(--w-edge); }
 .wi-face img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 18%; display: block; }
 .wi-body { display: flex; flex-direction: column; gap: 6px; flex: 1; padding: 14px 16px 16px; }
-.wi-body h3 { margin: 0; font-family: var(--serif); font-size: 22px; line-height: 1.2; }
+.wi-body h3 { margin: 0; font-family: var(--serif-head); font-size: 22px; line-height: 1.2; }
 .wi-actor { font-size: 12.5px; font-weight: 700; color: var(--accent); }
 .wi-body p { margin: 2px 0 0; font-size: 14.5px; line-height: 1.75; color: var(--w-text); }
 .wi-style { font-size: 13px; font-weight: 700; line-height: 1.6; color: var(--ink); padding-left: 10px; border-left: 3px solid var(--yellow); }
@@ -1077,7 +1080,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 .wi-look:hover { background: var(--yellow); color: var(--hard); border-color: var(--w-edge); }
 .wx-h {
   display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 0 0 22px; padding-top: 22px;
-  border-top: 2px solid var(--ink); font-family: var(--serif); font-size: 26px; scroll-margin-top: 12px;
+  border-top: 2px solid var(--ink); font-family: var(--serif-head); font-size: 26px; scroll-margin-top: 12px;
 }
 .wx-h small { font-family: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); }
 .wx-note { margin: -12px 0 22px; font-size: 13px; line-height: 1.6; color: var(--ink2); }
@@ -1140,12 +1143,12 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 /* beside the panel, the picture and its pager keep to the column's left edge: paging from a poster to a still no
    longer moves the arrows (centred, they went where the picture's width put them), and the picture lines up with
    the rail and the heading */
-@media (min-width: 961px) {
+@media not all and (max-width: 960px) {   /* (not min-width: 961px, which leaves 960.5px to neither) */
   .wp-frame-wrap, .wp-bar, .wp-cap, .wp-more, .wp-stage > .wp-hint { margin-inline: 0; }
 }
 .wp-tabs:not(:empty) { margin-top: 18px; }
 /* on one column the picture's note and source come after the panel (app.js wardrobeCapPlace), as wide as it */
-.wp > .wp-cap { width: auto; }
+.wp > .wp-cap { width: auto; margin-inline: 0; }
 .wp-pick:not(:empty) { margin-top: 18px; }
 /* how to wear a still, under it (renderWardrobePanel) */
 .wp-more { display: flex; flex-direction: column; gap: 16px; }
@@ -1214,9 +1217,10 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 .wp-frame .w-pin::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; }   /* a bigger target */
 .wp-frame .w-pin:focus-visible { background: var(--accent); }
 .wp-frame .w-pin.on { z-index: 4; background: var(--yellow); text-shadow: none; }
-.wp-frame:not(.ready) .w-pin { opacity: 0; pointer-events: none; }   /* not on an empty frame (app.js: the image's load) */
-.wp-frame .w-pin.other { opacity: .5; }   /* another person's, on a picture of several (app.js wardrobePinsMark) */
-.wp-frame .w-pin.other:focus-visible { opacity: 1; }
+/* not on an empty frame (app.js: the image's load), and another person's quieter on a picture of several (app.js
+   wardrobePinsMark); a pin with the keyboard's focus always shows */
+.wp-frame:not(.ready) .w-pin:not(:focus-visible) { opacity: 0; pointer-events: none; }
+.wp-frame.ready .w-pin.other:not(:focus-visible) { opacity: .5; }
 /* a mouse (the same test as the swipe hint below); a tap leaves :hover stuck on touch screens */
 @media (hover: hover) and (pointer: fine) { .wp-frame .w-pin:hover { background: var(--yellow); text-shadow: none; opacity: 1; } }
 /* a touch screen has no pointing: the pins stay see-through, just less so */
@@ -1269,7 +1273,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 }
 .wp-tab + .wp-tab { margin-left: -2.5px; }
 .wp-tab.on { background: var(--hard); color: var(--yellow); border-color: var(--w-edge); }
-.wp-head h2 { margin: 0; font-family: var(--serif); font-size: 28px; line-height: 1.15; }
+.wp-head h2 { margin: 0; font-family: var(--serif-head); font-size: 28px; line-height: 1.15; }
 .wp-role { margin-top: 6px; font-size: 14px; line-height: 1.6; color: var(--w-text); }
 .wp-when { margin-top: 6px; font-size: 13px; font-weight: 700; line-height: 1.5; color: var(--accent); }
 .wp-head .w-pal { margin-top: 10px; }

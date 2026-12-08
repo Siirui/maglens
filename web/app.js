@@ -99,7 +99,7 @@ async function route() {
   hidePop();    // (it hangs on <body>: leaving the reader with the pointer on a passage would leave it up)
   const m = location.hash.match(/^#\/m\/([\w]+)(?:\/(\d+))?/);
   if (m) return openReader(m[1], m[2] ? +m[2] - 1 : await resumePage(m[1]));
-  const n = location.hash.match(/^#\/news(?:\/(\d{4}-\d{2}-\d{2}))?/);
+  const n = location.hash.match(/^#\/news(?:\/([^/?#]+))?/);   // (any date: one no issue has gets a notice)
   if (n) return openNews(n[1] || null);
   const w = location.hash.match(/^#\/wardrobe(?:\/([a-z0-9][a-z0-9_-]*))?/);
   if (w) return openWardrobe(w[1] || null);
@@ -1509,7 +1509,7 @@ async function pollProgress() {
 })();
 
 // ---------------------------------------------------------------- tokyo dispatch ("日潮速报")
-const NEWS = { issues: [], current: null, gallery: [], lbIdx: -1, lbStep: 1, filter: "all",
+const NEWS = { req: 0, issues: [], current: null, gallery: [], lbIdx: -1, lbStep: 1, filter: "all",
                imgWait: 0, imgLater: new Set(), imgTimer: 0, imgRounds: 0 };   // pictures that did not load: newsPhotoFailed
 const NEWS_EN = {
   quiet_craft: "URBAN MINIMAL & QUIET CRAFT",
@@ -1595,12 +1595,16 @@ async function openNews(reqDate) {
   body.innerHTML = `<div class="empty"><div class="spinner"></div>加载中…</div>`;
   head.innerHTML = ""; arch.innerHTML = "";
 
+  // an answer still on its way is dropped once another issue was asked for or the reader went elsewhere
+  const req = ++NEWS.req, stale = () => req !== NEWS.req || $("#news").hidden;
   let listResp;
   try { listResp = await api("/api/news"); }
   catch (e) {
+    if (stale()) return;
     body.innerHTML = `<div class="empty">暂时无法加载日潮速报（${esc(String(e.status || e.message))}）</div>`;
     return;
   }
+  if (stale()) return;
   if (listResp.user !== undefined) setUser(listResp.user, listResp.auth);
   const issues = NEWS.issues = listResp.issues || [];
   if (!issues.length) {
@@ -1612,13 +1616,18 @@ async function openNews(reqDate) {
   let issue;
   try { issue = await api(`/api/news/${encodeURIComponent(target)}`); }
   catch (e) {
+    if (stale()) return;
     if (e.status === 429) { slowDown(e.retry); body.innerHTML = `<div class="empty">稍等几秒再刷新</div>`; return; }
     body.innerHTML = `<div class="empty">没有找到这一期速报。</div>`;
     return;
   }
+  if (stale()) return;
   NEWS.current = issue;
   renderNewsIssue(issue, issues);
-  if (missing) $("#news-head .nh-row")?.insertAdjacentHTML("afterend", `<p class="wh-miss" role="status">这一期找不到了，先看最新一期。</p>`);
+  if (missing) {   // the address says the issue shown, so a reload or a shared link does not repeat the notice
+    history.replaceState(null, "", `#/news/${target}`);
+    $("#news-head .nh-row")?.insertAdjacentHTML("afterend", `<p class="wh-miss" role="status">这一期找不到了，先看最新一期。</p>`);
+  }
   $("#news").scrollTop = 0;
 }
 
@@ -2180,10 +2189,15 @@ const wdScroll = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? 
 function renderWardrobeEpisode(ep, episodes) {
   const film = ep.film || {};
   const yr = film.year ? ` (${film.year})` : "";
+  const boards = WD.boards;
+  const tiers = boards.flatMap(b => b.pins.map(p => wardrobeLook(ep, p.character, p.look).look?.annotations[p.item]?.tier));
+  const guessed = tiers.filter(t => t === "inferred").length;
+  WD.allGuessed = guessed > 0 && guessed === tiers.length;   // then no 「推测」 on every garment's card
   const meta = [
     film.setting && `时间地点 · ${film.setting}`,
     film.costume_designer && `服装设计 · ${film.costume_designer}`,
     film.director && `导演 · ${film.director}`,
+    WD.allGuessed && "单品 · 都是看图推测的，品牌和型号没有查到",
   ].filter(Boolean);
   $("#w-head").innerHTML = `<header class="wh">
     <a class="wh-all" href="#/wardrobe">全部${episodes.length > 1 ? ` ${episodes.length} 期` : "电影"}</a>
@@ -2197,7 +2211,6 @@ function renderWardrobeEpisode(ep, episodes) {
     ${meta.length ? `<div class="w-meta-row">${meta.map(p => `<span>${esc(p)}</span>`).join("")}</div>` : ""}
   </header>`;
 
-  const boards = WD.boards;
   const people = ep.characters.filter(c => c.intro || c.portrait);
   const introHtml = (film.synopsis?.length || people.length) ? `<section class="wi">
     ${film.synopsis?.length ? `<div class="wi-film">
@@ -2246,11 +2259,7 @@ function renderWardrobeEpisode(ep, episodes) {
     <div class="w-bridge-tags">${ep.mag_tags.map(t =>
       `<a class="w-btag" href="#/t/${encodeURIComponent(t)}"># ${esc(t)}</a>`).join("")}</div>
   </section>` : "";
-  const tiers = boards.flatMap(b => b.pins.map(p => wardrobeLook(ep, p.character, p.look).look?.annotations[p.item]?.tier));
-  const guessed = tiers.filter(t => t === "inferred").length;
-  WD.allGuessed = guessed > 0 && guessed === tiers.length;
-  const guessNote = WD.allGuessed ? "这一期的单品都是看图推测的，品牌和型号没有查到。"
-    : guessed ? "标「推测」的单品没有查到出处，是看图写的。" : "";
+  const guessNote = guessed && !WD.allGuessed ? "标「推测」的单品没有查到出处，是看图写的。" : "";
   $("#w-body").innerHTML = boards.length
     ? `${introHtml}<h2 class="wx-h" id="wx">${!boards.some(b => b.poster) ? "造型拆解" : `${wdPictures(boards)}里的穿搭`}
         <small>点圆点看单品</small></h2>${guessNote ? `<p class="wx-note">${guessNote}</p>` : ""}
@@ -2369,7 +2378,8 @@ function wardrobePinsMark() {
 // Who is on this poster (tabs when more than one), the garment picked, that character's other pins on this
 // poster, and how to wear the look worn on it. Beside a still (short and wide) on a wide screen, how to wear it
 // goes under the still instead (#wp-more), where there is room, and the two columns come out about even. On one
-// column the garment picked goes right under the picture (#wp-pick), so a tap shows it with the picture in view.
+// column the garment picked goes under the picture (#wp-pick; only the swipe hint and the person tabs between), so
+// a tap shows it with the picture in view.
 function renderWardrobePanel(ep, fade = false) {
   const host = $("#wp-panel"), b = WD.boards[WD.pi];
   if (!host || !b) return;
@@ -2389,10 +2399,12 @@ function renderWardrobePanel(ep, fade = false) {
   const a = cur ? wardrobeLook(ep, cur.character, cur.look).look?.annotations[cur.item] : null;
   const posterIdx = b.poster || b.drawing ? 0 : -1;    // the first picture of the stage's gallery
 
-  const tabs = b.cast.length > 1 ? `<div class="wp-who" role="group" aria-label="选角色">${b.cast.map(x => {
-    const name = ep.characters.find(cc => cc.id === x.character)?.name || x.character, on = x.character === ch.id;
+  const names = b.cast.map(x => ep.characters.find(cc => cc.id === x.character)?.name || x.character);
+  const short = new Set(names.map(wdShort)).size === names.length ? wdShort : nm => nm;   // two 「Mr.」: full names
+  const tabs = b.cast.length > 1 ? `<div class="wp-who" role="group" aria-label="选角色">${b.cast.map((x, k) => {
+    const name = names[k], on = x.character === ch.id;
     return `<button type="button" class="wp-tab${on ? " on" : ""}" data-wwho="${esc(x.character)}" aria-pressed="${on}"
-      title="${esc(name)}">${esc(wdShort(name))}</button>`;   // the first name: three Gheorghius side by side wrap
+      title="${esc(name)}">${esc(short(name))}</button>`;   // the first name: three Gheorghius side by side wrapped
   }).join("")}</div>` : "";
   const when = [look.label, look.when].filter(Boolean).join(" · ");
   const head = `<div class="wp-head">
@@ -2472,7 +2484,8 @@ WD_NARROW.addEventListener?.("change", () => {
 // is right under the picture. `reveal` true (a pointer's pick): the card's top off screen below, the page moves
 // up just enough; the card off screen above (picked from the panel further down), the page goes back to it, the
 // picture over it. `reveal` an element (a key on a pin): the same move up, but only as far as that element stays
-// in view (the picture is at most 66vh tall, so the card's top still shows under it). The move waits a frame, after
+// in view (the picture is at most 66vh tall, so on a phone held upright the card's top still shows under it, past the
+// hint and the tabs; on a short landscape screen the pin comes first). The move waits a frame, after
 // the focus has been handed on: a browser that ignores preventScroll (iOS before 15) would otherwise undo it.
 function setWardrobeActive(idx, reveal = false, who = "") {
   wardrobeSelect(idx, who);

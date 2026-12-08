@@ -396,6 +396,8 @@ def test_wardrobe_channel_wiring_and_csp():
     assert "· 共 ${newsIssues.length} 期" in app and "· 共 ${wardrobeEpisodes.length} 期" in app
     assert "全部速报 · 共 ${issues.length} 期" in app and "全部电影衣橱 · 共 ${episodes.length} 期" in app
     assert "往期电影衣橱" not in app and "往期速报" not in app
+    # the archive heading mixes Dela's digits with the Chinese fallback: the fallback heavy too
+    assert re.search(r"\.narch-head \{[^}]*font-weight: 800; font-synthesis: none", css)
     assert "看本期衣橱 →" in app and "打开衣橱" not in app
     # two shelf banners side by side only where there is room for their titles and buttons
     assert re.search(r"@media \(max-width: 1279px\) \{\s*\.shelf-banners \{ grid-template-columns: 1fr; \}", css)
@@ -424,16 +426,17 @@ def test_wardrobe_picture_area_reads_on():
     assert "function wardrobeCapPlace()" in app and "if (wardrobeNarrow()) { if (cap.parentElement !== wp) wp.append(cap); }" in app
     assert 'querySelector(":scope > .wp-cap")?.remove()' in app   # a moved caption goes with its picture
     assert "wardrobeCapPlace(); renderWardrobePanel(WD.current);" in app   # and moves back on a wider window
-    assert ".wp > .wp-cap { width: auto; }" in css
+    assert ".wp > .wp-cap { width: auto; margin-inline: 0; }" in css
     # the tabs show first names (three Gheorghius wrapped onto two lines); the others' pins are quieter
-    assert "${esc(wdShort(name))}</button>" in app
+    assert "${esc(short(name))}</button>" in app
     assert "function wardrobePinsMark()" in app and app.count("wardrobePinsMark();") == 2
-    assert ".wp-frame .w-pin.other { opacity: .5; }" in css
+    assert ".wp-frame.ready .w-pin.other:not(:focus-visible) { opacity: .5; }" in css
     # pins wait for the picture (not on an empty frame on a slow line), and still come when it fails
     assert 'img.addEventListener("error", ready, { once: true })' in app
-    assert ".wp-frame:not(.ready) .w-pin { opacity: 0; pointer-events: none; }" in css
+    assert ".wp-frame:not(.ready) .w-pin:not(:focus-visible) { opacity: 0; pointer-events: none; }" in css
     # beside the panel the picture and its pager keep to the column's left edge: the arrows stay put
-    assert re.search(r"@media \(min-width: 961px\) \{\s*\.wp-frame-wrap, \.wp-bar[^}]*margin-inline: 0;", css)
+    mq = css.index("@media not all and (max-width: 960px) {")
+    assert css.index(".wp-frame-wrap, .wp-bar, .wp-cap, .wp-more, .wp-stage > .wp-hint { margin-inline: 0; }", mq) < css.index("}", mq)
     # a look picked on a person's card: to the picture when the rail runs across the top above it
     assert '$(WD_ROW.matches ? "#wp-stage" : "#wx")?.scrollIntoView(' in app and "scroll-margin-top: 12px" in css
     # a finger's arrows are 40px: the touch rule outranks the plain one written after it
@@ -441,8 +444,12 @@ def test_wardrobe_picture_area_reads_on():
     assert css.index(".wp-bar .wp-nav button { position: relative; width: 40px; height: 40px; }", touch) > touch
     assert css.index(".wp-nav button {\n  width: 36px") > touch
     # 「推测」 is said once: a whole issue guessed has no badge on every card; a few have a key to the badge
+    # (a whole issue guessed: in the header's facts at the top, which a jump from a person's card does not skip)
     assert "WD.allGuessed = guessed > 0 && guessed === tiers.length" in app
+    assert 'WD.allGuessed && "单品 · 都是看图推测的' in app
     assert '!(WD.allGuessed && a.tier === "inferred")' in app and 'class="wx-note"' in app and ".wx-note {" in css
+    # two people on a picture with the same first word keep their full names
+    assert "new Set(names.map(wdShort)).size === names.length ? wdShort : nm => nm" in app
 
 
 def test_shelf_and_news_details():
@@ -450,6 +457,11 @@ def test_shelf_and_news_details():
     css = (WEB / "style.css").read_text(encoding="utf-8")
     # a news date no issue has shows the latest, and says so (as the wardrobe does)
     assert "const missing = !!reqDate && target !== reqDate;" in app and "这一期找不到了，先看最新一期。" in app
+    assert 'history.replaceState(null, "", `#/news/${target}`)' in app and "#\\/news(?:\\/([^/?#]+))?" in app
+    # a late answer for an earlier visit is dropped, as the wardrobe does
+    assert "const req = ++NEWS.req, stale = () => req !== NEWS.req" in app
+    news = app[app.index("async function openNews("):app.index("function renderNewsIssue(")]
+    assert news.count("if (stale()) return;") >= 4
     # small grey labels on the shelf and in the news are readable (ink3 was under 3:1)
     for sel in (".side-k {", "#side .n {", ".topic-chip .n {", ".nsec-head .nsec-en {"):
         rule = css[css.index(sel):css.index("}", css.index(sel))]
@@ -457,5 +469,10 @@ def test_shelf_and_news_details():
     # the news banner's edges show in dark mode, like the wardrobe banner's
     ndisp = css[css.index(".ndisp {"):css.index("}", css.index(".ndisp {"))]
     assert "var(--w-edge)" in ndisp and "var(--hard)" not in ndisp
-    # a bold serif title on Chinese Windows is YaHei, not SimSun's faked bold
-    assert re.search(r'--serif: [^;]*"Microsoft YaHei", serif;', css)
+    # a bold heading in the news and the wardrobe on Chinese Windows is YaHei, not SimSun's faked bold; the reader's
+    # titles and quotes keep the plain serif stack
+    assert re.search(r'--serif-head: [^;]*"Microsoft YaHei", serif;', css) and "YaHei" not in re.search(r"--serif: [^;]*;", css).group(0)
+    assert ".t-title .zh { font-family: var(--serif);" in css and ".t-quote .zh { font-family: var(--serif);" in css
+    assert "font-family: var(--serif-head)" in css[css.index(".wh h1 {"):]
+    # the news banner's button is as heavy as the wardrobe's (its text is all fallback now, 期 included)
+    assert re.search(r"\.ndisp \.go \{[^}]*font-weight: 800; font-synthesis: none", css)
