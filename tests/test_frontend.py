@@ -464,12 +464,13 @@ def test_wardrobe_picture_area_reads_on():
 
 
 def test_wardrobe_catalog_fills_its_row():
-    """Three films fill a desktop row; a card that big gets the poster in full where the small picture is soft."""
+    """Three films fill a desktop row (one or two keep a third each, side by side); a card that big gets the poster
+    in full where the small picture is soft, picked by the card's real width."""
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    assert ".wcat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));" in css
-    assert ".wcat-grid > * { max-width: 400px; }" in css
-    assert 'sizes="(max-width: 420px) 50vw, 400px"' in app and "e.poster_full" in app
+    assert "grid-template-columns: repeat(auto-fill, minmax(max(210px, calc((100% - 45px) / 3)), 1fr));" in css
+    assert 'data-full="${wardrobeImgUrl(e.slug, e.poster_full)}"' in app and "data-thumb-w=" in app
+    assert "if (need > +img.dataset.thumbW * 1.25) img.src = img.dataset.full;" in app
     assert "const WD_THUMB = 640;" in app
     import maglens.wardrobe as wardrobe   # the small picture's size the srcset counts on
     assert wardrobe.THUMB_EDGE == 640

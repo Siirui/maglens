@@ -2113,11 +2113,11 @@ function renderWardrobeCatalog(episodes, missing = false) {
     const f = e.film || {};
     const line = f.subtitle || (e.character_names || []).join(" · ");   // as on the shelf banner
     const art = e.poster_thumb || e.cover;
-    // a card up to 400px wide (style.css .wcat-grid): the poster itself where the small picture would be soft
+    // a third of the row (style.css .wcat-grid): the poster itself where the small picture would be soft, by the
+    // card's real width once it is laid out (below)
     const [pw, ph] = e.poster_size || [];
-    const big = e.poster_thumb && e.poster_full && pw > 0 && ph > 0 ? ` srcset="${wardrobeImgUrl(e.slug, e.poster_thumb)} ${
-      Math.round(pw * Math.min(1, WD_THUMB / Math.max(pw, ph)))}w, ${wardrobeImgUrl(e.slug, e.poster_full)} ${pw}w"
-      sizes="(max-width: 420px) 50vw, 400px"` : "";
+    const big = e.poster_thumb && e.poster_full && pw > 0 && ph > 0 ? ` data-full="${wardrobeImgUrl(e.slug, e.poster_full)}"
+      data-thumb-w="${Math.round(pw * Math.min(1, WD_THUMB / Math.max(pw, ph)))}"` : "";
     return `<a class="wcat-card" href="#/wardrobe/${esc(e.slug)}">
       <span class="wcat-art">
         ${art ? `<img loading="lazy" alt=""${e.poster_thumb ? ` class="poster"` : ""} src="${wardrobeImgUrl(e.slug, art)}"${big}>` : ""}
@@ -2130,6 +2130,13 @@ function renderWardrobeCatalog(episodes, missing = false) {
   });
   if (episodes.length < 3) cards.push(`<div class="wcat-card wcat-soon"><span class="wcat-art">下一部<br>准备中</span></div>`);
   $("#w-body").innerHTML = `<div class="wcat-grid">${cards.join("")}</div>`;
+  // the poster in full only where the card is wider than the small one is sharp for on this screen, with a quarter
+  // to spare (a tablet's third of a row, 223px on a 2x screen, wants 446 pixels: the small one's 427 do; a srcset
+  // would fetch the full one for those 4%). A lazy picture is fetched after this, so only one of them is.
+  for (const img of $("#w-body").querySelectorAll("img[data-full]")) {
+    const need = img.getBoundingClientRect().width * (window.devicePixelRatio || 1);
+    if (need > +img.dataset.thumbW * 1.25) img.src = img.dataset.full;
+  }
   $("#w-archive").innerHTML = "";
 }
 
