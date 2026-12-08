@@ -2303,7 +2303,7 @@ function renderWardrobeEpisode(ep, episodes) {
     <div class="narch-row">${episodes.map(e => {
       const art = e.poster_thumb || e.scene?.image;
       return `<a class="narch-card${e.slug === ep.slug ? " cur" : ""}" href="#/wardrobe/${esc(e.slug)}">
-        ${art ? `<img loading="lazy" alt="" src="${wardrobeImgUrl(e.slug, art)}">` : ""}
+        ${art ? `<img loading="lazy" alt=""${e.poster_thumb ? ` class="poster"` : ""} src="${wardrobeImgUrl(e.slug, art)}">` : ""}
         <span class="nt">${esc(e.film?.zh || e.slug)}</span>
         <span class="ns">${esc([e.issue_no, wdCounts(e)].filter(Boolean).join(" · "))}</span>
       </a>`;

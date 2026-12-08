@@ -494,7 +494,9 @@ def test_wardrobe_lightbox_pages_the_issue():
 def test_wardrobe_archive_posters_upright():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    assert '<section class="narch w-narch">' in app and ".w-narch .narch-card img { aspect-ratio: 2 / 3;" in css
+    assert '<section class="narch w-narch">' in app and ".w-narch .narch-card img.poster { aspect-ratio: 2 / 3;" in css
+    # an old issue's wide scene picture keeps its shape
+    assert '<img loading="lazy" alt=""${e.poster_thumb ? ` class="poster"` : ""} src="${wardrobeImgUrl(e.slug, art)}">` : ""}\n        <span class="nt">' in app
 
 
 def test_wardrobe_tablet_person_cards():
