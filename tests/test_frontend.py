@@ -503,7 +503,7 @@ def test_wardrobe_archive_posters_upright():
     # an old issue's wide scene picture keeps its shape
     arch = app[app.index('<section class="narch w-narch">'):]
     arch = arch[:arch.index("</section>")]
-    assert '${e.poster_thumb ? ` class="poster"` : ""}' in arch
+    assert '<img loading="lazy" alt=""${e.poster_thumb ? ` class="poster"` : ""} src="${wardrobeImgUrl(e.slug, art)}">' in arch
 
 
 def test_wardrobe_tablet_person_cards():
