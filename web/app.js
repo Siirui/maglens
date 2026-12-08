@@ -1819,7 +1819,7 @@ function renderNewsIssue(issue, issues) {
 // page's list and everything that looks after its pictures are left out of it.
 function openNewsLightbox(idx, step = 1) {
   const all = NEWS.lbWardrobe ? WD.lbAll || WD.gallery : NEWS.gallery, n = all.length, shown = all.filter(g => !g.gone);
-  if (!shown.length) return closeNewsLightbox();
+  if (!shown.length) return closeNewsLightbox(true);   // (not a route change: the page follows)
   idx = (idx % n + n) % n;
   while (all[idx].gone) idx = (idx + step + n) % n;
   NEWS.lbIdx = idx;
@@ -1841,10 +1841,11 @@ function openNewsLightbox(idx, step = 1) {
     $("#nlb-close").focus({ preventScroll: true });
   }
 }
-// byUser: the reader closed it (close button, Escape, the backdrop); a route change closing it leaves the page alone
-function closeNewsLightbox(byUser = false) {
+// follow: the wardrobe's page moves to the picture last seen (the reader closed the view: close button, Escape, the
+// backdrop; or it ran out of pictures). A route change closing it leaves the page alone.
+function closeNewsLightbox(follow = false) {
   const lb = $("#news-lb"), back = lb && !lb.hidden ? NEWS.lbBack : null;
-  const seen = byUser === true && lb && !lb.hidden && NEWS.lbWardrobe ? WD.lbAll?.[NEWS.lbIdx]?.board : undefined;   // (wardrobeLightbox)
+  const seen = follow === true && lb && !lb.hidden && NEWS.lbWardrobe ? WD.lbAll?.[NEWS.lbIdx]?.board : undefined;   // (wardrobeLightbox)
   NEWS.lbBack = null;
   if (lb) lb.hidden = true;
   if (back?.isConnected) back.focus({ preventScroll: true });

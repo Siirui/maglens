@@ -484,7 +484,8 @@ def test_wardrobe_lightbox_pages_the_issue():
     assert "WD.lbAll = WD.boards.flatMap(" in app and "WD.lbAll = null;" in app
     assert "if (seen !== undefined && seen !== WD.pi && WD.current" in app and "wardrobeShowPoster(seen);" in app
     # only when the reader closed it: a route change (back to the catalog, another issue) leaves the old page alone
-    assert "const seen = byUser === true && lb" in app
+    assert "const seen = follow === true && lb" in app
+    assert "if (!shown.length) return closeNewsLightbox(true);" in app   # ran out of pictures: not a route change
     for call in ('$("#nlb-close").addEventListener("click", () => closeNewsLightbox(true));',
                  'if (e.target === $("#news-lb")) closeNewsLightbox(true); });', 'if (e.key === "Escape") closeNewsLightbox(true);'):
         assert call in app, call
