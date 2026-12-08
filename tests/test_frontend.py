@@ -468,9 +468,13 @@ def test_wardrobe_catalog_fills_its_row():
     in full where the small picture is soft, picked by the card's real width."""
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    assert "grid-template-columns: repeat(auto-fill, minmax(max(210px, calc((100% - 45px) / 3)), 1fr));" in css
+    assert "grid-template-columns: repeat(auto-fill, minmax(max(180px, calc((100% - 45px) / 3)), 1fr));" in css
     assert 'data-full="${wardrobeImgUrl(e.slug, e.poster_full)}"' in app and "data-thumb-w=" in app
-    assert "if (need > +img.dataset.thumbW * 1.25) img.src = img.dataset.full;" in app
+    # a wide poster fills the 3:4 box's height; the choice is made again when the window changes
+    assert "const need = Math.max(r.width, r.height * +img.dataset.ratio) * (window.devicePixelRatio || 1);" in app
+    assert "if (need > +img.dataset.thumbW * 1.25) { img.src = img.dataset.full; delete img.dataset.full; }" in app
+    assert 'addEventListener("resize", () => { wardrobeRailEnds(); wardrobeStick(); wardrobeCatalogPics(); });' in app
+    assert ".wcat-art img.poster { object-fit: cover;" in css   # (what the sum above counts on)
     assert "const WD_THUMB = 640;" in app
     import maglens.wardrobe as wardrobe   # the small picture's size the srcset counts on
     assert wardrobe.THUMB_EDGE == 640

@@ -2118,7 +2118,7 @@ function renderWardrobeCatalog(episodes, missing = false) {
     // card's real width once it is laid out (below)
     const [pw, ph] = e.poster_size || [];
     const big = e.poster_thumb && e.poster_full && pw > 0 && ph > 0 ? ` data-full="${wardrobeImgUrl(e.slug, e.poster_full)}"
-      data-thumb-w="${Math.round(pw * Math.min(1, WD_THUMB / Math.max(pw, ph)))}"` : "";
+      data-thumb-w="${Math.round(pw * Math.min(1, WD_THUMB / Math.max(pw, ph)))}" data-ratio="${(pw / ph).toFixed(4)}"` : "";
     return `<a class="wcat-card" href="#/wardrobe/${esc(e.slug)}">
       <span class="wcat-art">
         ${art ? `<img loading="lazy" alt=""${e.poster_thumb ? ` class="poster"` : ""} src="${wardrobeImgUrl(e.slug, art)}"${big}>` : ""}
@@ -2131,13 +2131,7 @@ function renderWardrobeCatalog(episodes, missing = false) {
   });
   if (episodes.length < 3) cards.push(`<div class="wcat-card wcat-soon"><span class="wcat-art">下一部<br>准备中</span></div>`);
   $("#w-body").innerHTML = `<div class="wcat-grid">${cards.join("")}</div>`;
-  // the poster in full only where the card is wider than the small one is sharp for on this screen, with a quarter
-  // to spare (a tablet's third of a row, 223px on a 2x screen, wants 446 pixels: the small one's 427 do; a srcset
-  // would fetch the full one for those 4%). A lazy picture is fetched after this, so only one of them is.
-  for (const img of $("#w-body").querySelectorAll("img[data-full]")) {
-    const need = img.getBoundingClientRect().width * (window.devicePixelRatio || 1);
-    if (need > +img.dataset.thumbW * 1.25) img.src = img.dataset.full;
-  }
+  wardrobeCatalogPics();
   $("#w-archive").innerHTML = "";
 }
 
@@ -2180,7 +2174,19 @@ const WD_ZOOM = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" str
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>`;
 
 const WD_GROUPS = { official: "正式海报", regional: "各地海报", still: "剧照", in_film: "片中片" };
-const WD_THUMB = 640;   // the long edge of a picture's small version (maglens/wardrobe.py THUMB_EDGE)
+const WD_THUMB = 640;
+// A catalog card's poster in full only where the card is wider than the small one is sharp for on this screen, with a
+// quarter to spare (a tablet's third of a row, 223px on a 2x screen, wants 446 pixels: the small one's 427 do; a
+// srcset would fetch the full one for those 4%). The card crops its poster to fill a 3:4 box, so a wide one is as
+// wide as the box is tall over its shape. Right after drawing (a lazy picture is fetched after this, so only one of
+// them is) and again when the window changes (a tablet turned, a page zoomed): never back to the small one.
+function wardrobeCatalogPics() {
+  for (const img of document.querySelectorAll("#w-body .wcat-art img[data-full]")) {
+    const r = img.getBoundingClientRect();
+    const need = Math.max(r.width, r.height * +img.dataset.ratio) * (window.devicePixelRatio || 1);
+    if (need > +img.dataset.thumbW * 1.25) { img.src = img.dataset.full; delete img.dataset.full; }
+  }
+}   // the long edge of a picture's small version (maglens/wardrobe.py THUMB_EDGE)
 const wdNoun = b => b?.kind === "still" ? "剧照" : "海报";
 function wdCounts(e) {
   const pics = (e.poster_count || 0) + (e.still_count || 0);
@@ -2578,7 +2584,7 @@ function wardrobeStick() {
   if (!st || view.hidden) return;   // a hidden page measures 0: it is worked out again when the page is drawn
   st.style.top = wardrobeNarrow() ? "" : `${Math.min(16, view.clientHeight - st.offsetHeight - 16)}px`;
 }
-addEventListener("resize", () => { wardrobeRailEnds(); wardrobeStick(); });
+addEventListener("resize", () => { wardrobeRailEnds(); wardrobeStick(); wardrobeCatalogPics(); });
 document.fonts?.addEventListener?.("loadingdone", () => { wardrobeRailEnds(); wardrobeStick(); });   // labels rewrap
 function wardrobeSplit(v) {
   WD.split = Math.max(0, Math.min(100, v));

@@ -1011,11 +1011,12 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 }
 .wh-all::before { content: "← "; }
 /* the catalog (#/wardrobe): a poster-shaped card per film */
-/* three films a row where they are 210px wide or more (a third of the row: 380px on a wide desktop, app.js gives
-   such a card the poster in full), more films wrap; narrower, two. auto-fill keeps the empty tracks, so one or two
-   films keep a third each and sit side by side. (45px, not the two 22px gaps: rounding must not make it two.) */
+/* three films a row where they are 180px wide or more (a third of the row: 380px on a wide desktop, app.js gives
+   such a card the poster in full), more films wrap; narrower, two (180px lets two fit down to the phone's rule
+   below, 420px). auto-fill keeps the empty tracks, so one or two films keep a third each and sit side by side.
+   (45px, not the two 22px gaps: rounding must not make it two.) */
 .wcat-grid {
-  display: grid; grid-template-columns: repeat(auto-fill, minmax(max(210px, calc((100% - 45px) / 3)), 1fr));
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(max(180px, calc((100% - 45px) / 3)), 1fr));
   gap: 30px 22px;
 }
 .wcat-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--ink); text-decoration: none; }
