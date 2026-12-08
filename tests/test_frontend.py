@@ -412,6 +412,7 @@ def test_wardrobe_channel_wiring_and_csp():
     # #/wardrobe is the catalog of films; every episode page links back to it
     assert "renderWardrobeCatalog(episodes, !!reqSlug)" in app and 'class="wh-all" href="#/wardrobe"' in app
     assert "这一期找不到了" in app   # a link to an episode that is gone says so on the catalog
+    assert "#\\/wardrobe(?:\\/([^/?#]+))?/" in app   # a malformed one too (「Fjord」, 「fjord!」), not only a gone one
     for rule in (".wcat-grid", ".wcat-card", ".wcat-soon", ".wh-all"):
         assert rule in css, rule
 

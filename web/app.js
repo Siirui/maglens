@@ -101,7 +101,7 @@ async function route() {
   if (m) return openReader(m[1], m[2] ? +m[2] - 1 : await resumePage(m[1]));
   const n = location.hash.match(/^#\/news(?:\/([^/?#]+))?/);   // (any date: one no issue has gets a notice)
   if (n) return openNews(n[1] || null);
-  const w = location.hash.match(/^#\/wardrobe(?:\/([a-z0-9][a-z0-9_-]*))?/);
+  const w = location.hash.match(/^#\/wardrobe(?:\/([^/?#]+))?/);   // (any slug: one no issue has gets a notice)
   if (w) return openWardrobe(w[1] || null);
   showShelf(true);   // #/ (every magazine) or #/t/<topic> (the issues with that tag)
 }
