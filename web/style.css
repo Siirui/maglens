@@ -1414,6 +1414,17 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wp, .wp.solo { --wp-h: min(66vh, 620px); grid-template-columns: minmax(0, 1fr); }
   .wp-stage { position: static; }
   .wp.wide .wp-zoom { width: 30px; height: 30px; right: 6px; bottom: 6px; }
+  /* person cards one under another, picture left and words right (a tablet held upright had three narrow columns
+     with short lines); a phone's picture is smaller (below) */
+  .wi-cards { grid-template-columns: minmax(0, 1fr); gap: 18px; }
+  .wi-card { flex-direction: row; flex-wrap: wrap; }
+  .wi-body { flex: 1 1 0; min-width: 0; }
+  .wi-looks { flex-basis: 100%; padding: 4px 16px 16px; }
+  .wi-face {
+    flex: none; align-self: flex-start; width: 168px; height: 210px; aspect-ratio: auto;
+    border-right: 2.5px solid var(--w-edge); border-radius: 0 0 8px 0;
+  }
+  .wi-face img { object-position: 50% 12%; }
 }
 @media (max-width: 720px) {
   #topnav { gap: 3px; margin-left: 0; }
@@ -1428,16 +1439,10 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wp-rail { margin: 0 -16px; padding: 4px 16px 10px; }
   .wi { margin-bottom: 32px; }
   .wi-film p { font-size: 14.5px; }
-  .wi-cards { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .wi-card { flex-direction: row; flex-wrap: wrap; }
-  .wi-body { flex: 1 1 0; min-width: 0; }
-  .wi-looks { flex-basis: 100%; padding: 4px 14px 14px; }
+  .wi-cards { gap: 16px; }
+  .wi-looks { padding: 4px 14px 14px; }
   .wi-card:nth-child(n) { transform: none; }
-  .wi-face {
-    flex: none; align-self: flex-start; width: 104px; height: 132px; aspect-ratio: auto;
-    border-right: 2.5px solid var(--w-edge); border-radius: 0 0 8px 0;
-  }
-  .wi-face img { object-position: 50% 12%; }
+  .wi-face { width: 104px; height: 132px; }
   .wi-body { padding: 12px 14px 14px; gap: 4px; }
   .wi-body h3 { font-size: 19px; }
   .wi-body p { font-size: 14px; line-height: 1.7; }

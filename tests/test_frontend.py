@@ -488,6 +488,15 @@ def test_wardrobe_archive_posters_upright():
     assert '<section class="narch w-narch">' in app and ".w-narch .narch-card img { aspect-ratio: 2 / 3;" in css
 
 
+def test_wardrobe_tablet_person_cards():
+    """A tablet held upright: person cards one a row, picture left and words right, as on a phone."""
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    mq = css.index("@media (max-width: 960px) {")
+    tablet = css[mq:css.index("@media (max-width: 720px) {", mq)]
+    assert ".wi-cards { grid-template-columns: minmax(0, 1fr);" in tablet and "width: 168px; height: 210px;" in tablet
+    assert ".wi-face { width: 104px; height: 132px; }" in css   # a phone's
+
+
 def test_shelf_and_news_details():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
