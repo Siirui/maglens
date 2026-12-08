@@ -1553,7 +1553,7 @@ function renderShelfBanners(newsIssues, wardrobeEpisodes) {
       <span class="sticker" aria-hidden="true">ソクホウ!</span>
       ${cover}
       <span class="info">
-        <span class="k">日潮速报 · 最新一期（共 ${newsIssues.length} 期）</span>
+        <span class="k">日潮速报 · 最新一期 · 共 ${newsIssues.length} 期</span>
         <span class="ttl">${esc(fmtNewsDate(top.date))} · ${top.item_count} 篇精选</span>
         ${lead ? `<span class="sub">${esc(lead)}</span>` : ""}
       </span>
@@ -1566,17 +1566,16 @@ function renderShelfBanners(newsIssues, wardrobeEpisodes) {
     const art = artName ? `<span class="wdisp-art${ep.poster_thumb ? " poster" : ""}"><img alt="" src="${wardrobeImgUrl(ep.slug, artName)}"></span>` : "";
     // the issue's one line (its people's names say nothing to someone who has not seen the film), else the names
     const line = ep.film?.subtitle || (ep.character_names || []).join(" · ");
-    const count = wdCounts(ep);
     const yr = ep.film?.year ? ` (${ep.film.year})` : "";
     cards.push(`<a class="wdisp" href="#/wardrobe/${esc(ep.slug)}">
       <span class="sticker" aria-hidden="true">CINEMA!</span>
       ${art}
       <span class="info">
-        <span class="k">电影衣橱 · ${esc(ep.issue_no || "VOL.01")}（共 ${wardrobeEpisodes.length} 期）</span>
+        <span class="k">电影衣橱 · ${esc(ep.issue_no || "VOL.01")} · 共 ${wardrobeEpisodes.length} 期</span>
         <span class="ttl">${esc(ep.film?.zh || ep.slug)}${esc(yr)}</span>
-        ${line ? `<span class="sub">${esc(line)} · <span class="n">${count}</span></span>` : ""}
+        ${line ? `<span class="sub">${wdLine(line, ep)}</span>` : ""}
       </span>
-      <span class="go">打开衣橱 →</span>
+      <span class="go">看本期衣橱 →</span>
     </a>`);
   }
   if (!cards.length) { el.innerHTML = ""; return; }
@@ -1609,6 +1608,7 @@ async function openNews(reqDate) {
     return;
   }
   const target = (reqDate && issues.some(i => i.date === reqDate)) ? reqDate : issues[0].date;
+  const missing = !!reqDate && target !== reqDate;   // a date no issue has (an old link, a typo): the latest, and why
   let issue;
   try { issue = await api(`/api/news/${encodeURIComponent(target)}`); }
   catch (e) {
@@ -1618,6 +1618,7 @@ async function openNews(reqDate) {
   }
   NEWS.current = issue;
   renderNewsIssue(issue, issues);
+  if (missing) $("#news-head .nh-row")?.insertAdjacentHTML("afterend", `<p class="wh-miss" role="status">这一期找不到了，先看最新一期。</p>`);
   $("#news").scrollTop = 0;
 }
 
@@ -1686,7 +1687,7 @@ function renderNewsIssue(issue, issues) {
   $("#news-head").innerHTML = `<header class="nh">
     <div class="nh-top">
       <span class="nh-stamp">TOKYO DISPATCH</span>
-      <span class="nh-sub">日潮速报 · ${secs.length} 个栏目 · ${issue.item_count} 篇精选 · 点击图片全屏看高清原图</span>
+      <span class="nh-sub">日潮速报 · ${secs.length} 个栏目 · ${issue.item_count} 篇精选 · 点图片看大图</span>
       ${issues.length > 1 ? `<div class="nh-sel-wrap"><select id="news-sel" aria-label="切换期号">${
         issues.map(i => `<option value="${esc(i.date)}"${i.date === date ? " selected" : ""}>${esc(fmtNewsDate(i.date))}（${i.item_count} 篇）</option>`).join("")
       }</select></div>` : ""}
@@ -1778,7 +1779,7 @@ function renderNewsIssue(issue, issues) {
 
   // Archive strip
   $("#news-archive").innerHTML = issues.length > 1 ? `<section class="narch">
-    <div class="narch-head">往期速报（${issues.length} 期）</div>
+    <div class="narch-head">全部速报 · 共 ${issues.length} 期</div>
     <div class="narch-row">${issues.map(i => `<a class="narch-card${i.date === date ? " cur" : ""}" href="#/news/${esc(i.date)}">
       ${i.cover ? `<img loading="lazy" alt="" src="${newsImgUrl(i.date, i.cover)}">` : ""}
       <span class="nt">${esc(fmtNewsDate(i.date))}</span>
@@ -2093,7 +2094,6 @@ function renderWardrobeCatalog(episodes, missing = false) {
   </header>`;
   const cards = episodes.map(e => {
     const f = e.film || {};
-    const count = wdCounts(e);
     const line = f.subtitle || (e.character_names || []).join(" · ");   // as on the shelf banner
     const art = e.poster_thumb || e.cover;
     return `<a class="wcat-card" href="#/wardrobe/${esc(e.slug)}">
@@ -2103,7 +2103,7 @@ function renderWardrobeCatalog(episodes, missing = false) {
       </span>
       <span class="wcat-t">${esc(f.zh || e.slug)}</span>
       ${f.en ? `<span class="wcat-en">${esc(f.en)}${f.year ? ` · ${esc(String(f.year))}` : ""}</span>` : ""}
-      <span class="wcat-s">${line ? `${esc(line)} · ` : ""}${count}</span>
+      <span class="wcat-s">${wdLine(line, e)}</span>
     </a>`;
   });
   if (episodes.length < 3) cards.push(`<div class="wcat-card wcat-soon"><span class="wcat-art">下一部<br>准备中</span></div>`);
@@ -2156,6 +2156,16 @@ function wdCounts(e) {
   const what = (e.look_count || 0) > (e.character_count || 0) ? `${e.look_count} 套造型` : e.item_count ? `${e.item_count} 件单品` : "";
   return [pics && `${pics} 张图`, what].filter(Boolean).join(" · ");
 }
+// 「一句话 · 7 张图 · 11 套造型」 in HTML: each count whole on its line (style.css .n), and every 「·」 held by a
+// no-break space to what comes before it, so no line starts with one
+function wdGlue(t) { return String(t).replace(/ ·/g, "\u00a0·"); }
+// A short label of a few parts (「美国海报 · 全家福」) in HTML: it breaks between its parts only (style.css .w-seg), not
+// inside one with the 「·」 starting the next line, nor 「美国海 / 报 · 全家福」 as a no-break space would
+const wdSegs = t => String(t).split(" · ").map((x, i, a) => `<span class="w-seg">${esc(x)}${i < a.length - 1 ? " ·" : ""}</span>`).join(" ");
+function wdLine(line, e) {   // (declared, not const: the shelf banner uses it too)
+  return [line ? esc(wdGlue(line)) : "", ...wdCounts(e).split(" · ").filter(Boolean)
+    .map(c => `<span class="n">${esc(c)}</span>`)].filter(Boolean).join("\u00a0· ");
+}
 // the section's name: what the pictures in it are
 const wdPictures = boards => {
   const still = boards.some(b => b.kind === "still"), poster = boards.some(b => b.poster && b.kind !== "still");
@@ -2176,7 +2186,7 @@ function renderWardrobeEpisode(ep, episodes) {
     film.director && `导演 · ${film.director}`,
   ].filter(Boolean);
   $("#w-head").innerHTML = `<header class="wh">
-    <a class="wh-all" href="#/wardrobe">全部电影${episodes.length > 1 ? ` · ${episodes.length}` : ""}</a>
+    <a class="wh-all" href="#/wardrobe">全部${episodes.length > 1 ? ` ${episodes.length} 期` : "电影"}</a>
     <div class="wh-top">
       <span class="wh-stamp">FILM WARDROBE</span>
       ${ep.issue_no ? `<span class="wh-vol">${esc(ep.issue_no)}</span>` : ""}
@@ -2225,7 +2235,7 @@ function renderWardrobeEpisode(ep, episodes) {
       ${g ? `<small class="wp-grp">${g}</small>` : ""}
       <span class="wp-thumb-art${b.cutout ? " cutout" : ""}${wdWide(b) ? " wide" : ""}">${b.thumb
         ? `<img loading="lazy" alt="" src="${wardrobeImgUrl(ep.slug, b.thumb)}">` : ""}</span>
-      <span class="wp-thumb-t">${esc(b.label)}</span>
+      <span class="wp-thumb-t">${wdSegs(b.label)}</span>
     </button>`;
   }).join("")}</nav>` : "";
   const bridgeHtml = ep.mag_tags?.length ? `<section class="w-bridge">
@@ -2236,9 +2246,14 @@ function renderWardrobeEpisode(ep, episodes) {
     <div class="w-bridge-tags">${ep.mag_tags.map(t =>
       `<a class="w-btag" href="#/t/${encodeURIComponent(t)}"># ${esc(t)}</a>`).join("")}</div>
   </section>` : "";
+  const tiers = boards.flatMap(b => b.pins.map(p => wardrobeLook(ep, p.character, p.look).look?.annotations[p.item]?.tier));
+  const guessed = tiers.filter(t => t === "inferred").length;
+  WD.allGuessed = guessed > 0 && guessed === tiers.length;
+  const guessNote = WD.allGuessed ? "这一期的单品都是看图推测的，品牌和型号没有查到。"
+    : guessed ? "标「推测」的单品没有查到出处，是看图写的。" : "";
   $("#w-body").innerHTML = boards.length
     ? `${introHtml}<h2 class="wx-h" id="wx">${!boards.some(b => b.poster) ? "造型拆解" : `${wdPictures(boards)}里的穿搭`}
-        <small>点圆点看单品</small></h2>
+        <small>点圆点看单品</small></h2>${guessNote ? `<p class="wx-note">${guessNote}</p>` : ""}
       <section class="wp${rail ? "" : " solo"}">${rail}<div class="wp-stage" id="wp-stage"></div>
         <aside class="wp-panel" id="wp-panel" aria-live="polite"></aside></section>${bridgeHtml}`
     : `<div class="empty">这一期还没有可以看的图。</div>`;
@@ -2247,7 +2262,7 @@ function renderWardrobeEpisode(ep, episodes) {
   wardrobeRailEnds();
 
   $("#w-archive").innerHTML = episodes.length > 1 ? `<section class="narch">
-    <div class="narch-head">往期电影衣橱 · 共 ${episodes.length} 期</div>
+    <div class="narch-head">全部电影衣橱 · 共 ${episodes.length} 期</div>
     <div class="narch-row">${episodes.map(e => {
       const art = e.poster_thumb || e.scene?.image;
       return `<a class="narch-card${e.slug === ep.slug ? " cur" : ""}" href="#/wardrobe/${esc(e.slug)}">
@@ -2290,20 +2305,21 @@ function renderWardrobePoster(ep, step = 0) {
       aria-label="${i + 1}. ${esc(a.title)}">${i + 1}</button>` : "";
   }).join("");
   const noun = wdNoun(b);
-  const cap = [   // what goes under the picture, if anything (style.css hides the swipe hint from a mouse)
+  const cap = [   // what is said about the picture, if anything: under it, or on one column after the panel
     b.note ? `<p>${esc(b.note)}</p>` : "",
     b.source ? `<a class="w-src" href="${esc(b.source)}" target="_blank" rel="noopener noreferrer">${noun}出处 · ${
       esc(b.source_label || "原文")} ↗</a>` : "",
-    both ? `<div class="wp-hint">在图上左右拖，对照${noun}和手绘</div>`
-      : n > 1 ? `<div class="wp-hint swipe">在图上左右滑，换一张</div>` : "",
   ].join("");
+  const hint = both ? `<div class="wp-hint">在图上左右拖，对照${noun}和手绘</div>`   // (style.css hides the swipe hint from a mouse)
+    : n > 1 ? `<div class="wp-hint swipe">在图上左右滑，换一张</div>` : "";
+  stage.closest(".wp")?.querySelector(":scope > .wp-cap")?.remove();   // the last picture's, moved after the panel
   stage.innerHTML = `<div class="wp-bar">
     ${n > 1 ? `<span class="wp-nav">
       <button type="button" data-wstep="-1" aria-label="上一张"${WD.pi === 0 ? " disabled" : ""}>‹</button>
       <span class="wp-count">${WD.pi + 1} / ${n}</span>
       <button type="button" data-wstep="1" aria-label="下一张"${WD.pi === n - 1 ? " disabled" : ""}>›</button>
     </span>` : ""}
-    ${WD_GROUPS[b.kind] ? `<span class="wp-kind ${esc(b.kind)}">${WD_GROUPS[b.kind]}</span>` : ""}<b>${esc(b.label)}</b>
+    ${WD_GROUPS[b.kind] ? `<span class="wp-kind ${esc(b.kind)}">${WD_GROUPS[b.kind]}</span>` : ""}<b>${wdSegs(b.label)}</b>
   </div>
   <div class="wp-frame-wrap${step ? ` wp-in${step > 0 ? "-r" : "-l"}` : ""}">
     <div class="wp-frame${both ? " both" : ""}${b.cutout ? " cutout" : ""}" id="wp-frame" style="--wp-split:${WD.split}%">
@@ -2317,11 +2333,37 @@ function renderWardrobePoster(ep, step = 0) {
       <button type="button" class="wp-zoom" data-wlb="${posterIdx >= 0 ? posterIdx : drawIdx}" aria-label="放大看">${WD_ZOOM}</button>
     </div>
   </div>
-  <div class="wp-pick" id="wp-pick" aria-live="polite"></div>
   ${cap ? `<div class="wp-cap">${cap}</div>` : ""}
+  ${hint}
+  <div class="wp-tabs" id="wp-tabs"></div>
+  <div class="wp-pick" id="wp-pick" aria-live="polite"></div>
   <div class="wp-more" id="wp-more" aria-live="polite"></div>`;
   WD.moreHtml = "";
+  wardrobePinsMark();
+  wardrobeCapPlace();
+  // the pins wait for the picture: on a slow line they would stand on an empty frame (style.css .wp-frame.ready)
+  const frame = $("#wp-frame"), img = frame?.querySelector(".wp-img"), ready = () => frame.classList.add("ready");
+  if (!img || img.complete) ready();
+  else { img.addEventListener("load", ready, { once: true }); img.addEventListener("error", ready, { once: true }); }
   renderWardrobePanel(ep, !!step);
+}
+// On one column what is said about the picture (its note, its source) goes after the panel: the garment picked, the
+// rest of that person's look and how to wear it then read on from the picture, nothing in between.
+function wardrobeCapPlace() {
+  const cap = $("#w-body .wp-cap"), stage = $("#wp-stage"), wp = stage?.closest(".wp");
+  if (!cap || !wp) return;
+  if (wardrobeNarrow()) { if (cap.parentElement !== wp) wp.append(cap); }
+  else if (cap.parentElement !== stage) stage.querySelector(".wp-frame-wrap")?.after(cap);
+}
+// The pin picked lights up; with several people on a picture, the pins of all but the one picked are quieter.
+function wardrobePinsMark() {
+  const b = WD.boards[WD.pi];
+  if (!b) return;
+  const who = b.cast.length > 1 ? (b.cast.find(x => x.character === WD.who) || b.cast[0])?.character : "";
+  for (const el of document.querySelectorAll("#wp-frame .w-pin")) {
+    el.classList.toggle("on", +el.dataset.wpin === WD.pin);
+    el.classList.toggle("other", !!who && b.pins[+el.dataset.wpin]?.character !== who);
+  }
 }
 
 // Who is on this poster (tabs when more than one), the garment picked, that character's other pins on this
@@ -2335,9 +2377,10 @@ function renderWardrobePanel(ep, fade = false) {
   const c = b.cast.find(x => x.character === WD.who) || b.cast[0];
   const { ch, look } = wardrobeLook(ep, c?.character, c?.look);
   const more = $("#wp-more");
-  const pick = $("#wp-pick");
+  const pick = $("#wp-pick"), tabsAt = $("#wp-tabs");
   if (!ch || !look) {
     host.innerHTML = ""; if (more) more.innerHTML = WD.moreHtml = ""; if (pick) pick.innerHTML = "";
+    if (tabsAt) tabsAt.innerHTML = "";
     wardrobeStick(); return;
   }
   const mine = b.pins.map((p, i) => ({ p, i, m: p.character === ch.id && wardrobeLook(ep, p.character, p.look).look?.annotations[p.item] }))
@@ -2348,7 +2391,8 @@ function renderWardrobePanel(ep, fade = false) {
 
   const tabs = b.cast.length > 1 ? `<div class="wp-who" role="group" aria-label="选角色">${b.cast.map(x => {
     const name = ep.characters.find(cc => cc.id === x.character)?.name || x.character, on = x.character === ch.id;
-    return `<button type="button" class="wp-tab${on ? " on" : ""}" data-wwho="${esc(x.character)}" aria-pressed="${on}">${esc(name)}</button>`;
+    return `<button type="button" class="wp-tab${on ? " on" : ""}" data-wwho="${esc(x.character)}" aria-pressed="${on}"
+      title="${esc(name)}">${esc(wdShort(name))}</button>`;   // the first name: three Gheorghius side by side wrap
   }).join("")}</div>` : "";
   const when = [look.label, look.when].filter(Boolean).join(" · ");
   const head = `<div class="wp-head">
@@ -2362,7 +2406,7 @@ function renderWardrobePanel(ep, fade = false) {
   if (a) {
     const n = WD.pin + 1, crop = wardrobeCrop(ep, b, cur);
     const st = !crop && a.sticker ? wardrobeAddImg(ep, a.sticker, `${ch.name} · ${a.title}`, a.source || "") : -1;
-    const badge = WARDROBE_TIER[a.tier] ? `<span class="w-tier ${esc(a.tier)}">${WARDROBE_TIER[a.tier]}</span>` : "";
+    const badge = WARDROBE_TIER[a.tier] && !(WD.allGuessed && a.tier === "inferred") ? `<span class="w-tier ${esc(a.tier)}">${WARDROBE_TIER[a.tier]}</span>` : "";
     const src = a.source && a.source !== b.source   // the picture's own source is under the picture already
       ? `<a class="w-src" href="${esc(a.source)}" target="_blank" rel="noopener noreferrer">出处 · ${
       esc(a.source_label || "原文")} ↗</a>` : "";
@@ -2406,7 +2450,9 @@ function renderWardrobePanel(ep, fade = false) {
   </div>` : "";
   const under = !!more && !!more.closest(".wp.wide") && !wardrobeNarrow();   // a still, two columns
   const pickHere = !!pick && wardrobeNarrow();
-  host.innerHTML = `${tabs}${head}${pickHere ? "" : card}${minis}${under ? "" : story + htw}`;
+  const tabsHere = !!tabsAt && pickHere;   // (not in the live #wp-pick: a pick reads out the garment, not the names)
+  host.innerHTML = `${tabsHere ? "" : tabs}${head}${pickHere ? "" : card}${minis}${under ? "" : story + htw}`;
+  if (tabsAt) tabsAt.innerHTML = tabsHere ? tabs : "";
   if (pick) pick.innerHTML = pickHere ? card : "";
   const moreHtml = under ? story + htw : "", moreNew = !!more && WD.moreHtml !== moreHtml;
   if (moreNew) more.innerHTML = WD.moreHtml = moreHtml;   // unchanged: not rewritten, not read out again
@@ -2419,7 +2465,7 @@ function renderWardrobePanel(ep, fade = false) {
 }
 // Narrowing the window past one column (or widening it back) moves how to wear a still back beside it.
 WD_NARROW.addEventListener?.("change", () => {
-  if (WD.current && !$("#wardrobe").hidden) renderWardrobePanel(WD.current);
+  if (WD.current && !$("#wardrobe").hidden) { wardrobeCapPlace(); renderWardrobePanel(WD.current); }
 });
 
 // A pin picked on the picture or in the panel: the pins light up and the panel follows. On one column the card
@@ -2430,7 +2476,7 @@ WD_NARROW.addEventListener?.("change", () => {
 // the focus has been handed on: a browser that ignores preventScroll (iOS before 15) would otherwise undo it.
 function setWardrobeActive(idx, reveal = false, who = "") {
   wardrobeSelect(idx, who);
-  for (const p of document.querySelectorAll("#wp-frame .w-pin")) p.classList.toggle("on", +p.dataset.wpin === WD.pin);
+  wardrobePinsMark();
   renderWardrobePanel(WD.current);
   const turn = ++WD.reveal;   // a later pick, another picture or page before the frame: this move is dropped
   if (!reveal || !wardrobeNarrow()) return;
@@ -2562,7 +2608,7 @@ function wardrobeClick(e) {
     if (i < 0) return;
     if (i === WD.pi) setWardrobeActive(WD.boards[i].pins.findIndex(p => p.character === who), false, who);
     else wardrobeShowPoster(i, who);
-    $("#wx")?.scrollIntoView({ block: "start", behavior: wdScroll() });
+    $(WD_ROW.matches ? "#wp-stage" : "#wx")?.scrollIntoView({ block: "start", behavior: wdScroll() });
     return;
   }
   const who = e.target.closest("[data-wwho]");

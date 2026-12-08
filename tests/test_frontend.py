@@ -378,13 +378,27 @@ def test_wardrobe_channel_wiring_and_csp():
     # the pager sits above the picture, where a wide still and a tall poster both start: it stays under the pointer
     assert 'class="wp-bar"' in app and app.index('class="wp-bar"') < app.index('class="wp-frame-wrap')
     # every entry (shelf banner, catalog, archive) counts the same way: pictures and looks
-    assert "function wdCounts(e)" in app and "张图" in app and app.count("wdCounts(") >= 4
+    assert "function wdCounts(e)" in app and "张图" in app and "wdCounts(e).split" in app   # banner, catalog: wdLine
+    assert "[e.issue_no, wdCounts(e)]" in app   # the archive
     # the shelf banner and the catalog card say what the issue is about (its subtitle), not only who is in it
     assert "const line = ep.film?.subtitle || (ep.character_names" in app
     assert "const line = f.subtitle || (e.character_names" in app
-    assert '<span class="n">${count}</span>' in app and ".wdisp .sub .n { white-space: nowrap; }" in css
-    # the archive heading mixes the display font's own 期 with the Chinese fallback: both heavy, or 期 stands out
-    assert re.search(r"\.narch-head \{[^}]*font-weight: 800; font-synthesis: none", css)
+    # ... with each count whole on a line, and no line starting with a 「·」 (held to what is before it)
+    assert app.count("${wdLine(line, ") == 2 and ".wdisp .sub .n, .wcat-s .n { white-space: nowrap; }" in css
+    assert 'function wdGlue(t) { return String(t).replace(/ ·/g, "\\u00a0·"); }' in app
+    assert '<span class="wp-thumb-t">${wdSegs(b.label)}</span>' in app and "<b>${wdSegs(b.label)}</b>" in app
+    assert ".w-seg { display: inline-block; }" in css and ".seg { display: inline-flex;" in css
+    # the display font has a 期, but 期 only comes among other Chinese characters (「看本期速报」), where its one
+    # ultra-bold glyph read as a black blot: the font's range leaves it out
+    face = re.search(r"@font-face \{[^}]*\}", css).group(0)
+    assert "DelaGothicOne-subset.woff2" in face and "unicode-range: U+20-7E" in face and "671F" not in face
+    # one way to say how many issues there are; the archive under an issue is all of them (this one marked)
+    assert "· 共 ${newsIssues.length} 期" in app and "· 共 ${wardrobeEpisodes.length} 期" in app
+    assert "全部速报 · 共 ${issues.length} 期" in app and "全部电影衣橱 · 共 ${episodes.length} 期" in app
+    assert "往期电影衣橱" not in app and "往期速报" not in app
+    assert "看本期衣橱 →" in app and "打开衣橱" not in app
+    # two shelf banners side by side only where there is room for their titles and buttons
+    assert re.search(r"@media \(max-width: 1279px\) \{\s*\.shelf-banners \{ grid-template-columns: 1fr; \}", css)
     for rule in (".shelf-banners", ".wdisp", ".wi-card", ".wi-look", ".wx-h", ".wp-rail", ".wp-frame", ".w-pin",
                  ".wp-nav", ".wp-crop", ".wp-panel", ".w-bridge"):
         assert rule in css, rule
@@ -398,3 +412,50 @@ def test_wardrobe_channel_wiring_and_csp():
     assert "这一期找不到了" in app   # a link to an episode that is gone says so on the catalog
     for rule in (".wcat-grid", ".wcat-card", ".wcat-soon", ".wh-all"):
         assert rule in css, rule
+
+
+def test_wardrobe_picture_area_reads_on():
+    """The 2026-12-07 design review: what follows a pin on a phone, where the arrows are, who the pins belong to."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    # one column: who (tabs, not in the live region) and the garment under the picture; the picture's note and
+    # source after the panel, so the garment, the rest of the look and how to wear it read on
+    assert 'id="wp-tabs"' in app and "tabsAt.innerHTML = tabsHere ? tabs" in app
+    assert "function wardrobeCapPlace()" in app and "if (wardrobeNarrow()) { if (cap.parentElement !== wp) wp.append(cap); }" in app
+    assert 'querySelector(":scope > .wp-cap")?.remove()' in app   # a moved caption goes with its picture
+    assert "wardrobeCapPlace(); renderWardrobePanel(WD.current);" in app   # and moves back on a wider window
+    assert ".wp > .wp-cap { width: auto; }" in css
+    # the tabs show first names (three Gheorghius wrapped onto two lines); the others' pins are quieter
+    assert "${esc(wdShort(name))}</button>" in app
+    assert "function wardrobePinsMark()" in app and app.count("wardrobePinsMark();") == 2
+    assert ".wp-frame .w-pin.other { opacity: .5; }" in css
+    # pins wait for the picture (not on an empty frame on a slow line), and still come when it fails
+    assert 'img.addEventListener("error", ready, { once: true })' in app
+    assert ".wp-frame:not(.ready) .w-pin { opacity: 0; pointer-events: none; }" in css
+    # beside the panel the picture and its pager keep to the column's left edge: the arrows stay put
+    assert re.search(r"@media \(min-width: 961px\) \{\s*\.wp-frame-wrap, \.wp-bar[^}]*margin-inline: 0;", css)
+    # a look picked on a person's card: to the picture when the rail runs across the top above it
+    assert '$(WD_ROW.matches ? "#wp-stage" : "#wx")?.scrollIntoView(' in app and "scroll-margin-top: 12px" in css
+    # a finger's arrows are 40px: the touch rule outranks the plain one written after it
+    touch = css.index("@media not all and (hover: hover) and (pointer: fine)")
+    assert css.index(".wp-bar .wp-nav button { position: relative; width: 40px; height: 40px; }", touch) > touch
+    assert css.index(".wp-nav button {\n  width: 36px") > touch
+    # 「推测」 is said once: a whole issue guessed has no badge on every card; a few have a key to the badge
+    assert "WD.allGuessed = guessed > 0 && guessed === tiers.length" in app
+    assert '!(WD.allGuessed && a.tier === "inferred")' in app and 'class="wx-note"' in app and ".wx-note {" in css
+
+
+def test_shelf_and_news_details():
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    # a news date no issue has shows the latest, and says so (as the wardrobe does)
+    assert "const missing = !!reqDate && target !== reqDate;" in app and "这一期找不到了，先看最新一期。" in app
+    # small grey labels on the shelf and in the news are readable (ink3 was under 3:1)
+    for sel in (".side-k {", "#side .n {", ".topic-chip .n {", ".nsec-head .nsec-en {"):
+        rule = css[css.index(sel):css.index("}", css.index(sel))]
+        assert "var(--ink2)" in rule and "var(--ink3)" not in rule, sel
+    # the news banner's edges show in dark mode, like the wardrobe banner's
+    ndisp = css[css.index(".ndisp {"):css.index("}", css.index(".ndisp {"))]
+    assert "var(--w-edge)" in ndisp and "var(--hard)" not in ndisp
+    # a bold serif title on Chinese Windows is YaHei, not SimSun's faked bold
+    assert re.search(r'--serif: [^;]*"Microsoft YaHei", serif;', css)

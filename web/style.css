@@ -1,7 +1,10 @@
 /* Dela Gothic One (SIL OFL, see fonts/DelaGothicOne-OFL.txt), subset to Latin, digits, 年月号期 and the
-   kana used in the logo/stickers. Served locally: Google Fonts is unreachable for readers in mainland China. */
+   kana used in the logo/stickers. Served locally: Google Fonts is unreachable for readers in mainland China.
+   unicode-range: the file's characters less 期 (U+671F). 期 only ever comes among other Chinese characters
+   (「看本期速报」「共 3 期」), where its one ultra-bold glyph next to the fallback's read as a black blot. */
 @font-face { font-family: "Dela Gothic One"; src: url("fonts/DelaGothicOne-subset.woff2") format("woff2");
-  font-display: swap; }
+  font-display: swap; unicode-range: U+20-7E, U+D7, U+2190, U+2192, U+304D, U+3064-3065, U+30B0, U+30BA, U+30DE,
+  U+30EC, U+30F3, U+30FC, U+53F7, U+5E74, U+6708, U+FF01; }
 :root {
   --bg: #f4f1ea; --paper: #fffdf8; --ink: #1d1b18; --ink2: #5f5a52; --ink3: #9a948a;
   --line: #e2ddd2; --accent: #d2452d; --accent-soft: rgba(210, 69, 45, .14);
@@ -18,7 +21,7 @@
   --w-idea: var(--blue); --w-idea-bg: rgba(45, 91, 227, .12); --w-idea-line: rgba(45, 91, 227, .28);
   --font: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
   --display: "Dela Gothic One", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", sans-serif;
-  --serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", serif;
+  --serif: "Songti SC", "Noto Serif SC", "Source Han Serif SC", "Microsoft YaHei", serif;
   --ja: "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif JP", serif;
 }
 @media (prefers-color-scheme: dark) {
@@ -153,11 +156,11 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 #side a:hover { border-color: var(--line); }
 #side a.on { color: var(--hard); background: var(--yellow); border-color: var(--hard); box-shadow: 2px 2px 0 var(--hard); }
 #side a:focus-visible { outline: 3px solid var(--yellow); outline-offset: 1px; }
-#side .n { flex: none; font-size: 11.5px; font-weight: 700; color: var(--ink3); }
+#side .n { flex: none; font-size: 11.5px; font-weight: 700; color: var(--ink2); }
 #side a.on .n { color: var(--hard); }
 #side .side-all { font-family: var(--display); font-weight: 400; font-size: 17px; }
 #side .side-mag { font-family: var(--display); font-weight: 400; font-size: 14px; letter-spacing: .01em; }
-.side-k { margin: 16px 9px 4px; font-family: var(--display); font-size: 12px; color: var(--ink3); }
+.side-k { margin: 16px 9px 4px; font-family: var(--display); font-size: 12px; color: var(--ink2); }
 .side-g { margin: 10px 9px 2px; font-size: 12px; font-weight: 800; color: var(--ink2); }
 .side-g::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: var(--red);
   border: 1.5px solid var(--hard); border-radius: 2px; transform: rotate(8deg); }
@@ -170,7 +173,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   font-weight: 800; color: var(--ink); text-decoration: none; background: var(--paper); border: 2px solid var(--hard);
   border-radius: 999px; box-shadow: 2px 2px 0 var(--hard); }
 .topic-chip.on { color: var(--hard); background: var(--yellow); }
-.topic-chip .n { font-size: 11px; color: var(--ink3); }
+.topic-chip .n { font-size: 11px; color: var(--ink2); }
 .topic-chip.on .n { color: var(--hard); }
 
 /* one topic: its issues as a grid, across magazines */
@@ -591,19 +594,19 @@ html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #s
 .ndisp {
   position: relative; display: flex; align-items: center; gap: 22px; max-width: 760px; margin-bottom: 44px;
   padding: 18px 22px; background: var(--paper); color: var(--ink); text-decoration: none;
-  border: 3px solid var(--hard); border-radius: 18px; box-shadow: 6px 6px 0 var(--hard);
+  border: 3px solid var(--w-edge); border-radius: 18px; box-shadow: 6px 6px 0 var(--w-edge);
   transition: transform .12s, box-shadow .12s;
 }
-.ndisp:hover { transform: translate(-2px, -2px); box-shadow: 8px 8px 0 var(--hard); }
+.ndisp:hover { transform: translate(-2px, -2px); box-shadow: 8px 8px 0 var(--w-edge); }
 .ndisp .sticker {
   position: absolute; top: -14px; right: 26px; font-family: var(--display); font-size: 12px; color: #fff;
-  background: var(--red); border: 3px solid var(--hard); padding: 1px 11px; transform: rotate(4deg);
-  box-shadow: 3px 3px 0 var(--hard); letter-spacing: .04em;
+  background: var(--red); border: 3px solid var(--w-edge); padding: 1px 11px; transform: rotate(4deg);
+  box-shadow: 3px 3px 0 var(--w-edge); letter-spacing: .04em;
 }
 .ndisp img {
   width: 96px; aspect-ratio: 4 / 3; object-fit: cover; object-position: 50% 25%; flex: none;
-  border: 3px solid var(--hard); border-radius: 4px; transform: rotate(-2.5deg);
-  box-shadow: 4px 4px 0 var(--hard); background: var(--line);
+  border: 3px solid var(--w-edge); border-radius: 4px; transform: rotate(-2.5deg);
+  box-shadow: 4px 4px 0 var(--w-edge); background: var(--line);
 }
 .ndisp .info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
 .ndisp .k { font-size: 12px; font-weight: 700; color: var(--accent); letter-spacing: .06em; }
@@ -690,7 +693,7 @@ html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #s
   padding-bottom: 10px; border-bottom: 1.5px solid var(--ink); margin-bottom: 22px;
 }
 .nsec-head h2 { margin: 0; font-family: var(--serif); font-size: 22px; font-weight: 700; letter-spacing: .03em; }
-.nsec-head .nsec-en { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--ink3); font-weight: 700; }
+.nsec-head .nsec-en { font-size: 11px; letter-spacing: .16em; text-transform: uppercase; color: var(--ink2); font-weight: 700; }
 
 /* shared photo frames & source footer inside editorial cards */
 .nphoto {
@@ -970,7 +973,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   font-size: 13px; color: var(--ink2); line-height: 1.5;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;   /* subtitle + counts, 360px */
 }
-.wdisp .sub .n { white-space: nowrap; }   /* the counts never break mid-word (「16 套造 / 型」) */
+.wdisp .sub .n, .wcat-s .n { white-space: nowrap; }   /* a count never breaks mid-word (「16 套造 / 型」; app.js wdLine) */
 .wdisp .go {
   flex: none; font-family: var(--display); font-weight: 800; font-synthesis: none; font-size: 15px; color: var(--hard); background: var(--yellow);
   border: 2px solid var(--w-edge); padding: 9px 16px; border-radius: 12px; box-shadow: 3px 3px 0 var(--w-edge);
@@ -1077,6 +1080,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   border-top: 2px solid var(--ink); font-family: var(--serif); font-size: 26px; scroll-margin-top: 12px;
 }
 .wx-h small { font-family: inherit; font-size: 13px; font-weight: 600; color: var(--ink2); }
+.wx-note { margin: -12px 0 22px; font-size: 13px; line-height: 1.6; color: var(--ink2); }
 
 /* an episode: the poster rail | a poster or still (over the drawing made from it, when there is one) | the panel.
    The panel keeps one width and place, so paging through pictures never moves the text; the picture is as big as
@@ -1123,13 +1127,25 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 }
 .wp-thumb-t { max-width: 100%; font-size: 12.5px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; text-wrap: balance; }   /* no one character left alone on a line */
 .wp-grp { display: none; }
+.w-seg { display: inline-block; }   /* one part of a label stays whole on a line where it fits (app.js wdSegs) */
 .wp-rail-k ~ .wp-rail-k { margin-top: 8px; }
 
-.wp-stage { min-width: 0; }
+.wp-stage { min-width: 0; scroll-margin-top: 12px; }
 /* the picture and what is under it are as wide as the picture: its column on a wide screen, centred on a narrow one */
 /* what goes with it (the pager, the garment on one column, the caption, how to wear a still) is at least 340px */
 .wp-frame-wrap { position: relative; width: min(100%, calc(var(--wp-h) * var(--wp-r))); margin: 0 auto; }
-.wp-bar, .wp-pick, .wp-cap, .wp-more { width: min(100%, max(340px, calc(var(--wp-h) * var(--wp-r)))); margin-inline: auto; }
+.wp-bar, .wp-tabs, .wp-pick, .wp-cap, .wp-more, .wp-stage > .wp-hint {
+  width: min(100%, max(340px, calc(var(--wp-h) * var(--wp-r)))); margin-inline: auto;
+}
+/* beside the panel, the picture and its pager keep to the column's left edge: paging from a poster to a still no
+   longer moves the arrows (centred, they went where the picture's width put them), and the picture lines up with
+   the rail and the heading */
+@media (min-width: 961px) {
+  .wp-frame-wrap, .wp-bar, .wp-cap, .wp-more, .wp-stage > .wp-hint { margin-inline: 0; }
+}
+.wp-tabs:not(:empty) { margin-top: 18px; }
+/* on one column the picture's note and source come after the panel (app.js wardrobeCapPlace), as wide as it */
+.wp > .wp-cap { width: auto; }
 .wp-pick:not(:empty) { margin-top: 18px; }
 /* how to wear a still, under it (renderWardrobePanel) */
 .wp-more { display: flex; flex-direction: column; gap: 16px; }
@@ -1198,11 +1214,14 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 .wp-frame .w-pin::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; }   /* a bigger target */
 .wp-frame .w-pin:focus-visible { background: var(--accent); }
 .wp-frame .w-pin.on { z-index: 4; background: var(--yellow); text-shadow: none; }
+.wp-frame:not(.ready) .w-pin { opacity: 0; pointer-events: none; }   /* not on an empty frame (app.js: the image's load) */
+.wp-frame .w-pin.other { opacity: .5; }   /* another person's, on a picture of several (app.js wardrobePinsMark) */
+.wp-frame .w-pin.other:focus-visible { opacity: 1; }
 /* a mouse (the same test as the swipe hint below); a tap leaves :hover stuck on touch screens */
-@media (hover: hover) and (pointer: fine) { .wp-frame .w-pin:hover { background: var(--yellow); text-shadow: none; } }
+@media (hover: hover) and (pointer: fine) { .wp-frame .w-pin:hover { background: var(--yellow); text-shadow: none; opacity: 1; } }
 /* a touch screen has no pointing: the pins stay see-through, just less so */
 @media not all and (hover: hover) and (pointer: fine) {   /* anything else is a finger: no pointing, a bigger pin */
-  .wp-nav button { position: relative; width: 40px; height: 40px; }
+  .wp-bar .wp-nav button { position: relative; width: 40px; height: 40px; }   /* (over .wp-nav button below) */
   .wp-nav button::after { content: ""; position: absolute; inset: -3px; }   /* 44px to a finger, one line on a phone */
   .wp-zoom::after { content: ""; position: absolute; inset: -6px; }
   .w-src { padding-block: 8px; margin-top: 2px; }
@@ -1232,10 +1251,11 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 }
 .wp-nav button:hover:not(:disabled) { background: var(--yellow); color: var(--hard); }
 .wp-nav button:disabled { opacity: .3; box-shadow: none; cursor: default; }
-.wp-count { font-family: var(--display); font-size: 12px; color: var(--ink2); min-width: 44px; text-align: center; }
+.wp-count { font-family: var(--display); font-size: 12px; color: var(--ink2); min-width: 52px; text-align: center; }
 .wp-cap p { margin: 6px 0 0; font-size: 14px; line-height: 1.75; color: var(--w-text); }
 .wp-cap .w-src { margin-top: 6px; }
-.wp-cap > :first-child { margin-top: 16px; }   /* the gap is on what is in it: a hidden hint leaves none */
+.wp-cap > :first-child { margin-top: 16px; }
+.wp-frame-wrap + .wp-hint { margin-top: 12px; }
 @media (hover: hover) and (pointer: fine) {
   .wp-hint.swipe { display: none; }
 }
@@ -1372,8 +1392,10 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wp-thumb-art { width: 48px; height: 72px; aspect-ratio: auto; }
   .wp-thumb.wide, .wp-thumb.wide .wp-thumb-art { width: 128px; }
 }
-@media (max-width: 960px) {
+@media (max-width: 1279px) {
   .shelf-banners { grid-template-columns: 1fr; }
+}
+@media (max-width: 960px) {
   .wp, .wp.solo { --wp-h: min(66vh, 620px); grid-template-columns: minmax(0, 1fr); }
   .wp-stage { position: static; }
   .wp.wide .wp-zoom { width: 30px; height: 30px; right: 6px; bottom: 6px; }
