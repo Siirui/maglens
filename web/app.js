@@ -1841,9 +1841,10 @@ function openNewsLightbox(idx, step = 1) {
     $("#nlb-close").focus({ preventScroll: true });
   }
 }
-function closeNewsLightbox() {
+// byUser: the reader closed it (close button, Escape, the backdrop); a route change closing it leaves the page alone
+function closeNewsLightbox(byUser = false) {
   const lb = $("#news-lb"), back = lb && !lb.hidden ? NEWS.lbBack : null;
-  const seen = lb && !lb.hidden && NEWS.lbWardrobe ? WD.lbAll?.[NEWS.lbIdx]?.board : undefined;   // (wardrobeLightbox)
+  const seen = byUser === true && lb && !lb.hidden && NEWS.lbWardrobe ? WD.lbAll?.[NEWS.lbIdx]?.board : undefined;   // (wardrobeLightbox)
   NEWS.lbBack = null;
   if (lb) lb.hidden = true;
   if (back?.isConnected) back.focus({ preventScroll: true });
@@ -1998,10 +1999,10 @@ $("#nlb-img").addEventListener("error", () => {
   const g = NEWS.gallery[NEWS.lbIdx];   // only when it is the picture now on show that failed, not one already left
   if (!$("#news-lb").hidden && g && $("#nlb-img").src === new URL(g.src, location.href).href) newsPhotoFailed(NEWS.lbIdx);
 });
-$("#nlb-close").addEventListener("click", closeNewsLightbox);
+$("#nlb-close").addEventListener("click", () => closeNewsLightbox(true));
 $("#nlb-prev").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx - 1, -1));
 $("#nlb-next").addEventListener("click", () => openNewsLightbox(NEWS.lbIdx + 1));
-$("#news-lb").addEventListener("click", e => { if (e.target === $("#news-lb")) closeNewsLightbox(); });
+$("#news-lb").addEventListener("click", e => { if (e.target === $("#news-lb")) closeNewsLightbox(true); });
 document.addEventListener("keydown", e => {
   if ($("#news-lb").hidden) return;
   if (e.key === "Tab") {   // the focus stays in the view while it is open
@@ -2010,7 +2011,7 @@ document.addEventListener("keydown", e => {
     if (f.length && (e.shiftKey ? i <= 0 : i < 0 || i === f.length - 1)) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
     return;
   }
-  if (e.key === "Escape") closeNewsLightbox();
+  if (e.key === "Escape") closeNewsLightbox(true);
   else if (e.key === "ArrowLeft") openNewsLightbox(NEWS.lbIdx - 1, -1);
   else if (e.key === "ArrowRight") openNewsLightbox(NEWS.lbIdx + 1);
 });
@@ -2593,7 +2594,7 @@ function wardrobeLightbox(idx) {
   WD.lbAll = null;
   if (ep && idx < WD.stageLen) {
     WD.lbAll = WD.boards.flatMap((b, i) => [b.poster, b.drawing].filter(Boolean).map(name => ({
-      src: wardrobeImgUrl(ep.slug, name), title: `${film} · ${b.label}${name === b.drawing && b.poster ? " · 手绘" : ""}`,
+      src: wardrobeImgUrl(ep.slug, name), title: `${film} · ${b.label}${name === b.drawing ? " · 手绘" : ""}`,   // (as renderWardrobePoster)
       url: name === b.poster ? b.source || "" : "", item: {}, gone: false, board: i,
     })));
     at = WD.lbAll.findIndex(g => g.board === WD.pi) + idx;   // (the stage's gallery: its poster, then its drawing)
