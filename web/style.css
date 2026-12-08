@@ -870,6 +870,8 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .narch-card.cur { border-color: var(--hard); box-shadow: 3px 3px 0 var(--hard); }
 .narch-card img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; object-position: 50% 25%; background: var(--line); }
 .narch-card .nt { padding: 9px 10px 2px; font-family: var(--display); font-size: 14px; }
+.w-narch .narch-card { flex-basis: 140px; }
+.w-narch .narch-card img { aspect-ratio: 2 / 3; object-position: 50% 0; }
 .narch-card .ns { padding: 0 10px 10px; font-size: 11.5px; color: var(--ink2); }
 
 /* full-screen CSP-safe HD lightbox */

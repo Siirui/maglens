@@ -2290,7 +2290,7 @@ function renderWardrobeEpisode(ep, episodes) {
   $("#w-body .wp-rail")?.addEventListener("scroll", wardrobeRailEnds, { passive: true });
   wardrobeRailEnds();
 
-  $("#w-archive").innerHTML = episodes.length > 1 ? `<section class="narch">
+  $("#w-archive").innerHTML = episodes.length > 1 ? `<section class="narch w-narch">
     <div class="narch-head">全部电影衣橱 · 共 ${episodes.length} 期</div>
     <div class="narch-row">${episodes.map(e => {
       const art = e.poster_thumb || e.scene?.image;

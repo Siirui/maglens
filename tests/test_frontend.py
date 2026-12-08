@@ -482,6 +482,12 @@ def test_wardrobe_lightbox_pages_the_issue():
     assert "if (seen !== undefined && seen !== WD.pi && WD.current" in app and "wardrobeShowPoster(seen);" in app
 
 
+def test_wardrobe_archive_posters_upright():
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert '<section class="narch w-narch">' in app and ".w-narch .narch-card img { aspect-ratio: 2 / 3;" in css
+
+
 def test_shelf_and_news_details():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
