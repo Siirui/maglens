@@ -461,6 +461,18 @@ def test_wardrobe_picture_area_reads_on():
     assert "wdShort(c.name)" not in app
 
 
+def test_wardrobe_catalog_fills_its_row():
+    """Three films fill a desktop row; a card that big gets the poster in full where the small picture is soft."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    assert ".wcat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));" in css
+    assert ".wcat-grid > * { max-width: 400px; }" in css
+    assert 'sizes="(max-width: 420px) 50vw, 400px"' in app and "e.poster_full" in app
+    assert "const WD_THUMB = 640;" in app
+    import maglens.wardrobe as wardrobe   # the small picture's size the srcset counts on
+    assert wardrobe.THUMB_EDGE == 640
+
+
 def test_shelf_and_news_details():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")

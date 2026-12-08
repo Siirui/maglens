@@ -449,12 +449,21 @@ def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
             "character_count": len(ep["characters"]),
             "poster_count": sum(p["kind"] != "still" for p in ep["posters"]),   # each has a poster or a drawing
             "still_count": sum(p["kind"] == "still" for p in ep["posters"]),
-            "poster_thumb": next((p["thumb"] for p in ep["posters"] if p["thumb"]), None),
+            "poster_thumb": _first_thumb(ep).get("thumb"),
+            # the same picture in full, for a catalog card wider than the small one is sharp for (app.js srcset);
+            # not when the small one was made from a drawing over it
+            "poster_full": None if _first_thumb(ep).get("drawing") else _first_thumb(ep).get("poster"),
+            "poster_size": None if _first_thumb(ep).get("drawing") else _first_thumb(ep).get("poster_size"),
             "look_count": sum(len(c["looks"]) for c in ep["characters"]),
             "item_count": sum(len(lk["annotations"]) for c in ep["characters"] for lk in c["looks"]),
         }
         for ep in loaded
     ]
+
+
+def _first_thumb(ep: dict[str, Any]) -> dict[str, Any]:
+    """The first picture with a small version: the catalog's card."""
+    return next((p for p in ep["posters"] if p["thumb"]), {})
 
 
 def image_path(wardrobe_dir: Path, slug: str, name: str) -> Path | None:

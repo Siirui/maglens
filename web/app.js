@@ -2105,9 +2105,14 @@ function renderWardrobeCatalog(episodes, missing = false) {
     const f = e.film || {};
     const line = f.subtitle || (e.character_names || []).join(" · ");   // as on the shelf banner
     const art = e.poster_thumb || e.cover;
+    // a card up to 400px wide (style.css .wcat-grid): the poster itself where the small picture would be soft
+    const [pw, ph] = e.poster_size || [];
+    const big = e.poster_thumb && e.poster_full && pw > 0 && ph > 0 ? ` srcset="${wardrobeImgUrl(e.slug, e.poster_thumb)} ${
+      Math.round(pw * Math.min(1, WD_THUMB / Math.max(pw, ph)))}w, ${wardrobeImgUrl(e.slug, e.poster_full)} ${pw}w"
+      sizes="(max-width: 420px) 50vw, 400px"` : "";
     return `<a class="wcat-card" href="#/wardrobe/${esc(e.slug)}">
       <span class="wcat-art">
-        ${art ? `<img loading="lazy" alt=""${e.poster_thumb ? ` class="poster"` : ""} src="${wardrobeImgUrl(e.slug, art)}">` : ""}
+        ${art ? `<img loading="lazy" alt=""${e.poster_thumb ? ` class="poster"` : ""} src="${wardrobeImgUrl(e.slug, art)}"${big}>` : ""}
         ${e.issue_no ? `<span class="wcat-vol">${esc(e.issue_no)}</span>` : ""}
       </span>
       <span class="wcat-t">${esc(f.zh || e.slug)}</span>
@@ -2159,6 +2164,7 @@ const WD_ZOOM = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" str
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>`;
 
 const WD_GROUPS = { official: "正式海报", regional: "各地海报", still: "剧照", in_film: "片中片" };
+const WD_THUMB = 640;   // the long edge of a picture's small version (maglens/wardrobe.py THUMB_EDGE)
 const wdNoun = b => b?.kind === "still" ? "剧照" : "海报";
 function wdCounts(e) {
   const pics = (e.poster_count || 0) + (e.still_count || 0);

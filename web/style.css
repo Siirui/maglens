@@ -1009,7 +1009,11 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 }
 .wh-all::before { content: "← "; }
 /* the catalog (#/wardrobe): a poster-shaped card per film */
-.wcat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 30px 22px; }
+/* auto-fit: three films fill a desktop row (app.js gives a big card the poster in full); more films, more and
+   narrower cards, 210px at the least. (The cap is on the card: a 400px track maximum would also be what the
+   browser counts the columns by, two at 1100px.) */
+.wcat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 30px 22px; }
+.wcat-grid > * { max-width: 400px; }
 .wcat-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; color: var(--ink); text-decoration: none; }
 .wcat-art {
   position: relative; display: flex; align-items: flex-end; justify-content: center; aspect-ratio: 3 / 4;
