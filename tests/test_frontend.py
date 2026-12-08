@@ -451,8 +451,10 @@ def test_wardrobe_picture_area_reads_on():
     assert "WD.allGuessed = guessed > 0 && guessed === tiers.length" in app
     assert 'WD.allGuessed && "单品 · 都是看图推测的' in app
     assert '!(WD.allGuessed && a.tier === "inferred")' in app and 'class="wx-note"' in app and ".wx-note {" in css
-    # two people on a picture with the same first word keep their full names
-    assert "new Set(names.map(wdShort)).size === names.length ? wdShort : nm => nm" in app
+    # two people with the same first word keep their full names (the others stay short), on the tabs and the cards
+    assert "return name => firsts.filter(f => f === wdShort(name)).length > 1 ? name : wdShort(name);" in app
+    assert "const short = wdShortIn(names);" in app and "const shortName = wdShortIn(people.map(c => c.name));" in app
+    assert "wdShort(c.name)" not in app
 
 
 def test_shelf_and_news_details():

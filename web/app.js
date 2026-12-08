@@ -2183,6 +2183,11 @@ const wdPictures = boards => {
 const wdRatio = b => { const [w, h] = b?.poster_size || b?.drawing_size || [2, 3]; return w > 0 && h > 0 ? w / h : 2 / 3; };
 const wdWide = b => wdRatio(b) > 1.2;   // a still (or any landscape picture): laid out as one everywhere
 const wdShort = name => String(name || "").split(/\s+/)[0];
+// First names among these people, except for those who share one (「Mr. Pink」「Mr. White」): their full names
+function wdShortIn(names) {
+  const firsts = names.map(wdShort);
+  return name => firsts.filter(f => f === wdShort(name)).length > 1 ? name : wdShort(name);
+}
 const wdScroll = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 // The page reads top down: what the film is about, who the people are, then their clothes poster by poster.
@@ -2212,6 +2217,7 @@ function renderWardrobeEpisode(ep, episodes) {
   </header>`;
 
   const people = ep.characters.filter(c => c.intro || c.portrait);
+  const shortName = wdShortIn(people.map(c => c.name));
   const introHtml = (film.synopsis?.length || people.length) ? `<section class="wi">
     ${film.synopsis?.length ? `<div class="wi-film">
       <h2 class="wi-k">这部电影讲什么</h2>
@@ -2230,8 +2236,8 @@ function renderWardrobeEpisode(ep, episodes) {
           ${c.intro ? `<p>${esc(c.intro)}</p>` : ""}
           ${c.style_line ? `<div class="wi-style">${esc(c.style_line)}</div>` : ""}
         </div>
-        ${looks.length ? `<div class="wi-looks" role="group" aria-label="${esc(wdShort(c.name))} 的 ${looks.length} 套造型">
-          <div class="wi-looks-k">${esc(wdShort(c.name))} 的 ${looks.length} 套造型</div>
+        ${looks.length ? `<div class="wi-looks" role="group" aria-label="${esc(shortName(c.name))} 的 ${looks.length} 套造型">
+          <div class="wi-looks-k">${esc(shortName(c.name))} 的 ${looks.length} 套造型</div>
           ${looks.map((x, n) => `<button type="button" class="wi-look" data-wgo="${esc(c.id)}" data-wat="${x.at}">${
             esc(x.lk.label || `造型 ${n + 1}`)}</button>`).join("")}
         </div>` : ""}
@@ -2400,7 +2406,7 @@ function renderWardrobePanel(ep, fade = false) {
   const posterIdx = b.poster || b.drawing ? 0 : -1;    // the first picture of the stage's gallery
 
   const names = b.cast.map(x => ep.characters.find(cc => cc.id === x.character)?.name || x.character);
-  const short = new Set(names.map(wdShort)).size === names.length ? wdShort : nm => nm;   // two 「Mr.」: full names
+  const short = wdShortIn(names);
   const tabs = b.cast.length > 1 ? `<div class="wp-who" role="group" aria-label="选角色">${b.cast.map((x, k) => {
     const name = names[k], on = x.character === ch.id;
     return `<button type="button" class="wp-tab${on ? " on" : ""}" data-wwho="${esc(x.character)}" aria-pressed="${on}"
