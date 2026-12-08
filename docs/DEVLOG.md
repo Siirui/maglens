@@ -549,9 +549,7 @@ deploy/sync.sh ubuntu@服务器IP
 ## 下一步
 
 **2026-12-07：电影衣橱三期都已上线（第 70 条）；正在做一轮设计 review（电影衣橱为主，书架和日潮速报为辅）**
-- 第一期的头像要清楚，得用这次的导入重新导一次 ouatih（会上线），等用户说。
-- 只导入了测试副本（scratchpad 里的 `wdtest`），`~/.maglens/wardrobe` 里还没有这一期，所以别的会话同步也不会把它带上线。用户同意后：`python -m maglens.wardrobe import ~/Projects/maglens-hand-drawn/episodes/obsession`，再 `deploy/sync.sh`。
-- 图在 `~/Projects/maglens-hand-drawn/assets/obsession/`（不进 git），每张的出处写在 yaml 里。
+- 三期的图在 `~/Projects/maglens-hand-drawn/assets/<期号>/`（不进 git），每张的出处写在各自的 yaml 里；改了内容照 skill `wardrobe-episode` 先导入测试副本，用户看过再导入正式数据、同步。
 
 **2026-12-05：电影衣橱已上线（第 57–62 条）**
 - 用户看过第 61、62 条后同意，`feat/wardrobe` 快进合并进 main，`deploy/sync.sh` 同步：电影衣橱 1 期、新传 44 张图，没有要清理的旧图；服务 active，线上 `app.js`、`style.css` 和本机校验和一致，同步后日志没有报错。
