@@ -751,7 +751,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 .ndrop-lead.no-media .ndrop-lead-body { padding: 26px 28px 26px 33px; }
 .ndrop-lead.no-media h3 { font-size: 24px; line-height: 1.35; }
 .ndrop-lead.no-media .nbody { font-size: 15.5px; line-height: 1.9; }
-@media (min-width: 921px) {
+@media not all and (max-width: 920px) {   /* (not min-width: 921px, which leaves 920.5px to neither) */
   /* rows: the label, the headline, the sources. The text runs beside the first two, and when it is the taller
      the headline's row takes the difference, so the headline stays right under its label */
   .ndrop-lead.no-media .ndrop-lead-body {

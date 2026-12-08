@@ -472,6 +472,8 @@ def test_shelf_and_news_details():
     for sel in (".side-k {", "#side .n {", ".topic-chip .n {", ".nsec-head .nsec-en {"):
         rule = css[css.index(sel):css.index("}", css.index(sel))]
         assert "var(--ink2)" in rule and "var(--ink3)" not in rule, sel
+    # the news lead card's two layouts meet with no gap at a fractional width (browser zoom)
+    assert "@media (min-width: 921px)" not in css and "@media not all and (max-width: 920px)" in css
     # the news banner's edges show in dark mode, like the wardrobe banner's
     ndisp = css[css.index(".ndisp {"):css.index("}", css.index(".ndisp {"))]
     assert "var(--w-edge)" in ndisp and "var(--hard)" not in ndisp
