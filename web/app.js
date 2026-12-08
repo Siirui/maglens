@@ -2217,7 +2217,8 @@ function renderWardrobeEpisode(ep, episodes) {
   </header>`;
 
   const people = ep.characters.filter(c => c.intro || c.portrait);
-  const shortName = wdShortIn(people.map(c => c.name));
+  // one short name per person in the whole issue: the cards and every picture's tabs say the same
+  const shortName = WD.shortName = wdShortIn(ep.characters.map(c => c.name));
   const introHtml = (film.synopsis?.length || people.length) ? `<section class="wi">
     ${film.synopsis?.length ? `<div class="wi-film">
       <h2 class="wi-k">这部电影讲什么</h2>
@@ -2406,7 +2407,7 @@ function renderWardrobePanel(ep, fade = false) {
   const posterIdx = b.poster || b.drawing ? 0 : -1;    // the first picture of the stage's gallery
 
   const names = b.cast.map(x => ep.characters.find(cc => cc.id === x.character)?.name || x.character);
-  const short = wdShortIn(names);
+  const short = WD.shortName || wdShort;
   const tabs = b.cast.length > 1 ? `<div class="wp-who" role="group" aria-label="选角色">${b.cast.map((x, k) => {
     const name = names[k], on = x.character === ch.id;
     return `<button type="button" class="wp-tab${on ? " on" : ""}" data-wwho="${esc(x.character)}" aria-pressed="${on}"

@@ -431,7 +431,9 @@ def test_wardrobe_picture_area_reads_on():
     # the tabs show first names (three Gheorghius wrapped onto two lines); the others' pins are quieter
     assert "${esc(short(name))}</button>" in app
     assert "function wardrobePinsMark()" in app and app.count("wardrobePinsMark();") == 2
-    assert ".wp-frame.ready .w-pin.other { opacity: .5; }" in css and ".wp-frame.ready .w-pin.other:hover { opacity: 1; }" in css
+    assert ".wp-frame.ready .w-pin.other { opacity: .5; }" in css
+    hov = css.index("@media (hover: hover) and (pointer: fine) {\n  .wp-frame .w-pin:hover")   # a mouse only: a tap sticks
+    assert css.index(".wp-frame.ready .w-pin.other:hover { opacity: 1; }", hov) < css.index("\n}", hov)
     # :focus-visible only in a rule of its own (a browser without it drops the whole rule), outranking the two above
     assert ".wp-frame .w-pin.w-pin.w-pin:focus-visible { opacity: 1; pointer-events: auto; }" in css
     assert not re.search(r"[^}]*:not\(:focus-visible\)[^{]*\{", css)
@@ -454,7 +456,8 @@ def test_wardrobe_picture_area_reads_on():
     assert '!(WD.allGuessed && a.tier === "inferred")' in app and 'class="wx-note"' in app and ".wx-note {" in css
     # two people with the same first word keep their full names (the others stay short), on the tabs and the cards
     assert "return name => firsts.filter(f => f === wdShort(name)).length > 1 ? name : wdShort(name);" in app
-    assert "const short = wdShortIn(names);" in app and "const shortName = wdShortIn(people.map(c => c.name));" in app
+    assert "const shortName = WD.shortName = wdShortIn(ep.characters.map(c => c.name));" in app   # once per issue
+    assert "const short = WD.shortName || wdShort;" in app
     assert "wdShort(c.name)" not in app
 
 
@@ -486,3 +489,4 @@ def test_shelf_and_news_details():
     # the news banner's button is as heavy as the wardrobe's (its text is all fallback now, 期 included)
     assert re.search(r"\.ndisp \.go \{[^}]*font-weight: 800; font-synthesis: none", css)
     assert re.search(r"\.ndisp \.go \{[^}]*color: var\(--on-color\)", css)
+    assert re.search(r"\.ndisp \.sticker \{[^}]*color: var\(--on-color\)", css)
