@@ -1420,9 +1420,14 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   }
   .wp-rail.more-up, .wp-rail.more-down { -webkit-mask-image: none; mask-image: none; }
   .wp-rail-k { display: none; }
-  .wp-grp { display: block; margin: -2px 0 2px; font-size: 10.5px; font-weight: 800; color: var(--accent); white-space: nowrap; }
+  /* every thumb keeps a line for its group's name (正式海报, 剧照…) on top, so the pictures start level whether a thumb
+     opens a group or not; the name sits in that line */
+  .wp-grp {
+    display: block; position: absolute; top: 0; left: 0; margin: 0;
+    font-size: 10.5px; line-height: 14px; font-weight: 800; color: var(--accent); white-space: nowrap;
+  }
   /* one height for posters and stills, so the row is no taller than its stills when scrolled to them */
-  .wp-thumb { flex: none; width: 72px; }
+  .wp-thumb { flex: none; width: 72px; position: relative; padding-top: 19px; }
   .wp-thumb-art { width: 48px; height: 72px; aspect-ratio: auto; }
   .wp-thumb.wide, .wp-thumb.wide .wp-thumb-art { width: 128px; }
 }

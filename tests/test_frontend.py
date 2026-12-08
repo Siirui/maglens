@@ -530,6 +530,17 @@ def test_wardrobe_person_cards_follow_count():
     assert ".wi-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));" in css
 
 
+def test_wardrobe_rail_thumbs_level():
+    """In the row of thumbs (a phone, a tablet, a narrow desktop), a group's name (正式海报, 剧照…) no longer pushes
+    the thumb that opens the group below the others: every thumb keeps its line."""
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    mq = css.index("@media (max-width: 1199px) {\n  .wp { --wp-side")
+    row = css[mq:css.index("\n}\n", mq)]
+    assert ".wp-thumb { flex: none; width: 72px; position: relative; padding-top: 19px; }" in row
+    assert "display: block; position: absolute; top: 0; left: 0; margin: 0;" in row
+    assert "line-height: 14px;" in row
+
+
 def test_shelf_and_news_details():
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
