@@ -481,6 +481,8 @@ def test_shelf_and_news_details():
     # titles and quotes keep the plain serif stack
     assert re.search(r'--serif-head: [^;]*"Microsoft YaHei", serif;', css) and "YaHei" not in re.search(r"--serif: [^;]*;", css).group(0)
     assert ".t-title .zh { font-family: var(--serif);" in css and ".t-quote .zh { font-family: var(--serif);" in css
-    assert "font-family: var(--serif-head)" in css[css.index(".wh h1 {"):]
+    wh = css.index(".wh h1 {")
+    assert "font-family: var(--serif-head)" in css[wh:css.index("}", wh)]
     # the news banner's button is as heavy as the wardrobe's (its text is all fallback now, 期 included)
     assert re.search(r"\.ndisp \.go \{[^}]*font-weight: 800; font-synthesis: none", css)
+    assert re.search(r"\.ndisp \.go \{[^}]*color: var\(--on-color\)", css)
