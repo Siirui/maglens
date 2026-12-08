@@ -350,7 +350,7 @@ def test_wardrobe_channel_wiring_and_csp():
     assert re.search(r"\.wp-frame \.w-pin \{[^}]*background: var\(--w-pin-fill\)", css)
     assert re.search(r"\.wp-frame \.w-pin\.on \{[^}]*background: var\(--yellow\)", css)
     # pointing makes a pin solid only where there is a pointer: a tap leaves :hover stuck on a phone
-    assert re.search(r"@media \(hover: hover\) and \(pointer: fine\) \{ \.wp-frame \.w-pin:hover \{ background: var\(--yellow\)", css)
+    assert re.search(r"@media \(hover: hover\) and \(pointer: fine\) \{\s*\.wp-frame \.w-pin:hover \{ background: var\(--yellow\)", css)
     # a still keeps the panel beside it, like a poster; the panel keeps one width so paging never moves the text,
     # and the rail has no scrollbar (it fades at an end with more past it)
     assert ".wp.wide .wp-panel" not in css and 'style.setProperty("--wp-r"' in app
@@ -430,10 +430,13 @@ def test_wardrobe_picture_area_reads_on():
     # the tabs show first names (three Gheorghius wrapped onto two lines); the others' pins are quieter
     assert "${esc(short(name))}</button>" in app
     assert "function wardrobePinsMark()" in app and app.count("wardrobePinsMark();") == 2
-    assert ".wp-frame.ready .w-pin.other:not(:focus-visible) { opacity: .5; }" in css
+    assert ".wp-frame.ready .w-pin.other { opacity: .5; }" in css and ".wp-frame.ready .w-pin.other:hover { opacity: 1; }" in css
+    # :focus-visible only in a rule of its own (a browser without it drops the whole rule), outranking the two above
+    assert ".wp-frame .w-pin.w-pin.w-pin:focus-visible { opacity: 1; pointer-events: auto; }" in css
+    assert not re.search(r"[^}]*:not\(:focus-visible\)[^{]*\{", css)
     # pins wait for the picture (not on an empty frame on a slow line), and still come when it fails
     assert 'img.addEventListener("error", ready, { once: true })' in app
-    assert ".wp-frame:not(.ready) .w-pin:not(:focus-visible) { opacity: 0; pointer-events: none; }" in css
+    assert ".wp-frame:not(.ready) .w-pin { opacity: 0; pointer-events: none; }" in css
     # beside the panel the picture and its pager keep to the column's left edge: the arrows stay put
     mq = css.index("@media not all and (max-width: 960px) {")
     assert css.index(".wp-frame-wrap, .wp-bar, .wp-cap, .wp-more, .wp-stage > .wp-hint { margin-inline: 0; }", mq) < css.index("}", mq)

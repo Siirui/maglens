@@ -1218,11 +1218,16 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 .wp-frame .w-pin:focus-visible { background: var(--accent); }
 .wp-frame .w-pin.on { z-index: 4; background: var(--yellow); text-shadow: none; }
 /* not on an empty frame (app.js: the image's load), and another person's quieter on a picture of several (app.js
-   wardrobePinsMark); a pin with the keyboard's focus always shows */
-.wp-frame:not(.ready) .w-pin:not(:focus-visible) { opacity: 0; pointer-events: none; }
-.wp-frame.ready .w-pin.other:not(:focus-visible) { opacity: .5; }
+   wardrobePinsMark). A pin with the keyboard's focus always shows: in a rule of its own, as a browser without
+   :focus-visible (iOS before 15.4) drops every rule that names it; three .w-pin to outrank the two above. */
+.wp-frame:not(.ready) .w-pin { opacity: 0; pointer-events: none; }
+.wp-frame.ready .w-pin.other { opacity: .5; }
+.wp-frame .w-pin.w-pin.w-pin:focus-visible { opacity: 1; pointer-events: auto; }
 /* a mouse (the same test as the swipe hint below); a tap leaves :hover stuck on touch screens */
-@media (hover: hover) and (pointer: fine) { .wp-frame .w-pin:hover { background: var(--yellow); text-shadow: none; opacity: 1; } }
+@media (hover: hover) and (pointer: fine) {
+  .wp-frame .w-pin:hover { background: var(--yellow); text-shadow: none; }
+  .wp-frame.ready .w-pin.other:hover { opacity: 1; }   /* (outranks the quieter .other above) */
+}
 /* a touch screen has no pointing: the pins stay see-through, just less so */
 @media not all and (hover: hover) and (pointer: fine) {   /* anything else is a finger: no pointing, a bigger pin */
   .wp-bar .wp-nav button { position: relative; width: 40px; height: 40px; }   /* (over .wp-nav button below) */
