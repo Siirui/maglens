@@ -468,7 +468,7 @@ def test_wardrobe_catalog_fills_its_row():
     in full where the small picture is soft, picked by the card's real width."""
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
-    assert "grid-template-columns: repeat(auto-fill, minmax(max(180px, calc((100% - 45px) / 3)), 1fr));" in css
+    assert "grid-template-columns: repeat(auto-fill, minmax(max(160px, calc((100% - 45px) / 3)), 1fr));" in css
     assert 'data-full="${wardrobeImgUrl(e.slug, e.poster_full)}"' in app and "data-thumb-w=" in app
     # a wide poster fills the 3:4 box's height; the choice is made again when the window changes
     assert "const need = Math.max(r.width, r.height * +img.dataset.ratio) * (window.devicePixelRatio || 1);" in app
