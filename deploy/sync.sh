@@ -20,10 +20,20 @@ if [ $# -gt 0 ]; then .venv/bin/python -m maglens.publish --out "$OUT" --only "$
 else .venv/bin/python -m maglens.publish --out "$OUT"; fi
 
 echo "== 上传代码"
+# Allowlist only runtime code/assets: never upload docs/PRIVATE.md, ROADMAP.md, DEVLOG.md, .claude/, tests/, or PDFs.
 rsync -az --delete --rsync-path "sudo -u maglens rsync" \
-  --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude tests --exclude '*.pdf' --exclude .DS_Store \
+  --exclude='__pycache__/' --exclude='*.pyc' --exclude='*.pdf' --exclude='.DS_Store' \
+  --include='/maglens/***' --include='/web/***' --include='/deploy/***' \
+  --include='/run.py' --include='/config.toml' --include='/requirements.txt' \
+  --exclude='*' \
   ./ "$HOST:$APP/"
-ssh "$HOST" "sudo -u maglens $APP/.venv/bin/pip install -q -r $APP/requirements.txt"
+REQ_SHA=$(shasum -a 256 requirements.txt | awk '{print $1}')
+ssh "$HOST" "sudo -u maglens sh -c '
+  if [ \"\$(cat $APP/.venv/.req-sha 2>/dev/null)\" != \"$REQ_SHA\" ]; then
+    $APP/.venv/bin/pip install -q -r $APP/requirements.txt && printf \"%s\n\" \"$REQ_SHA\" > $APP/.venv/.req-sha
+  fi
+  $APP/.venv/bin/python -m compileall -q $APP/maglens $APP/run.py
+'"
 
 # >>> forget-news  (tests/test_sync_prune.py runs this part on its own)
 # The prune step at the end counts a day from its own note of each issue's issue.json (see there). Before the
@@ -54,14 +64,26 @@ fi
 
 echo "== 上传页面图和数据库（增量）"
 upload_ok=1
-rsync -az --stats --rsync-path "sudo -u maglens rsync" --exclude '*.tmp' --exclude auth.json --exclude feedback.jsonl --exclude 'access.jsonl*' --exclude 'events.jsonl*' --exclude 'reading.json*' "$OUT"/ "$HOST:$DATA/" \
+RSYNC_DATA_EXCLUDES=(--exclude '*.tmp' --exclude auth.json --exclude feedback.jsonl --exclude 'access.jsonl*' --exclude 'events.jsonl*' --exclude 'reading.json*')
+# Upload images before maglens.sqlite3 and JSON manifests so a mid-upload drop never exposes issues with 404 images.
+rsync -az --stats --rsync-path "sudo -u maglens rsync" "${RSYNC_DATA_EXCLUDES[@]}" \
+  --exclude '/maglens.sqlite3' --exclude '/news/*/issue.json' --exclude '/wardrobe/*/episode.json' \
+  "$OUT"/ "$HOST:$DATA/" \
   | { grep -E "Number of files transferred|Total transferred file size" || true; } || upload_ok=   # rsync failed (grep alone may come up empty)
+if [ -n "$upload_ok" ]; then
+  rsync -az --stats --rsync-path "sudo -u maglens rsync" "${RSYNC_DATA_EXCLUDES[@]}" \
+    "$OUT"/ "$HOST:$DATA/" \
+    | { grep -E "Number of files transferred|Total transferred file size" || true; } || upload_ok=
+fi
 
 echo "== 重启"
 # the new code is up already, so the service is restarted even after a failed data upload; then both
 # failures are said, and nothing is pruned
 restart_ok=1
-ssh "$HOST" 'sudo systemctl restart maglens && sleep 1 && systemctl is-active maglens' || restart_ok=
+ssh "$HOST" 'sudo systemctl restart maglens && for i in 1 2 3 4 5 6 7 8 9 10; do
+  systemctl is-active --quiet maglens && curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:8765/api/me && echo active && exit 0
+  sleep 0.5
+done; exit 1' || restart_ok=
 if [ -z "$upload_ok" ]; then echo "✗ 页面图和数据没传完（rsync 的报错在上面），再跑一次同步把数据补上。"; fi
 if [ -z "$restart_ok" ]; then echo "✗ 服务没起来，到服务器上看日志：sudo journalctl -u maglens -n 50"; fi
 if [ -z "$upload_ok" ] || [ -z "$restart_ok" ]; then exit 1; fi

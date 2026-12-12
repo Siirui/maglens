@@ -5,7 +5,7 @@ mag.example.com {
 	# noindex everywhere except the introduction page (the app sends the same itself; this also covers
 	# Caddy's own error pages when the app is down)
 	@private not path /about.html /about/* /sitemap.xml /robots.txt
-	header @private X-Robots-Tag "noindex, nofollow"
+	header @private >X-Robots-Tag "noindex, nofollow"
 	header {
 		Referrer-Policy "same-origin"
 		-Server

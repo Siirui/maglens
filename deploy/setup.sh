@@ -30,7 +30,10 @@ REMOTE
 
 echo "== 2/5 上传代码、建虚拟环境"
 rsync -az --delete --rsync-path "sudo -u maglens rsync" \
-  --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache --exclude tests --exclude '*.pdf' --exclude .DS_Store \
+  --exclude='__pycache__/' --exclude='*.pyc' --exclude='*.pdf' --exclude='.DS_Store' \
+  --include='/maglens/***' --include='/web/***' --include='/deploy/***' \
+  --include='/run.py' --include='/config.toml' --include='/requirements.txt' \
+  --exclude='*' \
   ./ "$HOST:$APP/"
 ssh "$HOST" "sudo -u maglens bash -c 'cd $APP && [ -x .venv/bin/python ] || python3 -m venv .venv; .venv/bin/pip install -q -r requirements.txt'"
 
@@ -45,7 +48,8 @@ systemctl reload caddy || systemctl restart caddy
 REMOTE
 
 echo "== 4/5 设置管理员账号「$ADMIN」（想用别的名字：MAGLENS_ADMIN=名字 deploy/setup.sh ...）"
-if ssh "$HOST" "sudo -u maglens env -C $APP .venv/bin/python -m maglens.users --data-dir /opt/maglens/data list" | grep -q "^$ADMIN"$'\t'; then
+USERS_OUT=$(ssh "$HOST" "sudo -u maglens env -C $APP .venv/bin/python -m maglens.users --data-dir /opt/maglens/data list")
+if printf '%s\n' "$USERS_OUT" | awk -F'\t' -v a="$ADMIN" '$1 == a { found=1 } END { exit !found }'; then
   echo "已存在，跳过（改密码：ssh -t $HOST sudo -u maglens env -C $APP .venv/bin/python -m maglens.users --data-dir /opt/maglens/data passwd $ADMIN）"
 else
   ssh -t "$HOST" "sudo -u maglens env -C $APP .venv/bin/python -m maglens.users --data-dir /opt/maglens/data add '$ADMIN' --role admin"

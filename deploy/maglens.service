@@ -12,8 +12,12 @@ ExecStart=/opt/maglens/app/.venv/bin/python run.py --manual --no-browser \
 Restart=on-failure
 RestartSec=3
 NoNewPrivileges=true
-ProtectSystem=full
+ProtectSystem=strict
+ReadWritePaths=/opt/maglens/data
 ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

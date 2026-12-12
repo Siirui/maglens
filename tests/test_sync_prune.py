@@ -471,3 +471,81 @@ def test_sync_wardrobe_prune_says_what_it_could_not_delete(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "删掉 1 期、0 张图" in r.stdout and "有 1 个没删成" in r.stdout, r.stdout
     assert (server / "ouatih" / "fig_old.webp").exists() and not (server / "gone-ep").exists()
+
+
+def test_sync_code_rsync_allowlist_and_two_stage_data_upload(tmp_path):
+    """Code sync only ships runtime files (never docs/PRIVATE.md, DEVLOG.md, .claude/, tests/, PDFs),
+    and data sync uploads images before maglens.sqlite3 / manifests."""
+    dst = tmp_path / "app"
+    r = subprocess.run([
+        "rsync", "-az",
+        "--exclude=__pycache__/", "--exclude=*.pyc", "--exclude=*.pdf", "--exclude=.DS_Store",
+        "--include=/maglens/***", "--include=/web/***", "--include=/deploy/***",
+        "--include=/run.py", "--include=/config.toml", "--include=/requirements.txt",
+        "--exclude=*",
+        f"{ROOT}/", f"{dst}/",
+    ], capture_output=True, encoding="utf-8")
+    assert r.returncode == 0, r.stderr
+    assert (dst / "maglens" / "server.py").is_file()
+    assert (dst / "web" / "fonts" / "DelaGothicOne-subset.woff2").is_file()
+    assert (dst / "web" / "about" / "og.jpg").is_file()
+    assert (dst / "run.py").is_file() and (dst / "config.toml").is_file() and (dst / "requirements.txt").is_file()
+    for forbidden in ("docs", ".claude", "tests", ".git", ".venv"):
+        assert not (dst / forbidden).exists(), forbidden
+    assert not list(dst.rglob("*.pdf")) and not list(dst.rglob("__pycache__"))
+
+    # sync.sh itself contains the allowlist and excludes maglens.sqlite3 + manifests in pass 1
+    script = (ROOT / "deploy" / "sync.sh").read_text(encoding="utf-8")
+    assert "--include='/maglens/***'" in script and "--exclude='*'" in script
+    upload_part = _part('echo "== 上传页面图和数据库（增量）"', 'echo "== 重启"')
+    assert "--exclude '/maglens.sqlite3'" in upload_part
+    assert "--exclude '/news/*/issue.json'" in upload_part
+    assert "--exclude '/wardrobe/*/episode.json'" in upload_part
+
+
+def test_backup_handles_live_tar_rc1_many_guests_and_spaces_in_dir(tmp_path):
+    """backup.sh accepts GNU tar rc=1 (live writes), avoids SIGPIPE on large guest archives, summarizes
+    guest files instead of dumping thousands of paths on one line, and handles spaces in DEST."""
+    import tarfile
+    dest = tmp_path / "my backups"
+    sample_tgz = tmp_path / "sample.tgz"
+    with tarfile.open(sample_tgz, "w:gz") as tf:
+        def _add(name: str, data: bytes = b"{}"):
+            import io
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        _add("auth.json", b'{"secret":"00","users":[]}')
+        _add("access.jsonl", b'{"t":1}\n')
+        for i in range(1800):  # > 64 KiB tar -tzf listing: previously triggered SIGPIPE under pipefail
+            _add(f"reading.json.guests/{i:012x}.json", b'{"pages":{}}')
+
+    # Stand-in ssh: accepts `sudo -n true`, and for the backup command streams sample.tgz cleanly (simulating
+    # remote subshell that accepted GNU tar exit 1 and exited 0).
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    ssh = bin_dir / "ssh"
+    ssh.write_text(
+        "#!/bin/sh\n"
+        "case \"$*\" in\n"
+        "  *'sudo -n true'*) exit 0 ;;\n"
+        f"  *'tar '*) cat '{sample_tgz}'; exit 0 ;;\n"
+        "esac\nexit 1\n",
+        encoding="utf-8",
+    )
+    ssh.chmod(0o755)
+    # Seed 2 older backups with KEEP=2 so rotation deletes 1
+    dest.mkdir(parents=True)
+    for idx in (1, 2):
+        f = dest / f"maglens-2026010{idx}-000000.tgz"
+        f.write_bytes(b"old")
+        os.utime(f, (idx * 1000, idx * 1000))
+
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}",
+               MAGLENS_BACKUP_DIR=str(dest), MAGLENS_BACKUP_KEEP="2")
+    r = subprocess.run(["bash", str(ROOT / "deploy" / "backup.sh"), "admin@example"],
+                       env=env, capture_output=True, encoding="utf-8")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "reading.json.guests(1800)" in r.stdout and "000000000001.json" not in r.stdout
+    kept = sorted(p.name for p in dest.glob("maglens-*.tgz"))
+    assert len(kept) == 2 and "maglens-20260101-000000.tgz" not in kept
