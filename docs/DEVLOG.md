@@ -4,7 +4,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，305 个测试通过（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py`、`tests/fake_agy.py` 与日潮速报、电影衣橱权限测试），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，306 个测试通过（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py`、`tests/fake_agy.py` 与日潮速报、电影衣橱权限测试），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：14 本 POPEYE（2027.01 是 12-11 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 6 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 12 本；`Premium/` 1 本（`&Premium 2027.01`，12-11 新系列） |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：7 个系列 69 期全部翻完（2026-12-11），11,030 页里翻好 11,029 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 14 期 2,467 页；BRUTUS 17 期 2,041 页；2nd 6 期 1,119 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 12 期 2,882 页；&Premium 1 期 160 页 |
 | 翻译花费 | 前 65 期用 Haiku（按标价约 $108，计入 Claude 订阅额度）；2026-12-11 新增的 4 期（642 页）用 `agy` CLI + `gemini-4-hydrogen-medium`（计入 Antigravity 订阅额度，无额外 API 花费） |
@@ -557,6 +557,13 @@ deploy/sync.sh ubuntu@服务器IP
      - `popeye2027.01`（166 页，16:07）：主题「GIRLFRIEND 女朋友与东京约会」（吃喝、东京），文字框校正 145 页 1,386 框，24 个跨页。
      - 四期开头的两张中文推广插页（我读网，第 1、2 页）均被 `inserted_pages` 自动跳过。
    - **上线验证**：`deploy/sync.sh admin@<服务器IP> 2027.01` 同步 1,936 个文件（346 MB，1 分 19 秒），服务 `active`、日志无报错，线上数据库与改动代码 SHA-256 与本机一致；未登录 `/api/library` 仍是 401 且带 `X-Robots-Tag: noindex, nofollow`；游客会话下 7 个系列（含 `&premium` 介绍）和 4 期新刊均可打开、封面 WebP 返回 200、`skip: [1, 2]`、不暴露花费和模型名。
+77. **修复旧版 iPadOS / iOS Safari（< 15.4）点「解锁全部」/ 登录入口无反应（2026-12-11，分支 `feat/dialog-fallback-ipad`，用户反馈 iPad 登录按钮没反应）**：
+   - **定位**：查服务器行为日志 `events.jsonl` 与访问日志 `access.jsonl` 发现同一 Wi-Fi（`<读者IP>`）的 一位读者 在 iPhone 读完后换到 iPad Safari 横屏（自动进入游客 `游客·<id1>`），连续点击「解锁全部」**42 次**（含 1 秒内连点 5 次）均未弹出含「已有账号？登录」的弹窗；另一位旧版 iOS Safari 游客（`游客·<id2>`）同样出现 11 次点击无跳转。原因是 Safari 15.4 才支持原生 `<dialog>.showModal()`，而 iPadOS 13.4–15.3 支持 `?.`/`??` 能正常跑完书架和阅读页，一调 `$("#unlockdlg").showModal()` 就抛出 `TypeError` 导致按钮毫无反应（其余 5 个弹窗 `#medlg`、`#tocdlg`、`#enddlg`、`#fbdlg`、`#gloss` 同样受影响）。
+   - **修复**：
+     - `web/app.js` 统一用 `openDlg` / `closeDlg` / `isDlgOpen` 包裹全部 6 个 `<dialog>`：支持原生 `showModal` 的浏览器零改动；不支持的旧版 Safari 降级为居中浮层 + `#dlg-backdrop` 遮罩（`top/right/bottom/left: 0`、不依赖 `inset`，`max-height: calc(100% - 24px)`），自动拦截 `<form method="dialog">` 的 `submit` 和 `button[value="cancel"]` 点击防止刷新页面，支持点遮罩和按 `Escape`（`!e.isComposing` + `stopImmediatePropagation`）关闭，并管理焦点和恢复原触发元素。
+     - `web/app.js` 新增 `mqOn` 兼容 Safari 13.4 缺少 `MediaQueryList.addEventListener`（4 处 `LANDPHONE` / `WIDE` / `SHEET.mq` / `WD_NARROW`）。
+     - `web/style.css` 新增 `dialog:not([open]) { display: none; }`、`#dlg-backdrop` 和 `dialog.dlg-fb[open]`；`web/login.html` 的 `body` 改为 `height: auto; min-height: 100%;`，iPad 横屏弹出软键盘时仍可滚动点到「登录」按钮。
+   - **检查与上线**：Playwright 实测模拟旧版 iPadOS（删掉 `HTMLDialogElement.prototype.showModal/close/open` 和 `MediaQueryList.prototype.addEventListener`）下浅/深色 1024×768 完整走通「解锁全部 → 好的/Esc/遮罩关闭不刷新 → 已有账号？登录 → 登录成功 → 我的账号 → 阅读页目录」，并测过 1024×400 短横屏登录页以及原生模式 768 / 375 / 360 宽，0 报错、0 横向溢出；`tests/test_frontend.py` 新增 Node 回归测试（306 个测试全过，pyflakes 无警告）。两轮 code review 修完合并进 `main` 并用 `deploy/sync.sh` 同步上线，线上 `app.js`、`style.css`、`login.html` SHA-256 与本机一致，服务 `active`。
 
 ## 已知问题
 - 电影衣橱（第 71、72 条以后还在的）：目录卡的 VOL 贴纸盖住海报一角；两栏时竖版海报右边空一块（为了 ‹ › 不动，图靠左）。手机横屏、键盘操作时，点一个靠上的圆点，单品卡可能在屏幕下面（先保证圆点在屏幕里）。中文 Windows 上的标题字体没有真机看过；iOS 15.4 以前（不认识 `:focus-visible`）用外接键盘、网又慢时，焦点可能停在还没显示的圆点上（第三轮 code review 提的，只差图下载完的那一会儿，没改）。阅读页的译文标题（`.t-title .zh`，700 粗）在没有宋体以外衬线字的 Windows 上还是宋体模拟加粗，这一轮没动阅读页，要改得单页、跨页两种布局都看。
