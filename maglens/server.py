@@ -1357,19 +1357,24 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         .replace('href="style.css"', f'href="style.css?v={css_v}"', 1) \
         .replace('src="login.js"', f'src="login.js?v={login_v}"', 1).encode("utf-8")
 
-    def _html(body: bytes, request: Request) -> Response:
+    index_etag = f'"{hashlib.sha256(index_html).hexdigest()[:16]}"'
+    login_etag = f'"{hashlib.sha256(login_html).hexdigest()[:16]}"'
+
+    def _html(body: bytes, etag: str, request: Request) -> Response:
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
         return Response(content=b"" if request.method == "HEAD" else body,
                         media_type="text/html; charset=utf-8",
-                        headers={"Content-Length": str(len(body))})
+                        headers={"Content-Length": str(len(body)), "ETag": etag})
 
-    @app.api_route("/", methods=["GET", "HEAD"])
-    @app.api_route("/index.html", methods=["GET", "HEAD"])
+    @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_index(request: Request):
-        return _html(index_html, request)
+        return _html(index_html, index_etag, request)
 
-    @app.api_route("/login.html", methods=["GET", "HEAD"])
+    @app.api_route("/login.html", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_login(request: Request):
-        return _html(login_html, request)
+        return _html(login_html, login_etag, request)
 
     app.mount("/", StaticFiles(directory=web, html=True), name="web")
     return app

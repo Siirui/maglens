@@ -708,6 +708,73 @@ const vpOut = (() => {
   const landscape = visiblePages();
   return { portrait, landscape };
 })();
+// Test positionBubble across 1x layouts, scrolled spread, and 2x-3.5x pinch-zoom visualViewport clamping
+const posCases = (() => {
+  let _vv = null, _L = null, _rd = null, _sh = false, _pagerH = 38, _thumbsH = 74, _rightH = 64;
+  var window = { get visualViewport() { return _vv; } };
+  var sheetOn = () => _sh, sheetLevels = () => [64, 488, 896];
+  var SHEET = { lvl: 0 };
+  var $ = s => s === "#left" ? { getBoundingClientRect: () => _L }
+    : s === "#reader" ? { getBoundingClientRect: () => _rd, style: { getPropertyValue: () => "64px" } }
+    : s === "#right" ? { offsetHeight: _rightH }
+    : s === "#pager" ? { offsetHeight: _pagerH }
+    : s === "#thumbs" ? { offsetHeight: _thumbsH } : null;
+  eval(src.match(/function positionBubble\([\s\S]*?\n\}\n/)[0]);
+  const check = (L, rd, elR, vv, sh = false, bubH = 140) => {
+    _L = L; _rd = rd; _vv = vv; _sh = sh;
+    const bub = { style: {}, classes: new Set(), classList: { add(c) { this.s.add(c); }, remove(c) { this.s.delete(c); } },
+      get offsetHeight() { return Math.min(bubH, parseFloat(this.style.maxHeight) || bubH); } };
+    bub.classList.s = bub.classes;
+    positionBubble(bub, { isConnected: true, getBoundingClientRect: () => elR });
+    const l = bub.classes.has("wide") ? parseFloat(bub.style.left) : 10;
+    const w = bub.classes.has("wide") ? parseFloat(bub.style.width) : L.width - 20;
+    const t = parseFloat(bub.style.top), h = bub.offsetHeight;
+    return { absL: Math.round((L.left + l) * 10) / 10, absR: Math.round((L.left + l + w) * 10) / 10,
+      absT: Math.round((L.top + t) * 10) / 10, absB: Math.round((L.top + t + h) * 10) / 10, maxH: parseFloat(bub.style.maxHeight) };
+  };
+  return {
+    iphone2x: check({ left: 0, right: 375, top: 48, bottom: 812, width: 375, height: 764 }, { top: 48, bottom: 812 },
+      { left: 190, right: 230, top: 220, bottom: 240 }, { scale: 2, offsetLeft: 180, offsetTop: 150, width: 187.5, height: 406 }, true),
+    ipadPort2x: check({ left: 0, right: 768, top: 48, bottom: 1024, width: 768, height: 976 }, { top: 48, bottom: 1024 },
+      { left: 400, right: 440, top: 300, bottom: 320 }, { scale: 2, offsetLeft: 380, offsetTop: 200, width: 384, height: 512 }, true),
+    ipadSpread25x: check({ left: 0, right: 1024, top: 48, bottom: 712, width: 1024, height: 664 }, { top: 48, bottom: 768 },
+      { left: 600, right: 650, top: 260, bottom: 280 }, { scale: 2.5, offsetLeft: 580, offsetTop: 120, width: 409.6, height: 307.2 }, false),
+    ipadSpread25xTall: check({ left: 0, right: 1024, top: 48, bottom: 712, width: 1024, height: 664 }, { top: 48, bottom: 768 },
+      { left: 320, right: 420, top: 150, bottom: 400 }, { scale: 2.5, offsetLeft: 40, offsetTop: 120, width: 409.6, height: 307.2 }, false),
+    android3x: check({ left: 0, right: 360, top: 48, bottom: 640, width: 360, height: 592 }, { top: 48, bottom: 640 },
+      { left: 250, right: 270, top: 200, bottom: 220 }, { scale: 3, offsetLeft: 240, offsetTop: 150, width: 120, height: 213 }, true),
+    android35x: check({ left: 0, right: 360, top: 48, bottom: 640, width: 360, height: 592 }, { top: 48, bottom: 640 },
+      { left: 260, right: 280, top: 200, bottom: 220 }, { scale: 3.5, offsetLeft: 250, offsetTop: 150, width: 103, height: 183 }, true),
+    scrolledSpread: check({ left: 0, right: 1024, top: -272, bottom: 392, width: 1024, height: 664 }, { top: 48, bottom: 768 },
+      { left: 550, right: 750, top: 180, bottom: 210 }, null, false, 360),
+  };
+})();
+// Test real noteTouch / notePtr / isMouseHover / isTouchTap (WebKit #214609 phantom mouse, hybrid trackpad, Apple Pencil)
+const ptrCases = (() => {
+  let now = 10000, coarse = false;
+  const RealDate = Date, wl = {}, dl = {}, classes = new Set();
+  const DateMock = { now: () => now };
+  var window = { addEventListener(e, fn) { wl[e] = fn; } };
+  var document = { addEventListener(e, fn) { dl[e] = fn; }, documentElement: { classList: { add: c => classes.add(c), contains: c => classes.has(c) } } };
+  var matchMedia = () => ({ matches: coarse });
+  var sheetOn = () => false;
+  const block = src.slice(src.indexOf("let lastTouch = 0"), src.indexOf("// ---------------------------------------------------------------- routing"));
+  eval(block.replace(/\bDate\.now\(\)/g, "DateMock.now()").replace(/^(let|const) /gm, "var "));
+  // 1) Pure desktop mouse
+  dl.pointerdown({ pointerType: "mouse" }); dl.pointerup({ pointerType: "mouse" });
+  const deskTap = isTouchTap(), deskHov = isMouseHover({ pointerType: "mouse" }), deskUi = tapUiOn();
+  // 2) WebKit #214609: touch tap followed 10ms later by phantom mouse pointerenter/pointerdown/pointerup
+  now += 2000; wl.touchstart(); wl.touchend();
+  now += 10; dl.pointerdown({ pointerType: "mouse" }); dl.pointerup({ pointerType: "mouse" });
+  const wkTap = isTouchTap(), wkHov = isMouseHover({ pointerType: "mouse" }), wkUi = tapUiOn();
+  // 3) Hybrid iPad: >800ms after touch, real trackpad click
+  now += 900; dl.pointerdown({ pointerType: "mouse" }); dl.pointerup({ pointerType: "mouse" });
+  const hybTap = isTouchTap(), hybHov = isMouseHover({ pointerType: "mouse" }), hybUi = tapUiOn();
+  // 4) Apple Pencil
+  now += 2000; dl.pointerdown({ pointerType: "pen" }); dl.pointerup({ pointerType: "pen" });
+  const penTap = isTouchTap();
+  return { deskTap, deskHov, deskUi, wkTap, wkHov, wkUi, hybTap, hybHov, hybUi, penTap };
+})();
 console.log(JSON.stringify({
   phoneBubble: run(true, false, true, "bubble"),
   phoneSheet: run(true, false, true, "sheet", 0),
@@ -719,7 +786,7 @@ console.log(JSON.stringify({
   ipadHybridSpreadTrackpadBubble: run(false, true, false, "bubble", 0, true),
   desktopSpreadMouse: run(false, true, false, "bubble", 0, false),
   desktopSingleMouse: run(false, false, false, "bubble", 0, false),
-  nearHit, nearMiss, vpOut,
+  nearHit, nearMiss, vpOut, posCases, ptrCases,
 }));
 """
 
@@ -728,7 +795,8 @@ console.log(JSON.stringify({
 def test_ipad_tap_to_read_and_safari14_inset_compat():
     """Safari <= 14.0.x (iPadOS <= 14.4) drops CSS `inset:` and flex `gap`; iPad touch taps must avoid
     hover traps, support nearest-box touch slop, handle hybrid trackpad + explicit 点读, stay single-page
-    in sheet-ui, and never call scrollIntoView(options) inside reader activate/render."""
+    in sheet-ui, clamp #bubble inside visualViewport on pinch-zoom, and never call scrollIntoView(options)
+    inside reader activate/render."""
     app = (WEB / "app.js").read_text(encoding="utf-8")
     css = (WEB / "style.css").read_text(encoding="utf-8")
     # No CSS `inset:` property anywhere (box-shadow: inset and env(safe-area-inset-*) are fine)
@@ -743,7 +811,7 @@ def test_ipad_tap_to_read_and_safari14_inset_compat():
     assert "blk.scrollIntoView(" not in app and "cur.scrollIntoView(" not in app
     assert "overscroll-behavior: contain;" in css.split("#bubble {")[1].split("}")[0]
     # Reader single-row flex toolbars avoid flex `gap` (unsupported in Safari 14.0.x / iPadOS 14.4)
-    for sel in ("#bar {", "#home {", "#tools {", "#pager {", "#thumbs {", "#totop {", ".phead {", "#user {", "#grab .peek {"):
+    for sel in ("#bar {", "#home {", "#tools {", "#pager {", "#pager .zoom {", "#thumbs {", "#totop {", ".phead {", "#user {", "#grab .peek {", "#topnav {"):
         rule = css[css.index(sel):css.index("}", css.index(sel))]
         assert "gap:" not in rule, sel
     out = json.loads(subprocess.run(["node", "-e", TAP_BOX, str(APP)], capture_output=True, text=True, check=True).stdout)
@@ -759,4 +827,17 @@ def test_ipad_tap_to_read_and_safari14_inset_compat():
     assert out["desktopSingleMouse"] == [["close"], ["act", 3, "b1", True]]
     assert out["nearHit"] == "tiny" and out["nearMiss"] is None
     assert out["vpOut"] == {"portrait": [2], "landscape": [1, 2]}
+    pc = out["posCases"]
+    assert 180 <= pc["iphone2x"]["absL"] and pc["iphone2x"]["absR"] <= 367.5
+    assert 380 <= pc["ipadPort2x"]["absL"] and pc["ipadPort2x"]["absR"] <= 764
+    assert 580 <= pc["ipadSpread25x"]["absL"] and pc["ipadSpread25x"]["absR"] <= 989.6
+    assert 40 <= pc["ipadSpread25xTall"]["absL"] and pc["ipadSpread25xTall"]["absR"] <= 449.6
+    assert 240 <= pc["android3x"]["absL"] and pc["android3x"]["absR"] <= 360
+    assert 250 <= pc["android35x"]["absL"] and pc["android35x"]["absR"] <= 353
+    assert 48 <= pc["scrolledSpread"]["absT"] and pc["scrolledSpread"]["absB"] <= 280
+    ptr = out["ptrCases"]
+    assert ptr["deskTap"] is False and ptr["deskHov"] is True and ptr["deskUi"] is False
+    assert ptr["wkTap"] is True and ptr["wkHov"] is False and ptr["wkUi"] is True
+    assert ptr["hybTap"] is False and ptr["hybHov"] is True and ptr["hybUi"] is True
+    assert ptr["penTap"] is True
 

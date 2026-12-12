@@ -1088,7 +1088,8 @@ function positionBubble(bub, el, keepX = false) {
   const pad = z ? Math.max(4, Math.round(8 / vv.scale)) : 8;
   const minX = Math.max(pad, visL - L.left + pad);
   const maxX = Math.min(L.width - pad, visR - L.left - pad);
-  const availW = maxX > minX + 100 ? maxX - minX : Math.max(120, L.width - pad * 2);
+  const hasVisX = maxX - minX >= (z ? Math.max(40, Math.round(100 / vv.scale)) : 100);
+  const availW = hasVisX ? maxX - minX : Math.max(120, L.width - pad * 2);
   const minTop = Math.max(pad, visT - L.top + pad);
   const bottomCover = sheetOn()
     ? Math.max(SHEET.lvl === 0 ? sheetLevels()[0] : ($("#right")?.offsetHeight || 0),
@@ -1107,8 +1108,8 @@ function positionBubble(bub, el, keepX = false) {
   }
   if (wide) {
     const bw = Math.min(440, availW);
-    const xLo = maxX > minX + bw ? minX : pad;
-    const xHi = maxX > minX + bw ? maxX - bw : Math.max(pad, L.width - bw - pad);
+    const xLo = hasVisX ? minX : pad;
+    const xHi = hasVisX ? Math.max(minX, maxX - bw) : Math.max(pad, L.width - bw - pad);
     bub.classList.add("wide");
     bub.style.width = bw + "px";
     const bh = bub.offsetHeight;
@@ -1191,7 +1192,7 @@ function showBubble(n, id, el) {
     const canScroll = bub.scrollHeight > bub.clientHeight + 1;
     const atTop = bub.scrollTop <= 0 && dy > 0;
     const atBot = bub.scrollTop + bub.clientHeight >= bub.scrollHeight - 1 && dy < 0;
-    if (!canScroll || atTop || atBot) e.preventDefault();
+    if (((!canScroll && !pinched()) || (canScroll && (atTop || atBot))) && e.cancelable) e.preventDefault();
   }, { passive: false });
   bub.addEventListener("scroll", () => { bub._scrolledAt = Date.now(); bub._rdTop = $("#reader").scrollTop; }, { passive: true });
   bub.addEventListener("touchend", releaseBubTouch, { passive: true });
@@ -1238,7 +1239,8 @@ $("#stage").addEventListener("click", e => {
       const scale = window.visualViewport?.scale || 1;
       const near = nearestBox(pg, e.clientX, e.clientY, 18 / scale);
       if (near) { tapBox(+pg.dataset.page, near.dataset.id, near); return; }
-      if (S.tap === "bubble" && tapUiOn() && !S.data[+pg.dataset.page]) tapNotice("这一页译文还在加载中…");
+      if (((S.tap === "bubble" && tapUiOn()) || spreadOn()) && !S.data[+pg.dataset.page]
+          && $(`.psec[data-page="${pg.dataset.page}"] .spinner`)) tapNotice("这一页译文还在加载中…");
     }
   }
   closeBubble(); hidePop();
@@ -1517,22 +1519,30 @@ function bindSelect(pg) {
   if (!canTranslate()) return;
   const ov = $(".ov", pg), n = +pg.dataset.page;
   ov.addEventListener("mousedown", e => {
-    if (!S.selecting) return;
+    if (!S.selecting || e.button !== 0) return;
     e.preventDefault();
     const r = ov.getBoundingClientRect();
+    if (!r.width || !r.height) return;
     const start = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
     const box = document.createElement("div"); box.className = "sel"; ov.appendChild(box);
+    const cleanup = () => {
+      removeEventListener("mousemove", move);
+      removeEventListener("mouseup", up);
+      removeEventListener("blur", cancel);
+    };
+    const cancel = () => { cleanup(); box.remove(); };
     const move = ev => {
+      if (!S.selecting || !ov.isConnected) return cancel();
       const rr = ov.getBoundingClientRect();
+      if (!rr.width || !rr.height) return;
       const x = Math.min(1, Math.max(0, (ev.clientX - rr.left) / rr.width)), y = Math.min(1, Math.max(0, (ev.clientY - rr.top) / rr.height));
       const [x0, x1] = [start[0], x].sort((a, b) => a - b), [y0, y1] = [start[1], y].sort((a, b) => a - b);
       Object.assign(box.style, { left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%" });
       box.dataset.bbox = JSON.stringify([x0, y0, x1, y1]);
     };
     const up = async () => {
-      removeEventListener("mousemove", move);
-      removeEventListener("mouseup", up);
-      const bbox = box.dataset.bbox && JSON.parse(box.dataset.bbox);
+      cleanup();
+      const bbox = S.selecting && ov.isConnected && box.dataset.bbox && JSON.parse(box.dataset.bbox);
       if (!bbox || (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) < 0.002) { box.remove(); return; }
       $("#status").textContent = "正在识别框选区域…";
       try {
@@ -1546,6 +1556,7 @@ function bindSelect(pg) {
     };
     addEventListener("mousemove", move);
     addEventListener("mouseup", up);
+    addEventListener("blur", cancel);
   });
 }
 

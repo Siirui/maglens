@@ -219,7 +219,7 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: background .12s; }
 .showboxes .bx { border-color: rgba(210, 69, 45, .55); }
 .tap-hint .bx { animation: tap-hint .9s ease-out; }
-@keyframes tap-hint { 0% { background: rgba(255, 196, 0, .24); border-color: rgba(224, 168, 0, .65); } 100% { background: transparent; border-color: transparent; } }
+@keyframes tap-hint { 0% { background: var(--hl); border-color: var(--hl-line); } 100% { background: transparent; border-color: transparent; } }
 @media (prefers-reduced-motion: reduce) { .tap-hint .bx { animation: none; } }
 /* Only real pointing devices hover: on iPad/touch screens :hover sticks after tapping */
 @media (hover: hover) and (pointer: fine) {
@@ -450,11 +450,13 @@ dialog small { color: var(--ink3); font-weight: 400; }
   #panel { padding: 14px 16px 60px; }
   #thumbs { display: none; }
   #btn-spread, #btn-dir, #user .uname { display: none; }
+  #user > .uname + * { margin-left: 0; }
   #user .me-short { display: inline; }
   #me-pw input { font-size: 16px; }  /* iOS zooms in on smaller inputs */
-  #bar > #user { margin-left: auto; }
+  #bar > #user { margin-left: auto; padding-left: 8px; }
   #pager { padding: 6px 8px; flex-wrap: wrap; }
   #pager > * + * { margin-left: 6px; }
+  #pager > .toc-btn { margin-left: 0; }
   #pager > #fit { order: 10; flex: 1 0 100%; display: flex; margin: 6px 0 0; }
   #pager #fit button { flex: 1; }
   #pager .zoom #zoom-reset { min-width: 44px; }
@@ -548,9 +550,9 @@ html.sheet-ui .phead { margin-top: 0; }
 #bubble.wide { right: auto; max-height: 55%; }
 #bubble .bt { display: flex; align-items: center; font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; }
 #bubble .bt .grow { flex: 1; }
-#bubble .bt-go { position: relative; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; min-height: 28px; font-size: 12px; font-weight: 600; color: var(--ink2); margin-right: 10px; touch-action: manipulation; }
+#bubble .bt-go { position: relative; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; min-height: 28px; font-size: 12px; font-weight: 600; color: var(--ink2); margin-right: 12px; touch-action: manipulation; }
 #bubble .x { position: relative; border: 0; padding: 4px 8px; min-width: 30px; min-height: 28px; font-size: 16px; line-height: 1; color: var(--ink2); touch-action: manipulation; }
-#bubble .bt-go::after, #bubble .x::after { content: ""; position: absolute; top: -6px; right: -6px; bottom: -6px; left: -6px; }
+#bubble .bt-go::after, #bubble .x::after { content: ""; position: absolute; top: -6px; right: -5px; bottom: -2px; left: -5px; }
 #bubble .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.8; margin-top: 2px; white-space: pre-wrap; }
 #bubble .ja { font-family: var(--ja); font-size: calc(13px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); white-space: pre-wrap; }
 #bubble.mode-ja .ja { color: var(--ink); font-size: calc(15px * var(--fs, 1)); margin-top: 2px; padding-top: 0; border-top: 0; }
@@ -562,6 +564,7 @@ html.sheet-ui .phead { margin-top: 0; }
 /* landscape phones: side by side, but the strip of thumbnails and fit/zoom controls would eat half the height */
 @media (max-height: 500px) and (orientation: landscape) {
   #thumbs, #pager #fit, #pager .zoom { display: none; }
+  #pager > .toc-btn { margin-left: 0; }
   #pager { padding: 2px 8px; }
   #stage { padding: 6px; }
   #right { min-width: 0; }
