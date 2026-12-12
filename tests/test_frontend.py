@@ -711,7 +711,8 @@ def test_ipad_tap_to_read_and_safari14_inset_compat():
     assert "#left {" in css and "position: relative;" in css.split("#left {")[1].split("}")[0]
     assert "@media (hover: none), (pointer: coarse) { #btn-tap.phone-only { display: inline-block; } }" in css
     assert "el.onmouseenter" not in app and "el.onmouseleave" not in app
-    assert 'e.pointerType !== "mouse"' in app
+    assert "isMouseHover(e)" in app and "Date.now() - lastTouch > 800" in app
+    assert "overscroll-behavior: contain;" in css.split("#bubble {")[1].split("}")[0]
     out = json.loads(subprocess.run(["node", "-e", TAP_BOX, str(APP)], capture_output=True, text=True, check=True).stdout)
     assert out["phoneBubble"] == [["bubble", 3, "b1"]]
     assert out["phoneSheet"] == [["sheet", 1], ["act", 3, "b1", False], ["act", 3, "b1", True]]

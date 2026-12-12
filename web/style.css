@@ -524,13 +524,13 @@ html.sheet-ui .phead { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { html.sheet-ui #right { transition: none; } }
 
 /* tap mode: a bubble with the passage's translation, right on the page */
-#bubble { position: absolute; left: 10px; right: 10px; z-index: 5; max-height: 45%; overflow: auto; padding: 10px 14px 12px;
+#bubble { position: absolute; left: 10px; right: 10px; z-index: 5; max-height: 45%; overflow: auto; overscroll-behavior: contain; padding: 10px 14px 12px;
   background: var(--paper); color: var(--ink); border: 2px solid var(--hard); border-radius: 14px; box-shadow: 4px 4px 0 var(--hard);
   overflow-wrap: break-word; overflow-wrap: anywhere; -webkit-overflow-scrolling: touch; }
 #bubble.wide { right: auto; max-height: 55%; }
-#bubble .bt { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; }
+#bubble .bt { display: flex; align-items: center; font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; }
 #bubble .bt .grow { flex: 1; }
-#bubble .bt-go { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; color: var(--ink2); margin-right: 6px; }
+#bubble .bt-go { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; color: var(--ink2); margin-right: 8px; }
 #bubble .x { border: 0; padding: 2px 6px; font-size: 16px; color: var(--ink2); }
 #bubble .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.8; margin-top: 2px; white-space: pre-wrap; }
 #bubble .ja { font-family: var(--ja); font-size: calc(13px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); white-space: pre-wrap; }

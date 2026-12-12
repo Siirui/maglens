@@ -136,14 +136,20 @@ const spreadOn = () => $("#reader").classList.contains("spread");   // what rend
 mqOn(WIDE, () => { if (S.mag && !$("#reader").hidden && S.spread === "auto") render(); });
 
 // Show 「点读」 on hybrid touch tablets (e.g. iPad with keyboard) once a touch is seen; CSS handles touch-only screens on load.
-window.addEventListener("touchstart", () => document.documentElement.classList.add("touch-ui"), { passive: true, once: true });
-let lastPtr = { type: "", at: 0 };
+// Track recent touch timestamps to guard against WebKit #214609 (iOS/iPadOS 14.x firing phantom pointerType="mouse"
+// pointerenter events immediately after touch taps).
+let lastTouch = 0, lastPtr = { type: "", at: 0 };
+const noteTouch = () => { lastTouch = Date.now(); document.documentElement.classList.add("touch-ui"); };
+window.addEventListener("touchstart", noteTouch, { passive: true, capture: true });
+window.addEventListener("touchend", noteTouch, { passive: true, capture: true });
 const notePtr = e => { if (e.pointerType) lastPtr = { type: e.pointerType, at: Date.now() }; };
 document.addEventListener("pointerdown", notePtr, true);
 document.addEventListener("pointerup", notePtr, true);
-const isTouchTap = () => (Date.now() - lastPtr.at < 1000 && lastPtr.type)
-  ? lastPtr.type !== "mouse"
-  : matchMedia("(hover: none), (pointer: coarse)").matches;
+const isMouseHover = e => e.pointerType === "mouse" && Date.now() - lastTouch > 800;
+const isTouchTap = () => Date.now() - lastTouch < 1000
+  || ((Date.now() - lastPtr.at < 1000 && lastPtr.type)
+    ? lastPtr.type !== "mouse"
+    : matchMedia("(hover: none), (pointer: coarse)").matches);
 
 // ---------------------------------------------------------------- routing
 function setTopNav(tab) {
@@ -475,11 +481,12 @@ function fitPages(anchor) {
 // A spread opens whole, whatever zoom single pages were left at; zooming into it lasts until the page is turned.
 const zoomNow = () => spreadOn() ? S.szoom || 1 : S.zoom;
 function setZoom(z, anchor) {
+  closeBubble();
   z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(z * 100) / 100));
   if (spreadOn()) S.szoom = z; else { S.zoom = z; store.set("zoom", z); }
   fitPages(anchor);
 }
-function setFit(f) { S.fit = f; store.set("fit", f); S.zoom = 1; store.set("zoom", 1); fitPages(); $("#stage").scrollTo(0, 0); }
+function setFit(f) { closeBubble(); S.fit = f; store.set("fit", f); S.zoom = 1; store.set("zoom", 1); fitPages(); $("#stage").scrollTo(0, 0); }
 $("#fit").onclick = e => { if (e.target.dataset.fit) setFit(e.target.dataset.fit); };
 $("#zoom-in").onclick = () => setZoom(zoomNow() * 1.25);
 $("#zoom-out").onclick = () => setZoom(zoomNow() / 1.25);
@@ -554,7 +561,7 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
       if (Math.hypot(dx, dy) < LOCK) return;
       // a long press before moving starts text selection, not a page turn
       g.lock = Math.abs(dx) > Math.abs(dy) && e.timeStamp - g.t < LONGPRESS ? "x" : "y";
-      if (g.lock === "x") hideHint();
+      if (g.lock === "x") { hideHint(); closeBubble(); }
     }
     if (g.lock !== "x") return;
     if (!getSelection().isCollapsed) return cancel();
@@ -817,9 +824,9 @@ function drawPanel(n, r) {
   const pk = $("#peek-text"), first = n === visiblePages()[0];
   if (first || !pk.dataset.page) { pk.textContent = peekTitle(d); pk.dataset.page = first ? n : ""; }
   sec.querySelectorAll(".blk").forEach(el => {
-    el.addEventListener("pointerenter", e => { if (e.pointerType === "mouse") activate(n, el.dataset.id, false); });
-    el.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") activate(n, null); });
-    el.onclick = () => { activate(n, el.dataset.id, false); if (spreadOn() && getSelection().isCollapsed) toBox(n, el.dataset.id); };
+    el.addEventListener("pointerenter", e => { if (isMouseHover(e)) activate(n, el.dataset.id, false); });
+    el.addEventListener("pointerleave", e => { if (isMouseHover(e)) activate(n, null); });
+    el.onclick = () => { closeBubble(); activate(n, el.dataset.id, false); if (spreadOn() && getSelection().isCollapsed) toBox(n, el.dataset.id); };
   });
 }
 
@@ -845,12 +852,12 @@ function drawBoxes(n) {
     // Only real mouse/trackpad hover previews in #pop: on iPadOS Safari, mutating DOM in hover on a
     // touch tap cancels the first click (double-tap trap) and leaves #pop stuck on screen.
     el.addEventListener("pointerenter", e => {
-      if (e.pointerType !== "mouse" || sheetOn() || $("#bubble")) return;
+      if (!isMouseHover(e) || sheetOn() || $("#bubble")) return;
       activate(n, el.dataset.id, true, true);
       showPop(n, el.dataset.id, el);
     });
     el.addEventListener("pointerleave", e => {
-      if (e.pointerType !== "mouse" || sheetOn() || $("#bubble")) return;
+      if (!isMouseHover(e) || sheetOn() || $("#bubble")) return;
       activate(n, null);
       hidePop();
     });
@@ -911,7 +918,12 @@ function showPop(n, id, el) {
 function hidePop() { const p = $("#pop"); if (p) p.hidden = true; }
 // reading the translation under a spread: a way back up to the pages, and on to the next ones
 function syncTop() { $("#totop").hidden = !(spreadOn() && $("#reader").scrollTop > $("#left").offsetHeight * 0.5); }
-$("#reader").addEventListener("scroll", () => { syncTop(); hidePop(); if ($("#bubble")) closeBubble(); }, { passive: true });
+$("#reader").addEventListener("scroll", () => {
+  syncTop(); hidePop();
+  const b = $("#bubble");
+  // Ignore tiny scroll-chaining jitter while scrolling inside #bubble (especially Safari 14 without overscroll-behavior)
+  if (b && !b._touching && Math.abs($("#reader").scrollTop - (b._rdTop || 0)) > 16) closeBubble();
+}, { passive: true });
 $("#stage").addEventListener("scroll", () => { if ($("#bubble")) closeBubble(); }, { passive: true });
 $("#totop").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
@@ -1009,9 +1021,11 @@ function showBubble(n, id, el) {
   const canToggle = jaOnly ? hasZh : hasJa;
   const toggleLabel = open => jaOnly ? (open ? "点一下收起译文" : "点一下看译文") : (open ? "点一下收起原文" : "点一下看原文");
   bub.id = "bubble";
+  bub._rdTop = $("#reader").scrollTop;
+  bub._touching = false;
   if (jaOnly) bub.classList.add("mode-ja");
   bub.innerHTML = `<div class="bt"><span>P.${n + 1}</span><span class="grow"></span>`
-    + (spreadOn() ? `<button type="button" class="bt-go">↓ 译文</button>` : "")
+    + (spreadOn() ? `<button type="button" class="bt-go">↓ ${jaOnly ? "原文" : "译文"}</button>` : "")
     + `<button type="button" class="x" aria-label="关闭">✕</button></div>`
     + (jaOnly
       ? `<div class="ja" lang="ja"></div>${hasZh ? `<div class="zh" hidden></div><div class="more">${toggleLabel(false)}</div>` : ""}`
@@ -1052,6 +1066,9 @@ function showBubble(n, id, el) {
     const below = r.bottom - L.top + 8, above = r.top - L.top - bh - 8;
     bub.style.top = (below + bh <= room ? Math.max(minTop, below) : Math.max(minTop, above)) + "px";
   }
+  bub.addEventListener("touchstart", () => { bub._touching = true; }, { passive: true });
+  bub.addEventListener("touchend", () => { setTimeout(() => { bub._touching = false; bub._rdTop = $("#reader").scrollTop; }, 120); }, { passive: true });
+  bub.addEventListener("touchcancel", () => { bub._touching = false; }, { passive: true });
   bub.querySelector(".x").onclick = e => { e.stopPropagation(); closeBubble(); };
   const goBtn = bub.querySelector(".bt-go");
   if (goBtn) goBtn.onclick = e => { e.stopPropagation(); closeBubble(); activate(n, id, false, true); toText(n, id); };
@@ -1061,11 +1078,14 @@ function showBubble(n, id, el) {
     const extra = bub.querySelector(jaOnly ? ".zh" : ".ja");
     extra.hidden = !extra.hidden;
     bub.querySelector(".more").textContent = toggleLabel(!extra.hidden);
+    // Expanding the bubble near the bottom must not push it past the visible area or under the sheet/pager
+    bub.style.top = Math.max(minTop, Math.min(parseFloat(bub.style.top) || minTop, room - bub.offsetHeight - 8)) + "px";
   };
 }
 function closeBubble() { const b = $("#bubble"); if (b) { b.remove(); activate(0, null); } }
-// tapping the page outside any passage closes the bubble (and any hover preview)
+// tapping the page (or blank area in the right panel) outside any passage closes the bubble and any hover preview
 $("#stage").addEventListener("click", e => { if (!e.target.closest(".bx")) { closeBubble(); hidePop(); } });
+$("#right").addEventListener("click", e => { if (!e.target.closest(".blk")) closeBubble(); });
 
 // ---------------------------------------------------------------- feedback (readers -> admin)
 // The draft survives page turns (the panel is rebuilt on every render), so a stray swipe loses nothing.
@@ -1426,6 +1446,7 @@ document.addEventListener("keydown", e => {
 // resizable divider
 $("#divider").onmousedown = e => {
   e.preventDefault();
+  closeBubble();
   const move = ev => { const w = Math.min(0.8, Math.max(0.3, ev.clientX / innerWidth)); $("#left").style.flex = `0 0 ${w * 100}%`; $("#right").style.flex = "1 1 0"; fitPages(); };
   const up = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
   addEventListener("mousemove", move); addEventListener("mouseup", up);
