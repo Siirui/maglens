@@ -1,14 +1,14 @@
 # MagLens 开发记录
 
-## 当前状态（2026-12-10）
+## 当前状态（2026-12-11）
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，232 个测试通过（`feat/wardrobe` 分支 292 个）（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py` 与日潮速报权限测试），pyflakes 无警告 |
-| 杂志 PDF | `~/Magazines/2026`：13 本 POPEYE（2026.12 是 11-18 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 5 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 11 本 |
-| 翻译数据 | `~/.maglens/maglens.sqlite3`：6 个系列 65 期全部翻完（2026-11-18），10,388 页里翻好 10,387 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 13 期 2,301 页；BRUTUS 17 期 2,041 页；2nd 5 期 985 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 11 期 2,700 页 |
-| 翻译花费 | Haiku，数据库里各页花费合计按标价约 $108，实际计入 Claude 订阅额度 |
-| 部署包 | `~/.maglens/dist`（65 期全部可读，4.9GB WebP + 精简数据库；日潮速报 4 期），已同步到线上（2026-11-24：按页码定对开、放宽后的 943 个跨页）；日潮速报 4 期：2026-11-21、2026-11-27、2026-12-04、2026-12-10（12-10 手动生成并同步上线：39 篇、7 栏目、69 张高清 WebP，62/62 源全通；2026-11-19 一期按用户要求下线）；11-21、11-27 两期重新配过图（第 50 条） |
+| 代码 | `~/Projects/maglens`，`main` 分支，305 个测试通过（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py`、`tests/fake_agy.py` 与日潮速报、电影衣橱权限测试），pyflakes 无警告 |
+| 杂志 PDF | `~/Magazines/2026`：14 本 POPEYE（2027.01 是 12-11 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 6 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 12 本；`Premium/` 1 本（`&Premium 2027.01`，12-11 新系列） |
+| 翻译数据 | `~/.maglens/maglens.sqlite3`：7 个系列 69 期全部翻完（2026-12-11），11,030 页里翻好 11,029 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 14 期 2,467 页；BRUTUS 17 期 2,041 页；2nd 6 期 1,119 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 12 期 2,882 页；&Premium 1 期 160 页 |
+| 翻译花费 | 前 65 期用 Haiku（按标价约 $108，计入 Claude 订阅额度）；2026-12-11 新增的 4 期（642 页）用 `agy` CLI + `gemini-4-hydrogen-medium`（计入 Antigravity 订阅额度，无额外 API 花费） |
+| 部署包 | `~/.maglens/dist`（69 期全部可读，5.15GB WebP + 精简数据库；日潮速报 4 期；电影衣橱 3 期），已同步到线上（2026-12-11：新增 4 期 2027.01 杂志，含文字框校正与 59 个新跨页）；日潮速报 4 期：2026-11-21、2026-11-27、2026-12-04、2026-12-10（12-10 手动生成并同步上线：39 篇、7 栏目、69 张高清 WebP，62/62 源全通；2026-11-19 一期按用户要求下线）；11-21、11-27 两期重新配过图（第 50 条） |
 | 线上 | 2026-12-01 起是管理页 + 一次性设密码链接 + 邀请码不限期的版本（第 53、54 条）。服务器地址等私密信息在本机的 `docs/PRIVATE.md`（已加入 .gitignore，仓库是公开的）。**https://maglens.net**（2026-11-12 上线）：阿里云吉隆坡轻量通用型，Alibaba Cloud Linux 4，`ssh admin@<服务器IP>`，同步用 `deploy/sync.sh admin@<服务器IP>`。详见 [DEPLOY.md](DEPLOY.md) 开头 |
 | 本机服务 | `python run.py --manual`（只读，不调用模型）→ http://127.0.0.1:8765/ |
 | 电影衣橱 | **2026-12-05 已合并进 main 并上线**（用户同意）；期页改成「先讲电影和人物，再看海报里的穿搭」，先只用真海报和剧照（15 张图，每套造型只出现在一张图上，17 套造型），不画手绘；电脑上海报和剧照都是左边小图、中间图、右边服装（第 59–62 条）；按设计 review 改的一轮（第 63 条）2026-12-05 也已合并上线。做一期、更新一期的流程写成了项目 skill `wardrobe-episode`，设计 review 写成了 `maglens-design-review`（第 64 条）。第二期《痴迷》（Obsession，2026）做好了，按设计 review 改过一轮，人物卡头像换成清楚的大图，书架横幅和目录卡改写副标题（第 65–68 条）；第三期《峡湾》（Fjord，2026）做好了（第 69 条）。**2026-12-07 三期都已导入正式数据并同步上线**（用户同意；第一期重导以后头像也变清楚了，第 70 条）。第二轮设计 review 的 12 条改完（第 71 条：手机上点圆点以后的顺序、‹ › 不再随图挪、「期」字黑块等）。剩下几条（剧透、副标题人名、暗剧照小图、平板人物卡、大图翻页、目录铺满、页底竖海报）和「只放主要人物、人物卡跟人数排」也做完了（第 72、73 条，《痴迷》《峡湾》各剩两个人），三轮 code review 修完，已合并进 main。**2026-12-07 三期重新导入正式数据并同步上线**（用户同意；第 71 条的 12 条一起上线，线上删掉了去掉的人物用的 8 张图）。图和考据在 `~/Projects/maglens-hand-drawn`（本机 git 仓库，没有远端；流程见那里的 `PIPELINE.md`，生图交给 agy，见 `AGY.md`），第 57、58 条 |
@@ -544,6 +544,19 @@ deploy/sync.sh ubuntu@服务器IP
    - 逐张检查 69 张配图一览表后手动换掉 6 张并重新导入：《Lightning》横须贺夹克撤掉误抓的网站披头士连载侧栏横幅、换回文章里的蓝白富士山虎纹横须贺夹克；Nigel Cabourn × Zatchels、UNDERCOVER × Cindy Sherman、LV Trainer 去掉同图裁切重复、换成同篇另一款单品图；BE-PAL Snow Peak 抓绒把误抓的黑色拉链外套换成蓝色抓绒上身图；Timberland × FRGMT 把拼接封面换成藤原浩单人像配鞋款竖图。
    - **定时任务**：实测 `scheduler.should_skip_by_interval` 确认周五 2026-12-11 09:30 至下周四均返回跳过（距 12-10 不足 4 天），只照常收集日常 RSS 候选，下周五 12-18 恢复自动出刊，无需停用 launchd。
    - **核对与上线**：本机 `run.py --manual` 在 1440 / 375 / 360 宽下 Playwright 实测 54 张页内图全部加载、0 报错、0 横向溢出；用户确认后执行 `deploy/sync.sh` 同步上线（77 个文件，服务 active，无待清理旧图）。线上 `2026-12-10/issue.json` SHA-256 与本机一致，69 张 WebP 齐全，服务日志无报错，未登录 `/api/news` 仍是 401 且带 `X-Robots-Tag: noindex, nofollow`。
+76. **批量翻译支持 `agy` CLI + 2027.01 四期新刊（含新系列 `&Premium`）上线（2026-12-11，用户要求用 Gemini Hydrogen 等又快又便宜的模型翻译新下的 4 本杂志并上线）**：
+   - **`cli_runner` 新增 `--cli agy` 后端**（`feat/agy-cli-runner` 分支，经两轮 code review 后快进合并进 `main`，默认仍是 `--cli claude`、完全向后兼容，无 API key、服务器仍只读）：
+     - 同页实测对比（`popeye2027.01` 第 36 页）：`agy --model gemini-4-hydrogen-medium` 用时 44.6s、38 块、中文编辑腔自然；`gemini-4-hydrogen-low` 虽然 26.9s 但出现坐标轴颠倒；`claude -p --model haiku` 用时 93.8s。因此默认选用 `gemini-4-hydrogen-medium`。
+     - 每次 `agy` 调用自动将 Gemini 偶尔双重转义的字面 `\\n` 还原为真换行，并在 `finally` 中串行执行 `agy conversations clean -y <id>` 清理临时会话（650+ 次调用后本机仅多 0 条残留）。
+     - `failure()` 将限额匹配同样按 `own` 门控并双端匹配、避免模型正文引用价格（如 `4290日元`）误触发全局暂停；剥离终端 `\r` / ANSI spinner 片段；拒绝空 `structured_output: {}`。新增 `tests/fake_agy.py` 和对应单测（共 305 个测试全过，pyflakes 无警告）。
+   - **新系列 `&Premium`**：`library.guess_series` 支持 `&` 开头的刊名（`&Premium 2027.01` → `&premium`）；`config.toml` 的 `[shelf.about]` 补充 `"&premium" = "关于美好日常的居家、料理和生活美学"`。
+   - **4 期 2027.01 搬入库、翻译、导出并上线**：从 `~/Downloads` 搬至 `~/Magazines/2026/` 后以 `--cli agy --model gemini-4-hydrogen-medium --concurrency 6` 一次性跑完 **642 / 642 页、0 错误，总耗时 54 分 50 秒**（Gemini 5 小时额度仅消耗约 41%）：
+     - `&Premium 2027.01`（160 页，11:50）：主题「让料理更拿手的厨房」（居家、器物），文字框校正 147 页 1,064 框，9 个跨页；
+     - `2nd2027.01`（134 页，11:36）：主题「深陷皮鞋坑与理想眼镜特集」（鞋靴、配饰、美式休闲），文字框校正 127 页 1,286 框，11 个跨页；
+     - `lightning2027.01`（182 页，14:36）：主题「户外生活指南与工程师靴」（鞋靴、美式休闲），文字框校正 176 页 1,506 框，15 个跨页；
+     - `popeye2027.01`（166 页，16:07）：主题「GIRLFRIEND 女朋友与东京约会」（吃喝、东京），文字框校正 145 页 1,386 框，24 个跨页。
+     - 四期开头的两张中文推广插页（我读网，第 1、2 页）均被 `inserted_pages` 自动跳过。
+   - **上线验证**：`deploy/sync.sh admin@<服务器IP> 2027.01` 同步 1,936 个文件（346 MB，1 分 19 秒），服务 `active`、日志无报错，线上数据库与改动代码 SHA-256 与本机一致；未登录 `/api/library` 仍是 401 且带 `X-Robots-Tag: noindex, nofollow`；游客会话下 7 个系列（含 `&premium` 介绍）和 4 期新刊均可打开、封面 WebP 返回 200、`skip: [1, 2]`、不暴露花费和模型名。
 
 ## 已知问题
 - 电影衣橱（第 71、72 条以后还在的）：目录卡的 VOL 贴纸盖住海报一角；两栏时竖版海报右边空一块（为了 ‹ › 不动，图靠左）。手机横屏、键盘操作时，点一个靠上的圆点，单品卡可能在屏幕下面（先保证圆点在屏幕里）。中文 Windows 上的标题字体没有真机看过；iOS 15.4 以前（不认识 `:focus-visible`）用外接键盘、网又慢时，焦点可能停在还没显示的圆点上（第三轮 code review 提的，只差图下载完的那一会儿，没改）。阅读页的译文标题（`.t-title .zh`，700 粗）在没有宋体以外衬线字的 Windows 上还是宋体模拟加粗，这一轮没动阅读页，要改得单页、跨页两种布局都看。
