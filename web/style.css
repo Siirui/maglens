@@ -204,7 +204,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 #left { flex: 1 1 58%; display: flex; flex-direction: column; background: var(--stage); min-width: 0; position: relative; }
 #divider { width: 5px; cursor: col-resize; background: var(--line); }
 #right { flex: 1 1 42%; overflow: auto; background: var(--paper); min-width: 280px; }
-#stage { flex: 1; overflow: auto; min-height: 0; display: flex; padding: 16px; overscroll-behavior: contain; touch-action: manipulation; }
+#stage { flex: 1; overflow: auto; min-height: 0; display: flex; padding: 16px; overscroll-behavior: contain; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 #pages { display: flex; gap: 0; margin: auto; flex: none; }
 .pg { position: relative; flex: none; box-shadow: var(--page-shadow); background: #fff; }
 .pg img { height: 100%; width: 100%; display: block; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
@@ -216,7 +216,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none;
   background-image: var(--wm); background-size: 50% auto; background-repeat: repeat; opacity: .07; }
 .bx { position: absolute; border: 1.5px solid transparent; border-radius: 2px; cursor: pointer; touch-action: manipulation;
-  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: background .12s; }
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; transition: background .12s; }
 .showboxes .bx { border-color: rgba(210, 69, 45, .55); }
 .tap-hint .bx { animation: tap-hint .9s ease-out; }
 @keyframes tap-hint { 0% { background: var(--hl); border-color: var(--hl-line); } 100% { background: transparent; border-color: transparent; } }
@@ -233,7 +233,7 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 #pager > * + * { margin-left: 8px; }
 #pager .grow { flex: 1; margin-left: 0; }
 #pager button { color: #ddd; border-color: #555; touch-action: manipulation; }
-#pager .seg { border-color: #555; }
+#pager .seg { border-color: #555; flex: none; }
 #pager .seg button { font-size: 12px; padding: 3px 8px; }
 #pager button.on { background: #ddd; color: #222; border-color: #ddd; }
 #pager .zoom { display: inline-flex; }
@@ -241,12 +241,21 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 #zoom-reset { min-width: 54px; font-variant-numeric: tabular-nums; }
 #stage.pannable { cursor: grab; }
 #stage.panning { cursor: grabbing; }
+/* Side-by-side single page below 1120px (e.g. iPad landscape 1024/1080, iPad Pro 12.9" portrait): #left is ~591px
+   wide, so wrap #fit onto its own row instead of crushing 「铺满」/「适应高度」 inside overflow:hidden. */
+@media (max-width: 1120px) and (min-height: 501px) {
+  #reader:not(.spread) #pager { flex-wrap: wrap; }
+  #reader:not(.spread) #pager .grow { display: none; }
+  #reader:not(.spread) #pager > .toc-btn { margin-left: 0; }
+  #reader:not(.spread) #pager > #fit { order: 10; flex: 1 0 100%; display: flex; margin: 6px 0 0; }
+  #reader:not(.spread) #pager > #fit button { flex: 1; }
+}
 @media (max-width: 900px) { #pager .seg button { padding: 3px 5px; } #pager .grow { display: none; } }
 #pagetotal { white-space: nowrap; }
 #pageinput { width: 52px; text-align: center; background: #3a3733; border: 1px solid #555; color: #eee; border-radius: 4px; padding: 3px; }
 #thumbs { display: flex; overflow-x: auto; padding: 0 12px 10px; }
 #thumbs > * + * { margin-left: 6px; }
-#thumbs img { height: 64px; opacity: .55; cursor: pointer; border: 2px solid transparent; flex: none; background: #fff; }
+#thumbs img { height: 64px; object-fit: contain; opacity: .55; cursor: pointer; border: 2px solid transparent; flex: none; background: #fff; }
 #thumbs img.cur { opacity: 1; border-color: var(--accent); }
 #thumbs img.done { opacity: .85; }
 
@@ -278,9 +287,9 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
   font-size: 13px; line-height: 1.4; padding: 5px 12px; touch-action: manipulation; }
 #totop button:active { transform: translate(2px, 2px); box-shadow: none; }
 #pop { position: fixed; z-index: 8; width: min(400px, calc(100vw - 24px)); max-height: 60vh; overflow: hidden;
-  background: var(--paper); color: var(--ink); border: 2px solid var(--hard); box-shadow: 4px 4px 0 var(--hard);
+  background: var(--paper); color: var(--ink); border: 2px solid var(--w-edge); box-shadow: 4px 4px 0 var(--hard);
   border-radius: 4px; padding: 10px 14px 12px; pointer-events: none; }
-#pop .pt { font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; margin-bottom: 2px; }
+#pop .pt { font-size: 11px; font-weight: 700; color: var(--ink2); letter-spacing: .06em; margin-bottom: 2px; }
 #pop .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.8; white-space: pre-wrap; }
 #pop .zh + .zh { margin-top: 10px; }
 #pop .ja { font-family: var(--ja); font-size: calc(13px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); margin: 6px 0 10px; padding-top: 6px;
@@ -306,7 +315,7 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 .blk .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.85; white-space: pre-wrap; }
 .blk .ja { font-family: var(--ja); font-size: calc(13.5px * var(--fs, 1)); line-height: 1.8; color: var(--ink2); white-space: pre-wrap; }
 .mode-bi .blk .ja { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--line); }
-.mode-zh .blk .ja, .mode-ja .blk .zh { display: none; }
+.mode-zh .blk .ja, .mode-ja .blk.has-ja .zh { display: none; }
 .mode-ja .blk .ja { color: var(--ink); font-size: calc(15px * var(--fs, 1)); }
 .blk .note { font-size: calc(12.5px * var(--fs, 1)); color: var(--ink2); margin-top: 4px; }
 #tocdlg { width: min(520px, 92vw); }
@@ -546,10 +555,10 @@ html.sheet-ui .phead { margin-top: 0; }
 
 /* tap mode: a bubble with the passage's translation, right on the page */
 #bubble { position: absolute; left: 10px; right: 10px; z-index: 7; max-height: 45%; overflow: auto; overscroll-behavior: contain; padding: 10px 14px 12px;
-  background: var(--paper); color: var(--ink); border: 2px solid var(--hard); border-radius: 14px; box-shadow: 4px 4px 0 var(--hard);
+  background: var(--paper); color: var(--ink); border: 2px solid var(--w-edge); border-radius: 14px; box-shadow: 4px 4px 0 var(--hard);
   overflow-wrap: break-word; overflow-wrap: anywhere; -webkit-overflow-scrolling: touch; touch-action: manipulation; }
 #bubble.wide { right: auto; max-height: 55%; }
-#bubble .bt { display: flex; align-items: center; font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; }
+#bubble .bt { display: flex; align-items: center; font-size: 11px; font-weight: 700; color: var(--ink2); letter-spacing: .06em; }
 #bubble .bt .grow { flex: 1; }
 #bubble .bt-go { position: relative; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; min-height: 28px; font-size: 12px; font-weight: 600; color: var(--ink2); margin-right: 12px; touch-action: manipulation; }
 #bubble .x { position: relative; border: 0; padding: 4px 8px; min-width: 30px; min-height: 28px; font-size: 16px; line-height: 1; color: var(--ink2); touch-action: manipulation; }
@@ -560,7 +569,7 @@ html.sheet-ui .phead { margin-top: 0; }
 #bubble.mode-ja .zh { color: var(--ink2); font-size: calc(14px * var(--fs, 1)); margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
 #bubble .note { font-size: calc(12.5px * var(--fs, 1)); color: var(--ink2); margin-top: 6px; }
 #bubble .note::before { content: "译注 · "; color: var(--accent); }
-#bubble .more { margin-top: 6px; font-size: 11.5px; color: var(--ink3); }
+#bubble .more { margin-top: 6px; font-size: 11.5px; color: var(--ink2); }
 
 /* landscape phones: side by side, but the strip of thumbnails and fit/zoom controls would eat half the height */
 @media (max-height: 500px) and (orientation: landscape) {

@@ -735,8 +735,16 @@ function prefetchAhead(vis) {
   }
 }
 
+function centerThumb() {
+  const cur = $("#thumbs img.cur"), th = $("#thumbs");
+  if (cur && th && th.clientWidth) {
+    const left = Math.max(0, cur.offsetLeft - (th.clientWidth - cur.offsetWidth) / 2);
+    if (th.scrollTo) th.scrollTo({ left }); else th.scrollLeft = left;
+  }
+}
 function render() {
   const vis = visiblePages(), wide = spreadLayout(vis);
+  clearTimeout(sheetActTimer);
   closeBubble(); hidePop();
   $("#reader").classList.toggle("spread", wide);
   if (S.szoomOf !== vis.join()) { S.szoomOf = vis.join(); S.szoom = 1; }
@@ -763,11 +771,7 @@ function render() {
   document.querySelectorAll("#thumbs img").forEach(t => {
     t.classList.toggle("cur", vis.includes(+t.dataset.page));
   });
-  const cur = $("#thumbs img.cur"), th = $("#thumbs");
-  if (cur && th && th.clientWidth) {
-    const left = Math.max(0, cur.offsetLeft - (th.clientWidth - cur.offsetWidth) / 2);
-    if (th.scrollTo) th.scrollTo({ left }); else th.scrollLeft = left;
-  }
+  centerThumb();
   // right
   // right: the translation. Under a spread: each page's under that page.
   $("#panel").innerHTML = vis.map(n => `<div class="psec${wide ? (n === order[0] ? " at-l" : " at-r") : ""}" data-page="${n}"></div>`).join("") + feedbackForm();
@@ -847,13 +851,16 @@ const showJa = b => !!b.ja && squash(b.ja) !== squash(b.zh);       // Japanese w
 
 function drawPanel(n, r) {
   const d = r.data, sec = $(`.psec[data-page="${n}"]`);
-  const blocks = d.blocks.filter(b => !trivial(b)).map(b => `
-    <div class="blk t-${b.type}" data-id="${b.id}" data-page="${n}">
+  const blocks = d.blocks.filter(b => !trivial(b)).map(b => {
+    const ja = showJa(b);
+    return `
+    <div class="blk t-${b.type}${ja ? " has-ja" : ""}" data-id="${b.id}" data-page="${n}">
       <div class="tag">${TYPE_LABEL[b.type] || b.type}${b.supplement ? `<span class="sup">补漏</span>` : ""}</div>
       <div class="zh">${txt(b.zh)}</div>
-      ${showJa(b) ? `<div class="ja" lang="ja">${txt(b.ja)}</div>` : ""}
+      ${ja ? `<div class="ja" lang="ja">${txt(b.ja)}</div>` : ""}
       ${showNote(b.note) ? `<div class="note">${txt(b.note)}</div>` : ""}
-    </div>`).join("");
+    </div>`;
+  }).join("");
   // readers only get the AI page summary when the page has no text of its own (e.g. a photo page)
   const hasText = d.blocks.some(readable);
   sec.innerHTML = head(n, d, r) + (d.page_summary && (isAdmin() || !hasText) ? `<div class="summary">${esc(d.page_summary)}</div>` : "") +
@@ -912,7 +919,7 @@ function scrollToY(el, top, smooth = true) {
 function scrollChildIntoView(box, child, pad = 10, smooth = true) {
   const r = child.getBoundingClientRect(), b = box.getBoundingClientRect();
   if (r.top >= b.top + pad && r.bottom <= b.bottom - pad) return;
-  const dy = r.top < b.top + pad ? r.top - b.top - pad : r.bottom - b.bottom + pad;
+  const dy = (r.top < b.top + pad || r.height > b.height - pad * 2) ? r.top - b.top - pad : r.bottom - b.bottom + pad;
   scrollToY(box, box.scrollTop + dy, smooth);
 }
 
@@ -976,7 +983,10 @@ $("#reader").addEventListener("scroll", () => {
   if (b && !b._touching && Date.now() - (b._scrolledAt || 0) > 650
       && Math.abs($("#reader").scrollTop - (b._rdTop || 0)) > 24) closeBubble();
 }, { passive: true });
-$("#stage").addEventListener("scroll", () => { if ($("#bubble")) closeBubble(); }, { passive: true });
+$("#stage").addEventListener("scroll", () => {
+  const b = $("#bubble"), st = $("#stage");
+  if (b && (Math.abs(st.scrollTop - (b._stTop || 0)) > 8 || Math.abs(st.scrollLeft - (b._stLeft || 0)) > 8)) closeBubble();
+}, { passive: true });
 $("#totop").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.go) $(b.dataset.go === "prev" ? "#prev" : "#next").click();
@@ -997,6 +1007,7 @@ function setSheet(n, remember = true) {
   $("#reader").style.setProperty("--peek", L[0] + "px");
   $("#right").style.height = L[n] + "px";
 }
+let tapHintTimer = 0, sheetActTimer = 0;
 function applyLayout() {
   const on = sheetOn();
   const prev = document.documentElement.classList.contains("sheet-ui");
@@ -1006,6 +1017,7 @@ function applyLayout() {
   else { $("#right").style.height = ""; $("#reader").style.removeProperty("--peek"); }
   if (on !== prev && S.mag && !$("#reader").hidden && S.spread === "all") render();
   else fitPages();
+  if (!on && prev && S.mag && !$("#reader").hidden) centerThumb();
   if (S.mag && document.activeElement?.id !== "magsel") fillMagSelect();  // short issue labels on phones
 }
 mqOn(SHEET.mq, applyLayout);
@@ -1045,7 +1057,6 @@ function peekTitle(d) {
   const b = ["title", "heading", "lead"].map(t => ok.find(x => x.type === t)).find(Boolean) || ok[0];
   return b ? b.zh.replace(/\s+/g, " ").trim() : "这一页没有文字";
 }
-let tapHintTimer = 0;
 function pulseBoxes() {
   const pgs = $("#pages");
   if (!pgs) return;
@@ -1057,12 +1068,16 @@ function pulseBoxes() {
 }
 function tapBox(n, id, el) {
   if (S.selecting) return;
+  clearTimeout(sheetActTimer);
   if (sheetOn()) {
     if (S.tap === "bubble") return showBubble(n, id, el);
     const raise = SHEET.lvl === 0;
     if (raise) setSheet(1);
     activate(n, id, false, true);
-    setTimeout(() => activate(n, id, true, true), raise ? 300 : 0);  // after the sheet has grown
+    sheetActTimer = setTimeout(() => {
+      if (sheetOn() && S.tap !== "bubble" && !$("#bubble") && (typeof visiblePages !== "function" || visiblePages().includes(n)))
+        activate(n, id, true, true);
+    }, raise ? 300 : 0);  // after the sheet has grown
     return;
   }
   // Wide layout (desktop / iPad landscape / large iPad portrait): open #bubble when 「点读」 is on
@@ -1154,12 +1169,14 @@ function showBubble(n, id, el) {
   bub.id = "bubble";
   bub._anchor = el;
   bub._rdTop = $("#reader").scrollTop;
+  bub._stTop = $("#stage").scrollTop;
+  bub._stLeft = $("#stage").scrollLeft;
   bub._touching = false;
   bub._scrolledAt = 0;
   bub._touchTimer = 0;
   if (jaOnly) bub.classList.add("mode-ja");
   bub.innerHTML = `<div class="bt"><span>P.${n + 1}</span><span class="grow"></span>`
-    + (spreadOn() ? `<button type="button" class="bt-go">↓ ${jaOnly ? "原文" : "译文"}</button>` : "")
+    + (spreadOn() ? `<button type="button" class="bt-go">↓ ${S.mode === "ja" ? "原文" : "译文"}</button>` : "")
     + `<button type="button" class="x" aria-label="关闭">✕</button></div>`
     + (jaOnly
       ? `<div class="ja" lang="ja"></div>${hasZh ? `<div class="zh" hidden></div><div class="more">${toggleLabel(false)}</div>` : ""}`
@@ -1172,27 +1189,29 @@ function showBubble(n, id, el) {
   positionBubble(bub, el);
 
   // Stop Safari 14-15 (no overscroll-behavior) scroll-chaining into #reader while keeping taps clickable
-  let startY = 0, lastY = 0;
-  const markBubTouch = () => { clearTimeout(bub._touchTimer); bub._touching = true; bub._scrolledAt = Date.now(); };
+  let startY = 0, lastY = 0, dragged = false;
+  const markBubScroll = () => { dragged = true; clearTimeout(bub._touchTimer); bub._touching = true; bub._scrolledAt = Date.now(); };
   const releaseBubTouch = () => {
+    if (!dragged) return;
+    dragged = false;
     clearTimeout(bub._touchTimer);
     bub._touchTimer = setTimeout(() => { bub._touching = false; bub._rdTop = $("#reader").scrollTop; }, 600);
   };
   bub.addEventListener("touchstart", e => {
-    markBubTouch();
+    dragged = false;
     if (e.touches.length === 1) startY = lastY = e.touches[0].clientY;
   }, { passive: true });
   bub.addEventListener("touchmove", e => {
     if (e.touches.length !== 1) return;
-    markBubTouch();
     const y = e.touches[0].clientY, dy = y - lastY;
     lastY = y;
-    // Wait until a real vertical drag (>6px) before preventDefault so slight finger jitter never suppresses click
+    // Wait until a real vertical drag (>6px) so plain taps stay clickable and never block #reader scroll-to-close
     if (Math.abs(y - startY) <= 6) return;
+    markBubScroll();
     const canScroll = bub.scrollHeight > bub.clientHeight + 1;
     const atTop = bub.scrollTop <= 0 && dy > 0;
     const atBot = bub.scrollTop + bub.clientHeight >= bub.scrollHeight - 1 && dy < 0;
-    if (((!canScroll && !pinched()) || (canScroll && (atTop || atBot))) && e.cancelable) e.preventDefault();
+    if (!pinched() && (!canScroll || atTop || atBot) && e.cancelable) e.preventDefault();
   }, { passive: false });
   bub.addEventListener("scroll", () => { bub._scrolledAt = Date.now(); bub._rdTop = $("#reader").scrollTop; }, { passive: true });
   bub.addEventListener("touchend", releaseBubTouch, { passive: true });
@@ -1209,14 +1228,18 @@ function showBubble(n, id, el) {
     positionBubble(bub, el, true);
   };
 }
-function closeBubble() { const b = $("#bubble"); if (b) { clearTimeout(b._touchTimer); b.remove(); activate(0, null); } }
-function nearestBox(pg, x, y, maxDist) {
+function closeBubble() { clearTimeout(sheetActTimer); const b = $("#bubble"); if (b) { clearTimeout(b._touchTimer); b.remove(); activate(0, null); } }
+function nearestBox(pg, x, y, maxDist, clip) {
   let best = null, bestD = maxDist;
   for (const bx of pg.querySelectorAll(".bx")) {
     const r = bx.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) continue;
-    const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
-    const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    const l = clip ? Math.max(r.left, clip.left) : r.left;
+    const t = clip ? Math.max(r.top, clip.top) : r.top;
+    const ri = clip ? Math.min(r.right, clip.right) : r.right;
+    const bo = clip ? Math.min(r.bottom, clip.bottom) : r.bottom;
+    if (ri <= l || bo <= t) continue;
+    const dx = x < l ? l - x : x > ri ? x - ri : 0;
+    const dy = y < t ? t - y : y > bo ? y - bo : 0;
     const d = Math.hypot(dx, dy);
     if (d < bestD) { bestD = d; best = bx; }
   }
@@ -1237,7 +1260,10 @@ $("#stage").addEventListener("click", e => {
     const pg = e.target.closest(".pg");
     if (pg) {
       const scale = window.visualViewport?.scale || 1;
-      const near = nearestBox(pg, e.clientX, e.clientY, 18 / scale);
+      const stR = $("#stage").getBoundingClientRect(), pgsR = $("#pages").getBoundingClientRect();
+      const clip = { left: Math.max(stR.left, pgsR.left), top: Math.max(stR.top, pgsR.top),
+                     right: Math.min(stR.right, pgsR.right), bottom: Math.min(stR.bottom, pgsR.bottom) };
+      const near = nearestBox(pg, e.clientX, e.clientY, 18 / scale, clip);
       if (near) { tapBox(+pg.dataset.page, near.dataset.id, near); return; }
       const sec = $(`.psec[data-page="${pg.dataset.page}"]`);
       if (((S.tap === "bubble" && tapUiOn()) || spreadOn()) && !S.data[+pg.dataset.page]
@@ -1563,9 +1589,9 @@ function bindSelect(pg) {
 
 // ---------------------------------------------------------------- thumbs
 function buildThumbs() {
-  const st = S.mag.statuses || {};
+  const st = S.mag.statuses || {}, tw = Math.max(32, Math.round(64 * (S.mag.aspect || 0.75)));
   $("#thumbs").innerHTML = S.order.map(i =>
-    `<img loading="lazy" data-page="${i}" class="${st[i] === "done" ? "done" : ""}" src="/api/mag/${S.mag.id}/page/${i}.png?w=360" title="P.${i + 1}">`).join("");
+    `<img loading="lazy" width="${tw}" height="64" data-page="${i}" class="${st[i] === "done" ? "done" : ""}" src="/api/mag/${S.mag.id}/page/${i}.png?w=360" title="P.${i + 1}">`).join("");
   $("#thumbs").onclick = e => { const p = e.target.dataset?.page; if (p) location.hash = `#/m/${S.mag.id}/${+p + 1}`; };
 }
 const markThumb = n => $(`#thumbs img[data-page="${n}"]`)?.classList.add("done");

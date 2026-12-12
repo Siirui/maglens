@@ -673,25 +673,51 @@ var S = { selecting: false, tap: "sheet" };
 var SHEET = { lvl: 0 };
 var _sheet = false, _spread = false, _touch = false, _tapUi = false;
 var sheetOn = () => _sheet, spreadOn = () => _spread, isTouchTap = () => _touch, tapUiOn = () => _tapUi;
+var $ = () => null;
 var log = [];
+var sheetActTimer = 0;
 function showBubble(n, id) { log.push(["bubble", n, id]); }
 function closeBubble() { log.push(["close"]); }
 function setSheet(l) { SHEET.lvl = l; log.push(["sheet", l]); }
 function activate(n, id, sc) { log.push(["act", n, id, sc]); }
 function toText(n, id) { log.push(["toText", n, id]); }
-var setTimeout = fn => fn();
+var _timers = new Map(), _tid = 1;
+var setTimeout = fn => { const id = _tid++; _timers.set(id, fn); return id; };
+var clearTimeout = id => _timers.delete(id);
+const flushTimers = () => { for (const [id, fn] of [..._timers]) { _timers.delete(id); fn(); } };
 eval(src.match(/function tapBox\([\s\S]*?\n\}\n/)[0]);
 eval(src.match(/function nearestBox\([\s\S]*?\n\}\n/)[0]);
+eval(src.match(/function scrollToY\([\s\S]*?\n\}\n/)[0]);
+eval(src.match(/function scrollChildIntoView\([\s\S]*?\n\}\n/)[0]);
 const run = (sheet, spread, touch, tap, lvl = 0, tapUi = touch || sheet) => {
-  log = []; _sheet = sheet; _spread = spread; _touch = touch; _tapUi = tapUi; S.tap = tap; SHEET.lvl = lvl;
+  log = []; _timers.clear(); _sheet = sheet; _spread = spread; _touch = touch; _tapUi = tapUi; S.tap = tap; SHEET.lvl = lvl;
   tapBox(3, "b1", {});
+  flushTimers();
   return log;
 };
-// Test nearestBox hit-slop against a tiny 6px-tall caption box and an adjacent larger box
+// Test rapid double tap in sheet mode cancels first 300ms timer
+const rapidSheet = (() => {
+  log = []; _timers.clear(); _sheet = true; _spread = false; _touch = true; _tapUi = true; S.tap = "sheet"; SHEET.lvl = 0;
+  tapBox(3, "b0", {});
+  tapBox(3, "b1", {});
+  flushTimers();
+  return log;
+})();
+// Test nearestBox hit-slop (including clipping out off-screen/trimmed boxes)
 const mkBx = (id, l, t, r, b) => ({ dataset: { id }, getBoundingClientRect: () => ({ left: l, top: t, right: r, bottom: b, width: r - l, height: b - t }) });
-const pg = { querySelectorAll: () => [mkBx("tiny", 100, 100, 160, 106), mkBx("far", 100, 150, 200, 180), mkBx("zero", 120, 108, 120, 108)] };
-const nearHit = nearestBox(pg, 130, 115, 18)?.dataset.id || null;
-const nearMiss = nearestBox(pg, 130, 130, 18)?.dataset.id || null;
+const pg = { querySelectorAll: () => [mkBx("tiny", 100, 100, 160, 106), mkBx("far", 100, 150, 200, 180), mkBx("zero", 120, 108, 120, 108), mkBx("clipped", 100, 586, 200, 598)] };
+const clip = { left: 0, top: 48, right: 400, bottom: 582 };
+const nearHit = nearestBox(pg, 130, 115, 18, clip)?.dataset.id || null;
+const nearMiss = nearestBox(pg, 130, 130, 18, clip)?.dataset.id || null;
+const nearClipped = nearestBox(pg, 150, 578, 18, clip)?.dataset.id || null;
+// Test scrollChildIntoView keeps the TOP of tall blocks (> container height) in view
+const tallScroll = (() => {
+  let scrolledTo = null;
+  const box = { scrollTop: 0, getBoundingClientRect: () => ({ top: 48, bottom: 768, height: 720 }), scrollTo({ top }) { scrolledTo = top; } };
+  const tallChild = { getBoundingClientRect: () => ({ top: 290, bottom: 2008, height: 1718 }) };
+  scrollChildIntoView(box, tallChild, 10, true);
+  return scrolledTo;
+})();
 // Test visiblePages enforces single page under sheetOn() even when S.spread === "all"
 var WIDE = { matches: false };
 var S2 = { page: 2, spread: "all", mag: { pages: 8, skip: [], spreads: null } };
@@ -786,7 +812,7 @@ console.log(JSON.stringify({
   ipadHybridSpreadTrackpadBubble: run(false, true, false, "bubble", 0, true),
   desktopSpreadMouse: run(false, true, false, "bubble", 0, false),
   desktopSingleMouse: run(false, false, false, "bubble", 0, false),
-  nearHit, nearMiss, vpOut, posCases, ptrCases,
+  nearHit, nearMiss, nearClipped, rapidSheet, tallScroll, vpOut, posCases, ptrCases,
 }));
 """
 
@@ -806,6 +832,11 @@ def test_ipad_tap_to_read_and_safari14_inset_compat():
     assert "@media (hover: none), (pointer: coarse) { #btn-tap.phone-only { display: inline-block; } }" in css
     assert "html.sheet-ui #divider, html.sheet-ui #pager, html.sheet-ui #thumbs, html.sheet-ui #btn-spread { display: none; }" in css
     assert "html.sheet-ui #stage, html.sheet-ui #stage .bx, html.sheet-ui #panel { touch-action: manipulation; touch-action: pan-y pinch-zoom;" in css
+    assert "#pager .seg { border-color: #555; flex: none; }" in css
+    assert "@media (max-width: 1120px) and (min-height: 501px)" in css
+    assert "border: 2px solid var(--w-edge);" in css.split("#bubble {")[1].split("}")[0]
+    assert "border: 2px solid var(--w-edge);" in css.split("#pop {")[1].split("}")[0]
+    assert ".mode-zh .blk .ja, .mode-ja .blk.has-ja .zh { display: none; }" in css
     assert "el.onmouseenter" not in app and "el.onmouseleave" not in app
     assert "isMouseHover(e)" in app and "Date.now() - lastTouch > 800" in app
     assert "blk.scrollIntoView(" not in app and "cur.scrollIntoView(" not in app
@@ -825,7 +856,9 @@ def test_ipad_tap_to_read_and_safari14_inset_compat():
     assert out["ipadHybridSpreadTrackpadBubble"] == [["bubble", 3, "b1"]]
     assert out["desktopSpreadMouse"] == [["close"], ["act", 3, "b1", True], ["toText", 3, "b1"]]
     assert out["desktopSingleMouse"] == [["close"], ["act", 3, "b1", True]]
-    assert out["nearHit"] == "tiny" and out["nearMiss"] is None
+    assert out["nearHit"] == "tiny" and out["nearMiss"] is None and out["nearClipped"] is None
+    assert out["rapidSheet"] == [["sheet", 1], ["act", 3, "b0", False], ["act", 3, "b1", False], ["act", 3, "b1", True]]
+    assert out["tallScroll"] == 232  # aligns top (290 - 48 - 10), never bottom (1250)
     assert out["vpOut"] == {"portrait": [2], "landscape": [1, 2]}
     pc = out["posCases"]
     assert 180 <= pc["iphone2x"]["absL"] and pc["iphone2x"]["absR"] <= 367.5
