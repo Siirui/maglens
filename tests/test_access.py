@@ -203,6 +203,21 @@ def test_front_end_files_revalidate_after_a_deploy(libdir, tmp_path):
     for path in ("/login.html", "/login.js"):                  # the login page too, for everyone
         assert anon.get(path).headers["cache-control"] == "no-cache", path
     assert "no-cache" not in reader.get("/api/library").headers.get("cache-control", "")  # api untouched
+    # HTML shells inject per-content ?v=<8hex> query strings so Safari / PWA tabs never mix stale JS/CSS
+    for path in ("/", "/index.html"):
+        body = reader.get(path).text
+        m_css = re.search(r'href="(style\.css\?v=[0-9a-f]{8})"', body)
+        m_js = re.search(r'src="(app\.js\?v=[0-9a-f]{8})"', body)
+        assert m_css and m_js, path
+        assert reader.get("/" + m_css.group(1)).status_code == 200
+        assert reader.get("/" + m_js.group(1)).status_code == 200
+        assert anon.get("/" + m_js.group(1), follow_redirects=False).status_code == 303
+        head = reader.head(path)
+        assert head.status_code == 200 and head.text == "" and int(head.headers["content-length"]) > 100
+    login_body = anon.get("/login.html").text
+    assert re.search(r'href="style\.css\?v=[0-9a-f]{8}"', login_body)
+    assert re.search(r'src="login\.js\?v=[0-9a-f]{8}"', login_body)
+    assert anon.head("/login.html").status_code == 200 and anon.head("/login.html").text == ""
 
 
 def test_home_screen_files_are_public(libdir, tmp_path):

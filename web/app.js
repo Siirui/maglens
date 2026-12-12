@@ -68,7 +68,7 @@ const S = {
   // (the setting this replaces was on or off: on meant always)
   spread: ["auto", "all", "off"].includes(store.get("spreads")) ? store.get("spreads") : store.get("spread", false) === true ? "all" : "auto",
   rtl: store.get("rtl", false),  // page-turn direction; default is how Chinese books turn (next = →)
-  boxes: false, selecting: false, data: {}, polls: {},
+  boxes: false, selecting: false, data: {}, resp: {}, polls: {},
   fit: store.get("fit", "page"), zoom: store.get("zoom", 1),
   tap: store.get("tap", "sheet"),  // phones: "sheet" (tap a passage -> the sheet scrolls to it) or "bubble"
 };
@@ -137,19 +137,31 @@ mqOn(WIDE, () => { if (S.mag && !$("#reader").hidden && S.spread === "auto") ren
 
 // Show 「点读」 on hybrid touch tablets (e.g. iPad with keyboard) once a touch is seen; CSS handles touch-only screens on load.
 // Track recent touch timestamps to guard against WebKit #214609 (iOS/iPadOS 14.x firing phantom pointerType="mouse"
-// pointerenter events immediately after touch taps).
+// pointerenter/pointerdown events immediately after touch taps).
 let lastTouch = 0, lastPtr = { type: "", at: 0 };
 const noteTouch = () => { lastTouch = Date.now(); document.documentElement.classList.add("touch-ui"); };
 window.addEventListener("touchstart", noteTouch, { passive: true, capture: true });
 window.addEventListener("touchend", noteTouch, { passive: true, capture: true });
-const notePtr = e => { if (e.pointerType) lastPtr = { type: e.pointerType, at: Date.now() }; };
+const notePtr = e => {
+  if (!e.pointerType) return;
+  const now = Date.now();
+  // WebKit #214609: ignore phantom "mouse" pointer events synthesized right after a real touch
+  if (e.pointerType === "mouse" && now - lastTouch < 800) return;
+  lastPtr = { type: e.pointerType, at: now };
+};
 document.addEventListener("pointerdown", notePtr, true);
 document.addEventListener("pointerup", notePtr, true);
 const isMouseHover = e => e.pointerType === "mouse" && Date.now() - lastTouch > 800;
-const isTouchTap = () => Date.now() - lastTouch < 1000
-  || ((Date.now() - lastPtr.at < 1000 && lastPtr.type)
-    ? lastPtr.type !== "mouse"
-    : matchMedia("(hover: none), (pointer: coarse)").matches);
+const tapUiOn = () => sheetOn() || document.documentElement.classList.contains("touch-ui")
+  || matchMedia("(hover: none), (pointer: coarse)").matches;
+const isTouchTap = () => {
+  const now = Date.now();
+  const hasTouch = now - lastTouch < 1000;
+  const hasPtr = now - lastPtr.at < 1000 && !!lastPtr.type;
+  if (hasPtr && (!hasTouch || lastPtr.at > lastTouch)) return lastPtr.type !== "mouse";
+  if (hasTouch) return true;
+  return matchMedia("(hover: none), (pointer: coarse)").matches;
+};
 
 // ---------------------------------------------------------------- routing
 function setTopNav(tab) {
@@ -418,7 +430,7 @@ async function openReader(id, page) {
   setTopNav("");
   closeNewsLightbox();
   if (!S.mag || S.mag.id !== id) {
-    S.mag = await api(`/api/mag/${id}`); S.data = {};
+    S.mag = await api(`/api/mag/${id}`); S.data = {}; S.resp = {};
     track("open", { mag: id });
     FB.draft = "";  // a draft belongs to the magazine it was written in
     setOrder();
@@ -501,19 +513,22 @@ $("#stage").addEventListener("wheel", e => {
 // swipe left/right to turn pages (touch), unless zoomed in far enough to pan
 const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a pinch-zoomed page
 {
-  // desktop / landscape: the original quick-swipe on the page area
+  // desktop / landscape: the original quick-swipe on the page area (excluding screen edges for Safari back/forward)
   let t0 = null;
   $("#stage").addEventListener("touchstart", e => {
-    t0 = !sheetOn() && e.touches.length === 1 && !pinched() && !$("#stage").classList.contains("pannable") && !S.selecting
-      ? { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now() } : null;
+    const x = e.touches[0]?.clientX ?? 0;
+    t0 = !sheetOn() && e.touches.length === 1 && !pinched() && !$("#stage").classList.contains("pannable")
+      && !S.selecting && x >= 16 && x <= innerWidth - 16
+      ? { x, y: e.touches[0].clientY, t: Date.now() } : null;
   }, { passive: true });
   $("#stage").addEventListener("touchend", e => {
-    if (!t0) return;
+    if (!t0 || !e.changedTouches.length) return;
     const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y;
     if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy) && Date.now() - t0.t < 800)
       go(dx > 0 ? (S.rtl ? 1 : -1) : (S.rtl ? -1 : 1), "swipe");   // same as ←/→
     t0 = null;
   }, { passive: true });
+  $("#stage").addEventListener("touchcancel", () => { t0 = null; }, { passive: true });
 }
 // Phones (sheet UI): drag the page like a sheet of paper, on the page area and on the translation sheet.
 // CSS gives both areas `touch-action: pan-y pinch-zoom`, so vertical scrolling and pinch-zoom stay native
@@ -661,8 +676,18 @@ $("#stage").addEventListener("mousedown", e => {
   const up = () => { st.classList.remove("panning"); removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
   addEventListener("mousemove", move); addEventListener("mouseup", up);
 });
-// refit whenever the stage changes size (window resize, divider drag, progress strip appearing)
-new ResizeObserver(() => fitPages()).observe($("#stage"));
+// refit whenever the stage changes size (window resize, divider drag, rotation, progress strip appearing)
+{
+  let sw = 0, sh = 0;
+  new ResizeObserver(entries => {
+    const r = entries[0]?.contentRect;
+    if (r && (Math.abs(r.width - sw) > 1 || Math.abs(r.height - sh) > 1)) {
+      if (sw && sh) closeBubble();
+      sw = r.width; sh = r.height;
+    }
+    fitPages();
+  }).observe($("#stage"));
+}
 // Reading order = every page except promo pages a PDF distributor slipped in (server: `skip`).
 // Spreads are paired along this order, so left/right pages still line up after an inserted page.
 function setOrder() {
@@ -683,7 +708,7 @@ const clampPage = p => {
 function visiblePages() {
   const o = S.order, pos = posOf(S.page);
   if (autoSpread()) return S.pairOf[o[pos]] || [o[pos]];
-  if (S.spread !== "all" || pos === 0) return [o[pos]];
+  if ((typeof sheetOn === "function" && sheetOn()) || S.spread !== "all" || pos === 0) return [o[pos]];
   const a = pos % 2 ? pos : pos - 1; // every two pages: [1,2] [3,4] ... (cover alone)
   return a + 1 < o.length ? [o[a], o[a + 1]] : [o[a]];
 }
@@ -738,7 +763,11 @@ function render() {
   document.querySelectorAll("#thumbs img").forEach(t => {
     t.classList.toggle("cur", vis.includes(+t.dataset.page));
   });
-  const cur = $("#thumbs img.cur"); if (cur) cur.scrollIntoView({ block: "nearest", inline: "center" });
+  const cur = $("#thumbs img.cur"), th = $("#thumbs");
+  if (cur && th && th.clientWidth) {
+    const left = Math.max(0, cur.offsetLeft - (th.clientWidth - cur.offsetWidth) / 2);
+    if (th.scrollTo) th.scrollTo({ left }); else th.scrollLeft = left;
+  }
   // right
   // right: the translation. Under a spread: each page's under that page.
   $("#panel").innerHTML = vis.map(n => `<div class="psec${wide ? (n === order[0] ? " at-l" : " at-r") : ""}" data-page="${n}"></div>`).join("") + feedbackForm();
@@ -763,11 +792,18 @@ async function retryImage(img) {
 
 async function loadPage(n) {
   clearTimeout(S.polls[n]);
-  const sec = $(`.psec[data-page="${n}"]`);
-  if (!sec) return;
+  const sec = $(`.psec[data-page="${n}"]`), magId = S.mag?.id;
+  if (!sec || !magId) return;
+  // Reuse finished page payload on rotation/layout redraw for readers so .ov stays tappable without a network flash
+  const cached = !isAdmin() && S.resp?.[n];
+  if (cached && cached.status === "done") {
+    S.data[n] = cached.data; drawPanel(n, cached); drawBoxes(n); markThumb(n);
+    return;
+  }
   let r;
-  try { r = await api(`/api/mag/${S.mag.id}/page/${n}`); }
+  try { r = await api(`/api/mag/${magId}/page/${n}`); }
   catch (e) {
+    if (S.mag?.id !== magId || !visiblePages().includes(n)) return;
     if (e.status === 429) {  // reading too fast: say so, then load it by itself once allowed
       sec.innerHTML = `<div class="empty">看得太快了，稍等一下译文就出来…</div>`;
       slowDown(e.retry); S.polls[n] = setTimeout(() => loadPage(n), e.retry * 1000);
@@ -775,9 +811,10 @@ async function loadPage(n) {
     }
     sec.innerHTML = `<div class="err">加载失败：${e.message}</div>`; return;
   }
-  if (!visiblePages().includes(n)) return;
+  if (S.mag?.id !== magId || !visiblePages().includes(n)) return;
   if (r.status === "done") {
-    S.data[n] = r.data; drawPanel(n, r); drawBoxes(n); markThumb(n);
+    S.data[n] = r.data; if (!S.resp) S.resp = {}; S.resp[n] = r;
+    drawPanel(n, r); drawBoxes(n); markThumb(n);
   } else if (r.status === "error") {
     sec.innerHTML = head(n) + (isAdmin()
       ? `<div class="empty err">这一页处理失败：${esc(r.error)}${canTranslate() ? `<br><button type="button" class="retry-page" data-page="${n}">重试</button>` : ""}</div>`
@@ -865,6 +902,20 @@ function drawBoxes(n) {
   });
 }
 
+// Container-only scroll: avoids Safari < 15.4 ignoring scrollIntoView(options) and never pans
+// a pinch-zoomed visualViewport away from #left / #bubble when syncing #right.
+function scrollToY(el, top, smooth = true) {
+  top = Math.max(0, top);
+  if (el.scrollTo) el.scrollTo({ top, behavior: smooth ? "smooth" : "auto" });
+  else el.scrollTop = top;
+}
+function scrollChildIntoView(box, child, pad = 10, smooth = true) {
+  const r = child.getBoundingClientRect(), b = box.getBoundingClientRect();
+  if (r.top >= b.top + pad && r.bottom <= b.bottom - pad) return;
+  const dy = r.top < b.top + pad ? r.top - b.top - pad : r.bottom - b.bottom + pad;
+  scrollToY(box, box.scrollTop + dy, smooth);
+}
+
 // `box`: it is the passage on the page that was pointed at, which stands for every paragraph behind its box
 function activate(n, id, scrollPanel, box) {
   document.querySelectorAll(".active").forEach(e => e.classList.remove("active"));
@@ -874,9 +925,9 @@ function activate(n, id, scrollPanel, box) {
   const bx = [id, ...mates].map(i => $(`.pg[data-page="${n}"] .bx[data-id="${i}"]`)).find(Boolean);
   blks.forEach(b => b.classList.add("active")); bx?.classList.add("active");
   if (!scrollPanel || !blk || spreadOn()) return;   // under a spread, pointing at a passage must not scroll the pages away
-  if (!sheetOn()) return blk.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (!sheetOn()) return scrollChildIntoView($("#right"), blk, 10, true);
   const pn = $("#panel");  // scroll only the sheet; scrollIntoView could also shift the clipped #right
-  pn.scrollTo({ top: pn.scrollTop + blk.getBoundingClientRect().top - pn.getBoundingClientRect().top - 6, behavior: "smooth" });
+  scrollToY(pn, pn.scrollTop + blk.getBoundingClientRect().top - pn.getBoundingClientRect().top - 6, true);
 }
 
 // ---------------------------------------------------------------- spreads: the translation is under the pages
@@ -921,8 +972,9 @@ function syncTop() { $("#totop").hidden = !(spreadOn() && $("#reader").scrollTop
 $("#reader").addEventListener("scroll", () => {
   syncTop(); hidePop();
   const b = $("#bubble");
-  // Ignore tiny scroll-chaining jitter while scrolling inside #bubble (especially Safari 14 without overscroll-behavior)
-  if (b && !b._touching && Math.abs($("#reader").scrollTop - (b._rdTop || 0)) > 16) closeBubble();
+  // Ignore scroll-chaining jitter while scrolling inside #bubble (especially Safari 14-15 without overscroll-behavior)
+  if (b && !b._touching && Date.now() - (b._scrolledAt || 0) > 650
+      && Math.abs($("#reader").scrollTop - (b._rdTop || 0)) > 24) closeBubble();
 }, { passive: true });
 $("#stage").addEventListener("scroll", () => { if ($("#bubble")) closeBubble(); }, { passive: true });
 $("#totop").onclick = e => {
@@ -947,11 +999,13 @@ function setSheet(n, remember = true) {
 }
 function applyLayout() {
   const on = sheetOn();
+  const prev = document.documentElement.classList.contains("sheet-ui");
   document.documentElement.classList.toggle("sheet-ui", on);
   closeBubble();
   if (on) { $("#left").style.flex = ""; $("#right").style.flex = ""; setSheet(SHEET.lvl, false); }
   else { $("#right").style.height = ""; $("#reader").style.removeProperty("--peek"); }
-  fitPages();
+  if (on !== prev && S.mag && !$("#reader").hidden && S.spread === "all") render();
+  else fitPages();
   if (S.mag && document.activeElement?.id !== "magsel") fillMagSelect();  // short issue labels on phones
 }
 mqOn(SHEET.mq, applyLayout);
@@ -991,6 +1045,16 @@ function peekTitle(d) {
   const b = ["title", "heading", "lead"].map(t => ok.find(x => x.type === t)).find(Boolean) || ok[0];
   return b ? b.zh.replace(/\s+/g, " ").trim() : "这一页没有文字";
 }
+let tapHintTimer = 0;
+function pulseBoxes() {
+  const pgs = $("#pages");
+  if (!pgs) return;
+  pgs.classList.remove("tap-hint");
+  void pgs.offsetWidth;
+  pgs.classList.add("tap-hint");
+  clearTimeout(tapHintTimer);
+  tapHintTimer = setTimeout(() => pgs.classList.remove("tap-hint"), 950);
+}
 function tapBox(n, id, el) {
   if (S.selecting) return;
   if (sheetOn()) {
@@ -1001,18 +1065,84 @@ function tapBox(n, id, el) {
     setTimeout(() => activate(n, id, true, true), raise ? 300 : 0);  // after the sheet has grown
     return;
   }
-  // Wide layout (desktop / iPad landscape / large iPad portrait): on touch, show the reading bubble in
-  // place when 「点读」 is on or on a spread (where translation sits below the fold with no hover preview).
-  if (isTouchTap() && (S.tap === "bubble" || spreadOn())) return showBubble(n, id, el);
+  // Wide layout (desktop / iPad landscape / large iPad portrait): open #bubble when 「点读」 is on
+  // (on touch/hybrid tablets where the button is available) or on a touch tap on a spread (where
+  // translation sits below the fold with no hover preview).
+  if ((S.tap === "bubble" && tapUiOn()) || (isTouchTap() && spreadOn())) return showBubble(n, id, el);
   closeBubble();
   activate(n, id, true, true);
   if (spreadOn()) toText(n, id);
+}
+function positionBubble(bub, el, keepX = false) {
+  const left = $("#left");
+  if (!bub || !el || !left || !el.isConnected) return;
+  const r = el.getBoundingClientRect(), L = left.getBoundingClientRect(), rdR = $("#reader").getBoundingClientRect();
+  const vv = window.visualViewport;
+  const z = !!(vv && vv.scale > 1.01);
+  // Visible viewport bounds in layout-viewport (getBoundingClientRect) coordinates
+  const visL = Math.max(L.left, z ? vv.offsetLeft : L.left);
+  const visR = Math.min(L.right, z ? vv.offsetLeft + vv.width : L.right);
+  const visT = Math.max(rdR.top, z ? vv.offsetTop : rdR.top);
+  const visB = Math.min(rdR.bottom, z ? vv.offsetTop + vv.height : rdR.bottom);
+
+  const pad = z ? Math.max(4, Math.round(8 / vv.scale)) : 8;
+  const minX = Math.max(pad, visL - L.left + pad);
+  const maxX = Math.min(L.width - pad, visR - L.left - pad);
+  const availW = maxX > minX + 100 ? maxX - minX : Math.max(120, L.width - pad * 2);
+  const minTop = Math.max(pad, visT - L.top + pad);
+  const bottomCover = sheetOn()
+    ? Math.max(SHEET.lvl === 0 ? sheetLevels()[0] : ($("#right")?.offsetHeight || 0),
+               parseFloat($("#reader").style.getPropertyValue("--peek")) || 64)
+    : ($("#pager")?.offsetHeight || 0) + ($("#thumbs")?.offsetHeight || 0);
+  const room = Math.max(minTop + 100, Math.min(L.height - bottomCover, visB - L.top));
+  const availH = Math.max(100, room - minTop - pad);
+  const wide = L.width > 540 || z;
+  const fracCap = Math.round(((visB - visT) || L.height) * (wide ? 0.55 : 0.45));
+  bub.style.maxHeight = Math.max(100, Math.min(fracCap, availH)) + "px";
+
+  if (keepX) {
+    const bh = bub.offsetHeight;
+    bub.style.top = Math.max(minTop, Math.min(parseFloat(bub.style.top) || minTop, room - bh - pad)) + "px";
+    return;
+  }
+  if (wide) {
+    const bw = Math.min(440, availW);
+    const xLo = maxX > minX + bw ? minX : pad;
+    const xHi = maxX > minX + bw ? maxX - bw : Math.max(pad, L.width - bw - pad);
+    bub.classList.add("wide");
+    bub.style.width = bw + "px";
+    const bh = bub.offsetHeight;
+    const below = r.bottom - L.top + 8, above = r.top - L.top - bh - 8;
+    const cx = Math.min(xHi, Math.max(xLo, (r.left + r.right) / 2 - L.left - bw / 2));
+    const clampY = y => Math.min(Math.max(minTop, room - bh - pad), Math.max(minTop, y));
+    if (below + bh <= room - 6 && below >= minTop) {
+      bub.style.left = cx + "px"; bub.style.top = below + "px";
+    } else if (above >= minTop && above + bh <= room - 6) {
+      bub.style.left = cx + "px"; bub.style.top = above + "px";
+    } else if (r.right - L.left + 10 >= xLo && r.right - L.left + 10 + bw <= xHi + bw) {
+      bub.style.left = (r.right - L.left + 10) + "px"; bub.style.top = clampY(r.top - L.top) + "px";
+    } else if (r.left - L.left - 10 - bw >= xLo && r.left - L.left - 10 <= xHi + bw) {
+      bub.style.left = (r.left - L.left - 10 - bw) + "px"; bub.style.top = clampY(r.top - L.top) + "px";
+    } else {
+      bub.style.left = cx + "px"; bub.style.top = clampY(below) + "px";
+    }
+  } else {
+    bub.classList.remove("wide");
+    bub.style.width = ""; bub.style.left = "";
+    const bh = bub.offsetHeight;
+    const below = r.bottom - L.top + 8, above = r.top - L.top - bh - 8;
+    const clampY = y => Math.min(Math.max(minTop, room - bh - pad), Math.max(minTop, y));
+    if (below + bh <= room - 6 && below >= minTop) bub.style.top = below + "px";
+    else if (above >= minTop && above + bh <= room - 6) bub.style.top = above + "px";
+    else bub.style.top = clampY(below) + "px";
+  }
 }
 function showBubble(n, id, el) {
   closeBubble();
   hidePop();
   const bs = boxMates(S.data[n]?.blocks, id).filter(b => !trivial(b));    // every paragraph of the box tapped
   if (!bs.length) return;
+  if (sheetOn() && SHEET.lvl > 0) setSheet(0);
   // On side-by-side layout (iPad landscape single page), keep the right translation column synced too
   activate(n, id, !sheetOn() && !spreadOn(), true);
   const left = $("#left"), bub = document.createElement("div");
@@ -1021,8 +1151,11 @@ function showBubble(n, id, el) {
   const canToggle = jaOnly ? hasZh : hasJa;
   const toggleLabel = open => jaOnly ? (open ? "点一下收起译文" : "点一下看译文") : (open ? "点一下收起原文" : "点一下看原文");
   bub.id = "bubble";
+  bub._anchor = el;
   bub._rdTop = $("#reader").scrollTop;
   bub._touching = false;
+  bub._scrolledAt = 0;
+  bub._touchTimer = 0;
   if (jaOnly) bub.classList.add("mode-ja");
   bub.innerHTML = `<div class="bt"><span>P.${n + 1}</span><span class="grow"></span>`
     + (spreadOn() ? `<button type="button" class="bt-go">↓ ${jaOnly ? "原文" : "译文"}</button>` : "")
@@ -1035,57 +1168,84 @@ function showBubble(n, id, el) {
   if (hasJa) bub.querySelector(".ja").innerHTML = (jaOnly ? bs.map(b => b.ja || b.zh) : bs.filter(showJa).map(b => b.ja)).filter(Boolean).map(txt).join("<br><br>");
   if (notes.length) bub.querySelector(".note").innerHTML = notes.map(txt).join("<br>");
   left.appendChild(bub);
+  positionBubble(bub, el);
 
-  const r = el.getBoundingClientRect(), L = left.getBoundingClientRect(), rdR = $("#reader").getBoundingClientRect();
-  const minTop = Math.max(8, rdR.top - L.top + 8);
-  const bottomCover = sheetOn()
-    ? Math.max($("#right")?.offsetHeight || 0, parseFloat($("#reader").style.getPropertyValue("--peek")) || 64)
-    : ($("#pager")?.offsetHeight || 0) + ($("#thumbs")?.offsetHeight || 0);
-  const room = Math.max(minTop + 80, Math.min(L.height - bottomCover, rdR.bottom - L.top));
-  if (L.width > 540) {
-    const bw = Math.min(440, L.width - 24);
-    bub.classList.add("wide");
-    bub.style.width = bw + "px";
-    const bh = bub.offsetHeight;
-    const below = r.bottom - L.top + 8, above = r.top - L.top - bh - 8;
-    const cx = Math.min(L.width - bw - 12, Math.max(12, (r.left + r.right) / 2 - L.left - bw / 2));
-    const clampY = y => Math.min(Math.max(minTop, room - bh - 8), Math.max(minTop, y));
-    if (below + bh <= room - 6) {
-      bub.style.left = cx + "px"; bub.style.top = Math.max(minTop, below) + "px";
-    } else if (above >= minTop) {
-      bub.style.left = cx + "px"; bub.style.top = above + "px";
-    } else if (r.right - L.left + 10 + bw <= L.width - 8) {
-      bub.style.left = (r.right - L.left + 10) + "px"; bub.style.top = clampY(r.top - L.top) + "px";
-    } else if (r.left - L.left - 10 - bw >= 8) {
-      bub.style.left = (r.left - L.left - 10 - bw) + "px"; bub.style.top = clampY(r.top - L.top) + "px";
-    } else {
-      bub.style.left = cx + "px"; bub.style.top = clampY(below) + "px";
-    }
-  } else {
-    const bh = bub.offsetHeight;
-    const below = r.bottom - L.top + 8, above = r.top - L.top - bh - 8;
-    bub.style.top = (below + bh <= room ? Math.max(minTop, below) : Math.max(minTop, above)) + "px";
-  }
-  bub.addEventListener("touchstart", () => { bub._touching = true; }, { passive: true });
-  bub.addEventListener("touchend", () => { setTimeout(() => { bub._touching = false; bub._rdTop = $("#reader").scrollTop; }, 120); }, { passive: true });
-  bub.addEventListener("touchcancel", () => { bub._touching = false; }, { passive: true });
+  // Stop Safari 14-15 (no overscroll-behavior) scroll-chaining into #reader while keeping taps clickable
+  let startY = 0, lastY = 0;
+  const markBubTouch = () => { clearTimeout(bub._touchTimer); bub._touching = true; bub._scrolledAt = Date.now(); };
+  const releaseBubTouch = () => {
+    clearTimeout(bub._touchTimer);
+    bub._touchTimer = setTimeout(() => { bub._touching = false; bub._rdTop = $("#reader").scrollTop; }, 600);
+  };
+  bub.addEventListener("touchstart", e => {
+    markBubTouch();
+    if (e.touches.length === 1) startY = lastY = e.touches[0].clientY;
+  }, { passive: true });
+  bub.addEventListener("touchmove", e => {
+    if (e.touches.length !== 1) return;
+    markBubTouch();
+    const y = e.touches[0].clientY, dy = y - lastY;
+    lastY = y;
+    // Wait until a real vertical drag (>6px) before preventDefault so slight finger jitter never suppresses click
+    if (Math.abs(y - startY) <= 6) return;
+    const canScroll = bub.scrollHeight > bub.clientHeight + 1;
+    const atTop = bub.scrollTop <= 0 && dy > 0;
+    const atBot = bub.scrollTop + bub.clientHeight >= bub.scrollHeight - 1 && dy < 0;
+    if (!canScroll || atTop || atBot) e.preventDefault();
+  }, { passive: false });
+  bub.addEventListener("scroll", () => { bub._scrolledAt = Date.now(); bub._rdTop = $("#reader").scrollTop; }, { passive: true });
+  bub.addEventListener("touchend", releaseBubTouch, { passive: true });
+  bub.addEventListener("touchcancel", releaseBubTouch, { passive: true });
   bub.querySelector(".x").onclick = e => { e.stopPropagation(); closeBubble(); };
   const goBtn = bub.querySelector(".bt-go");
   if (goBtn) goBtn.onclick = e => { e.stopPropagation(); closeBubble(); activate(n, id, false, true); toText(n, id); };
   bub.onclick = e => {
     e.stopPropagation();
-    if (!canToggle) return;
+    if (!canToggle || e.target.closest(".bt") || !getSelection().isCollapsed) return;
     const extra = bub.querySelector(jaOnly ? ".zh" : ".ja");
     extra.hidden = !extra.hidden;
     bub.querySelector(".more").textContent = toggleLabel(!extra.hidden);
-    // Expanding the bubble near the bottom must not push it past the visible area or under the sheet/pager
-    bub.style.top = Math.max(minTop, Math.min(parseFloat(bub.style.top) || minTop, room - bub.offsetHeight - 8)) + "px";
+    positionBubble(bub, el, true);
   };
 }
-function closeBubble() { const b = $("#bubble"); if (b) { b.remove(); activate(0, null); } }
-// tapping the page (or blank area in the right panel) outside any passage closes the bubble and any hover preview
-$("#stage").addEventListener("click", e => { if (!e.target.closest(".bx")) { closeBubble(); hidePop(); } });
-$("#right").addEventListener("click", e => { if (!e.target.closest(".blk")) closeBubble(); });
+function closeBubble() { const b = $("#bubble"); if (b) { clearTimeout(b._touchTimer); b.remove(); activate(0, null); } }
+function nearestBox(pg, x, y, maxDist) {
+  let best = null, bestD = maxDist;
+  for (const bx of pg.querySelectorAll(".bx")) {
+    const r = bx.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) continue;
+    const dx = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+    const dy = y < r.top ? r.top - y : y > r.bottom ? y - r.bottom : 0;
+    const d = Math.hypot(dx, dy);
+    if (d < bestD) { bestD = d; best = bx; }
+  }
+  return best;
+}
+function tapNotice(text) {
+  let t = $("#slowdown");
+  if (!t) { t = document.createElement("div"); t.id = "slowdown"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.textContent = text;
+  t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, 1800);
+}
+// Tapping the page outside any passage: on touch, fall back to a nearby small box within finger slop
+// (unless a bubble is already open, where tapping blank space always closes it).
+$("#stage").addEventListener("click", e => {
+  if (e.target.closest(".bx")) return;
+  const hadBub = !!$("#bubble");
+  if (!hadBub && !S.selecting && isTouchTap()) {
+    const pg = e.target.closest(".pg");
+    if (pg) {
+      const scale = window.visualViewport?.scale || 1;
+      const near = nearestBox(pg, e.clientX, e.clientY, 18 / scale);
+      if (near) { tapBox(+pg.dataset.page, near.dataset.id, near); return; }
+      if (S.tap === "bubble" && tapUiOn() && !S.data[+pg.dataset.page]) tapNotice("这一页译文还在加载中…");
+    }
+  }
+  closeBubble(); hidePop();
+});
+$("#right").addEventListener("click", e => { if (!e.target.closest(".blk, .fs-btn")) closeBubble(); });
+$("#bar").addEventListener("click", e => { if (!e.target.closest("#btn-tap, .fs-btn")) closeBubble(); });
+$("#pager").addEventListener("click", e => { if (!e.target.closest(".fs-btn")) closeBubble(); });
 
 // ---------------------------------------------------------------- feedback (readers -> admin)
 // The draft survives page turns (the panel is rebuilt on every render), so a stray swipe loses nothing.
@@ -1254,7 +1414,7 @@ async function openToc() {
   for (const a of list.querySelectorAll("a")) a.onclick = () => { track("toc", { act: "jump" }); closeDlg(dlg); };
   list.querySelector(".cur")?.scrollIntoView({ block: "center" });
 }
-for (const b of document.querySelectorAll(".toc-btn")) b.onclick = e => { e.stopPropagation(); track("toc", { act: "open" }); openToc(); };
+for (const b of document.querySelectorAll(".toc-btn")) b.onclick = e => { e.stopPropagation(); closeBubble(); track("toc", { act: "open" }); openToc(); };
 // text size of the translation panel and the tap bubble: 小 / 中 / 大 / 特大, remembered in this browser
 const FS = [["小", 0.9], ["中", 1], ["大", 1.15], ["特大", 1.3]];
 function setFs(i) {
@@ -1268,6 +1428,7 @@ let fsIdx = setFs(Number.isInteger(store.get("fs", 1)) ? store.get("fs", 1) : 1)
 let fsShow = 0;
 for (const b of document.querySelectorAll(".fs-btn")) b.onclick = e => {
   e.stopPropagation(); fsIdx = setFs(fsIdx + 1); track("fs", { to: fsIdx });
+  const bub = $("#bubble"); if (bub) positionBubble(bub, bub._anchor, true);
   const all = document.querySelectorAll(".fs-btn");  // no hover on phones: show the level for a moment
   for (const x of all) x.textContent = FS[fsIdx][0];
   clearTimeout(fsShow); fsShow = setTimeout(() => { for (const x of all) x.textContent = "Aa"; }, 1200);
@@ -1353,36 +1514,38 @@ $("#end-send").onclick = async () => {
 
 // ---------------------------------------------------------------- region select
 function bindSelect(pg) {
+  if (!canTranslate()) return;
   const ov = $(".ov", pg), n = +pg.dataset.page;
-  let start = null, box = null;
   ov.addEventListener("mousedown", e => {
     if (!S.selecting) return;
     e.preventDefault();
     const r = ov.getBoundingClientRect();
-    start = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
-    box = document.createElement("div"); box.className = "sel"; ov.appendChild(box);
-  });
-  window.addEventListener("mousemove", e => {
-    if (!start) return;
-    const r = ov.getBoundingClientRect();
-    const x = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
-    const [x0, x1] = [start[0], x].sort((a, b) => a - b), [y0, y1] = [start[1], y].sort((a, b) => a - b);
-    Object.assign(box.style, { left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%" });
-    box.dataset.bbox = JSON.stringify([x0, y0, x1, y1]);
-  });
-  window.addEventListener("mouseup", async () => {
-    if (!start) return;
-    start = null;
-    const bbox = box.dataset.bbox && JSON.parse(box.dataset.bbox);
-    if (!bbox || (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) < 0.002) { box.remove(); return; }
-    $("#status").textContent = "正在识别框选区域…";
-    try {
-      const r = await api(`/api/mag/${S.mag.id}/page/${n}/region`, { method: "POST",
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bbox }) });
-      $("#status").textContent = `框选区域新增 ${r.added} 段`;
-      setSelecting(false); loadPage(n);
-    } catch (e) { $("#status").textContent = "框选识别失败：" + e.message; }
-    box.remove();
+    const start = [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height];
+    const box = document.createElement("div"); box.className = "sel"; ov.appendChild(box);
+    const move = ev => {
+      const rr = ov.getBoundingClientRect();
+      const x = Math.min(1, Math.max(0, (ev.clientX - rr.left) / rr.width)), y = Math.min(1, Math.max(0, (ev.clientY - rr.top) / rr.height));
+      const [x0, x1] = [start[0], x].sort((a, b) => a - b), [y0, y1] = [start[1], y].sort((a, b) => a - b);
+      Object.assign(box.style, { left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%" });
+      box.dataset.bbox = JSON.stringify([x0, y0, x1, y1]);
+    };
+    const up = async () => {
+      removeEventListener("mousemove", move);
+      removeEventListener("mouseup", up);
+      const bbox = box.dataset.bbox && JSON.parse(box.dataset.bbox);
+      if (!bbox || (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) < 0.002) { box.remove(); return; }
+      $("#status").textContent = "正在识别框选区域…";
+      try {
+        const res = await api(`/api/mag/${S.mag.id}/page/${n}/region`, { method: "POST",
+          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ bbox }) });
+        $("#status").textContent = `框选区域新增 ${res.added} 段`;
+        delete S.resp?.[n];
+        setSelecting(false); loadPage(n);
+      } catch (err) { $("#status").textContent = "框选识别失败：" + err.message; }
+      box.remove();
+    };
+    addEventListener("mousemove", move);
+    addEventListener("mouseup", up);
   });
 }
 
@@ -1416,13 +1579,16 @@ $("#btn-boxes").onclick = () => { S.boxes = !S.boxes; render(); };
 $("#btn-select").onclick = () => setSelecting(!S.selecting);
 $("#btn-tap").onclick = () => {
   S.tap = S.tap === "bubble" ? "sheet" : "bubble"; store.set("tap", S.tap); closeBubble();
-  if (S.tap === "bubble" && sheetOn() && SHEET.lvl > 0) setSheet(0);
+  if (S.tap === "bubble") {
+    if (sheetOn() && SHEET.lvl > 0) setSheet(0);
+    pulseBoxes();
+  }
   syncToolButtons(); track("tap", { to: S.tap });
 };
 $("#btn-retry").onclick = () => visiblePages().forEach(retry);
 // per-page retry buttons in the panel (no inline onclick: the CSP forbids inline handlers)
 $("#panel").addEventListener("click", e => { const b = e.target.closest(".retry-page"); if (b) retry(+b.dataset.page); });
-window.retry = async n => { await api(`/api/mag/${S.mag.id}/page/${n}/retranslate`, { method: "POST" }); loadPage(n); };
+window.retry = async n => { delete S.resp?.[n]; await api(`/api/mag/${S.mag.id}/page/${n}/retranslate`, { method: "POST" }); loadPage(n); };
 $("#prev").onclick = () => go(S.rtl ? 1 : -1, "button");
 $("#next").onclick = () => go(S.rtl ? -1 : 1, "button");
 $("#pageinput").onchange = e => { location.hash = `#/m/${S.mag.id}/${clampPage(+e.target.value - 1) + 1}`; };

@@ -55,10 +55,14 @@ button:hover, #btn-export:hover { border-color: var(--ink3); }
 button.on { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-#bar { height: 48px; display: flex; align-items: center; gap: 14px; padding: 0 16px;
+/* Single-row reader flex bars use child margins instead of flex `gap` so Safari 14.0.x (iPadOS <= 14.4) keeps spacing. */
+#bar { height: 48px; display: flex; align-items: center; padding: 0 16px;
   border-bottom: 1px solid var(--line); background: var(--paper); position: relative; z-index: 5; }
+#bar > * + * { margin-left: 14px; }
+#bar button { touch-action: manipulation; }
 /* logo: icon A + Dela Gothic wordmark with a yellow mis-registered shadow + kana sticker */
-#home { display: flex; align-items: center; gap: 8px; text-decoration: none; flex: none; }
+#home { display: flex; align-items: center; text-decoration: none; flex: none; }
+#home > * + * { margin-left: 8px; }
 #home .logo-icon { width: 30px; height: 30px; flex: none; }
 #home .wordmark { font-family: var(--display); font-size: 21px; line-height: 1; color: var(--ink);
   text-shadow: 2px 2px 0 var(--yellow); }
@@ -69,7 +73,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
   #home .wordmark, .logo .wordmark { color: var(--yellow); text-shadow: 2px 2px 0 var(--red); }
 }
 #crumb { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
-#tools { display: flex; gap: 6px; align-items: center; }
+#tools { display: flex; align-items: center; }
+#tools > * + * { margin-left: 6px; }
 #status { font-size: 12px; color: var(--ink3); white-space: nowrap; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .seg button { border: 0; border-radius: 0; }
@@ -138,7 +143,7 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .prog { height: 3px; background: var(--line); margin-top: 6px; border-radius: 2px; overflow: hidden; }
 /* what an issue is about (maglens.tags): one line under its name */
 .card .th { margin-top: 4px; font-size: 12.5px; line-height: 1.45; font-weight: 700; color: var(--ink);
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word; overflow-wrap: anywhere; }
 .series-about { margin: -8px 0 10px 4px; font-size: 13.5px; color: var(--ink2); }
 
 /* the shelf's signs: magazines and topics on the left (wide screens), like the labels on a bookshelf */
@@ -199,10 +204,10 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 #left { flex: 1 1 58%; display: flex; flex-direction: column; background: var(--stage); min-width: 0; position: relative; }
 #divider { width: 5px; cursor: col-resize; background: var(--line); }
 #right { flex: 1 1 42%; overflow: auto; background: var(--paper); min-width: 280px; }
-#stage { flex: 1; overflow: auto; min-height: 0; display: flex; padding: 16px; overscroll-behavior: contain; }
+#stage { flex: 1; overflow: auto; min-height: 0; display: flex; padding: 16px; overscroll-behavior: contain; touch-action: manipulation; }
 #pages { display: flex; gap: 0; margin: auto; flex: none; }
 .pg { position: relative; flex: none; box-shadow: var(--page-shadow); background: #fff; }
-.pg img { height: 100%; width: 100%; display: block; user-select: none; -webkit-user-drag: none; }
+.pg img { height: 100%; width: 100%; display: block; user-select: none; -webkit-user-select: none; -webkit-user-drag: none; -webkit-touch-callout: none; }
 /* Explicit top/right/bottom/left instead of `inset: 0`: Safari < 14.1 (iPadOS <= 14.4) drops `inset`,
    collapsing .ov to 0x0 and making every .bx tap target unclickable. */
 .ov { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
@@ -210,8 +215,12 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
    ::before paints above the image but below .ov, so box highlights stay on top. */
 html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none;
   background-image: var(--wm); background-size: 50% auto; background-repeat: repeat; opacity: .07; }
-.bx { position: absolute; border: 1.5px solid transparent; border-radius: 2px; cursor: pointer; touch-action: manipulation; transition: background .12s; }
+.bx { position: absolute; border: 1.5px solid transparent; border-radius: 2px; cursor: pointer; touch-action: manipulation;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; transition: background .12s; }
 .showboxes .bx { border-color: rgba(210, 69, 45, .55); }
+.tap-hint .bx { animation: tap-hint .9s ease-out; }
+@keyframes tap-hint { 0% { background: rgba(255, 196, 0, .24); border-color: rgba(224, 168, 0, .65); } 100% { background: transparent; border-color: transparent; } }
+@media (prefers-reduced-motion: reduce) { .tap-hint .bx { animation: none; } }
 /* Only real pointing devices hover: on iPad/touch screens :hover sticks after tapping */
 @media (hover: hover) and (pointer: fine) {
   .bx:hover { background: var(--accent-soft); }
@@ -220,20 +229,23 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 .selecting .ov { cursor: crosshair; }
 .selecting .bx { pointer-events: none; }
 .sel { position: absolute; border: 2px dashed var(--accent); background: var(--accent-soft); }
-#pager { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 6px 12px; color: #ddd; font-size: 13px; }
-#pager .grow { flex: 1; }
-#pager button { color: #ddd; border-color: #555; }
+#pager { display: flex; align-items: center; justify-content: center; padding: 6px 12px; color: #ddd; font-size: 13px; }
+#pager > * + * { margin-left: 8px; }
+#pager .grow { flex: 1; margin-left: 0; }
+#pager button { color: #ddd; border-color: #555; touch-action: manipulation; }
 #pager .seg { border-color: #555; }
 #pager .seg button { font-size: 12px; padding: 3px 8px; }
 #pager button.on { background: #ddd; color: #222; border-color: #ddd; }
-#pager .zoom { display: inline-flex; gap: 4px; }
+#pager .zoom { display: inline-flex; }
+#pager .zoom > * + * { margin-left: 4px; }
 #zoom-reset { min-width: 54px; font-variant-numeric: tabular-nums; }
 #stage.pannable { cursor: grab; }
 #stage.panning { cursor: grabbing; }
 @media (max-width: 900px) { #pager .seg button { padding: 3px 5px; } #pager .grow { display: none; } }
 #pagetotal { white-space: nowrap; }
 #pageinput { width: 52px; text-align: center; background: #3a3733; border: 1px solid #555; color: #eee; border-radius: 4px; padding: 3px; }
-#thumbs { display: flex; gap: 6px; overflow-x: auto; padding: 0 12px 10px; }
+#thumbs { display: flex; overflow-x: auto; padding: 0 12px 10px; }
+#thumbs > * + * { margin-left: 6px; }
 #thumbs img { height: 64px; opacity: .55; cursor: pointer; border: 2px solid transparent; flex: none; background: #fff; }
 #thumbs img.cur { opacity: 1; border-color: var(--accent); }
 #thumbs img.done { opacity: .85; }
@@ -251,7 +263,7 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 #reader.spread #divider { display: none; }
 #reader.spread #right { overflow: visible; min-width: 0; border-top: 2px solid var(--hard); }
 #reader.spread #panel { max-width: none; margin: 0; padding: 0 0 70px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-#reader.spread .psec { grid-row: 1; padding: 4px max(clamp(18px, 3.2vw, 52px), calc(50% - 330px)) 30px; }
+#reader.spread .psec { grid-row: 1; padding: 4px 28px 30px; padding: 4px max(clamp(18px, 3.2vw, 52px), calc(50% - 330px)) 30px; }
 #reader.spread .psec.at-l { grid-column: 1; }
 #reader.spread .psec.at-r { grid-column: 2; border-left: 1px solid var(--line); }
 #reader.spread #panel > .fb { grid-column: 1 / -1; grid-row: 2; margin: 0 clamp(18px, 3.2vw, 52px); }
@@ -260,9 +272,10 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 .bx.flash, .blk.flash { animation: flash 1.1s ease-out; }
 @keyframes flash { 0%, 40% { background: var(--hl); box-shadow: 0 0 0 3px var(--hl-line); } 100% { box-shadow: 0 0 0 0 transparent; } }
 @media (prefers-reduced-motion: reduce) { .bx.flash, .blk.flash { animation: none; } }
-#totop { position: fixed; right: 22px; bottom: 22px; z-index: 5; display: flex; gap: 8px; }
+#totop { position: fixed; right: 22px; bottom: 22px; z-index: 5; display: flex; }
+#totop > * + * { margin-left: 8px; }
 #totop button { border: 2px solid var(--hard); background: var(--yellow); color: var(--hard); box-shadow: 2px 2px 0 var(--hard);
-  font-size: 13px; line-height: 1.4; padding: 5px 12px; }
+  font-size: 13px; line-height: 1.4; padding: 5px 12px; touch-action: manipulation; }
 #totop button:active { transform: translate(2px, 2px); box-shadow: none; }
 #pop { position: fixed; z-index: 8; width: min(400px, calc(100vw - 24px)); max-height: 60vh; overflow: hidden;
   background: var(--paper); color: var(--ink); border: 2px solid var(--hard); box-shadow: 4px 4px 0 var(--hard);
@@ -275,10 +288,11 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 
 /* panel */
 #panel { max-width: 720px; margin: 0 auto; padding: 22px 30px 80px; }
-.phead { display: flex; align-items: baseline; gap: 10px; border-bottom: 2px solid var(--ink); padding-bottom: 6px; margin: 10px 0 14px; }
+.phead { display: flex; align-items: baseline; border-bottom: 2px solid var(--ink); padding-bottom: 6px; margin: 10px 0 14px; }
+.phead > * + * { margin-left: 10px; }
 .phead b { font-size: 13px; letter-spacing: .1em; }
 .phead .kind { font-size: 11px; color: var(--ink3); border: 1px solid var(--line); padding: 1px 6px; border-radius: 10px; }
-.phead .meta { margin-left: auto; font-size: 11px; color: var(--ink3); }
+.phead > .meta { margin-left: auto; font-size: 11px; color: var(--ink3); }
 .summary { font-size: 13px; color: var(--ink2); background: var(--bg); padding: 8px 12px; border-radius: 6px; margin-bottom: 16px; }
 .blk { padding: 8px 10px; margin: 0 -10px 4px; border-radius: 6px; border-left: 3px solid transparent; cursor: pointer;
   overflow-wrap: break-word; overflow-wrap: anywhere; }  /* long unspaced runs, e.g. "UK5.0(23.5cm)/UK5.5(24.0cm)/…" */
@@ -302,7 +316,7 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 .toc-row:last-child { border-bottom: 0; }
 .toc-row:hover { background: var(--bg); }
 .toc-row.cur { background: var(--hl); box-shadow: inset 3px 0 0 var(--hl-line); font-weight: 700; }
-.toc-t { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toc-t { flex: 1; min-width: 0; overflow-wrap: break-word; overflow-wrap: anywhere; }
 .toc-p { color: var(--ink2); font-variant-numeric: tabular-nums; font-size: 12px; }
 /* the small text buttons in the phone strip, next to the big ‹ › */
 #grab .peek .fs-btn, #grab .peek .toc-btn { flex: none; width: auto; height: 30px; padding: 0 7px; font-size: 12px; font-weight: 700;
@@ -313,7 +327,7 @@ html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bot
 .t-heading .zh { font-size: calc(17px * var(--fs, 1)); font-weight: 700; }
 .t-lead .zh { font-size: calc(16px * var(--fs, 1)); font-weight: 500; color: var(--ink); }
 .t-caption .zh, .t-credit .zh, .t-meta .zh, .t-toc .zh { font-size: calc(13.5px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); }
-.t-sidebar { background: color-mix(in srgb, var(--bg) 60%, transparent); }
+.t-sidebar { background: var(--bg); background: color-mix(in srgb, var(--bg) 60%, transparent); }
 .t-quote .zh { font-family: var(--serif); font-size: calc(17px * var(--fs, 1)); border-left: 3px solid var(--line); padding-left: 10px; }
 .hidemeta .t-meta { display: none; }
 .empty { color: var(--ink3); padding: 40px 0; text-align: center; line-height: 1.8; }
@@ -370,7 +384,8 @@ dialog small { color: var(--ink3); font-weight: 400; }
 
 /* roles */
 .role-reader .admin-only { display: none !important; }
-#user { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--ink2); white-space: nowrap; }
+#user { display: flex; align-items: center; font-size: 12px; color: var(--ink2); white-space: nowrap; }
+#user > * + * { margin-left: 8px; }
 #user:empty { display: none; }
 #user button, #user a.hbtn { font-size: 12px; padding: 2px 8px; }
 #user a.hbtn { color: var(--ink); text-decoration: none; border: 1px solid var(--line); border-radius: 6px; white-space: nowrap; }
@@ -381,7 +396,7 @@ dialog small { color: var(--ink3); font-weight: 400; }
 /* 我的账号 */
 #medlg { width: min(400px, 92vw); }
 #medlg h3 { margin: 16px 0 4px; font-size: 14px; }
-.me-who { margin: 0; font-size: 13px; color: var(--ink2); overflow-wrap: anywhere; }
+.me-who { margin: 0; font-size: 13px; color: var(--ink2); overflow-wrap: break-word; overflow-wrap: anywhere; }
 #me-pw label { display: block; font-size: 12px; color: var(--ink2); margin: 10px 0 4px; }
 #me-pw input { width: 100%; padding: 8px 10px; font: inherit; font-size: 15px; color: var(--ink); background: var(--bg);
   border: 1.5px solid var(--line); border-radius: 8px; }
@@ -403,7 +418,8 @@ dialog small { color: var(--ink3); font-weight: 400; }
 
 /* phones: page on top, translation below; toolbar scrolls sideways */
 @media (max-width: 720px) {
-  #bar { gap: 8px; padding: 0 10px; overflow-x: auto; overflow-y: hidden; }
+  #bar { padding: 0 10px; overflow-x: auto; overflow-y: hidden; }
+  #bar > * + * { margin-left: 8px; }
   #bar::-webkit-scrollbar { display: none; }
   #home .kana { display: none; }
   #home .wordmark { font-size: 18px; }
@@ -436,9 +452,10 @@ dialog small { color: var(--ink3); font-weight: 400; }
   #btn-spread, #btn-dir, #user .uname { display: none; }
   #user .me-short { display: inline; }
   #me-pw input { font-size: 16px; }  /* iOS zooms in on smaller inputs */
-  #user { margin-left: auto; }
-  #pager { gap: 6px; padding: 6px 8px; flex-wrap: wrap; }
-  #pager #fit { order: 10; flex: 1 0 100%; display: flex; }
+  #bar > #user { margin-left: auto; }
+  #pager { padding: 6px 8px; flex-wrap: wrap; }
+  #pager > * + * { margin-left: 6px; }
+  #pager > #fit { order: 10; flex: 1 0 100%; display: flex; margin: 6px 0 0; }
   #pager #fit button { flex: 1; }
   #pager .zoom #zoom-reset { min-width: 44px; }
   #progress { padding: 0 10px; gap: 8px; }
@@ -491,7 +508,7 @@ dialog small { color: var(--ink3); font-weight: 400; }
 .fbr:last-child { border-bottom: 0; }
 .fbr .fbh { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 12px; color: var(--ink3); }
 .fbr .fbh a { color: var(--ink); font-weight: 600; }
-.fbr .fbt { font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fbr .fbt { font-size: 14px; white-space: pre-wrap; overflow-wrap: break-word; overflow-wrap: anywhere; }
 
 /* ------------------------------------------------------------------ phones: page fills the screen, translation in a sheet
    html.sheet-ui is set by app.js (portrait phones / narrow portrait tablets). Landscape keeps the side-by-side layout. */
@@ -502,7 +519,7 @@ html.sheet-ui .phone-only { display: inline-block; }
 html.touch-ui #btn-tap.phone-only { display: inline-block; }
 html.sheet-ui #reader { position: relative; flex-direction: column; overflow: hidden; }
 html.sheet-ui #left { flex: 1 1 auto !important; height: auto; min-height: 0; position: relative; }
-html.sheet-ui #divider, html.sheet-ui #pager, html.sheet-ui #thumbs { display: none; }
+html.sheet-ui #divider, html.sheet-ui #pager, html.sheet-ui #thumbs, html.sheet-ui #btn-spread { display: none; }
 html.sheet-ui #stage { padding: 8px 8px calc(var(--peek, 64px) + 8px); touch-action: manipulation; }
 html.sheet-ui #right { position: absolute; left: 0; right: 0; bottom: 0; z-index: 4; height: var(--peek, 64px); min-width: 0; min-height: 0;
   flex: none !important; display: flex; flex-direction: column; overflow: hidden; border-radius: 18px 18px 0 0;
@@ -512,7 +529,8 @@ html.sheet-ui #right.dragging { transition: none; }
 html.sheet-ui #grab { display: block; flex: none; padding: 8px 12px 10px; cursor: grab; touch-action: none;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 #grab::before { content: ""; display: block; width: 38px; height: 5px; border-radius: 3px; background: var(--ink3); margin: 0 auto 8px; }
-#grab .peek { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+#grab .peek { display: flex; align-items: center; font-size: 13px; }
+#grab .peek > * + * { margin-left: 6px; }
 #peek-text { flex: 1; min-width: 0; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #peek-page { font-variant-numeric: tabular-nums; color: var(--ink2); font-size: 12px; white-space: nowrap; }
 #grab .peek button { width: 36px; height: 32px; padding: 0; font-size: 20px; line-height: 1; font-weight: 700; color: var(--ink);
@@ -524,14 +542,15 @@ html.sheet-ui .phead { margin-top: 0; }
 @media (prefers-reduced-motion: reduce) { html.sheet-ui #right { transition: none; } }
 
 /* tap mode: a bubble with the passage's translation, right on the page */
-#bubble { position: absolute; left: 10px; right: 10px; z-index: 5; max-height: 45%; overflow: auto; overscroll-behavior: contain; padding: 10px 14px 12px;
+#bubble { position: absolute; left: 10px; right: 10px; z-index: 7; max-height: 45%; overflow: auto; overscroll-behavior: contain; padding: 10px 14px 12px;
   background: var(--paper); color: var(--ink); border: 2px solid var(--hard); border-radius: 14px; box-shadow: 4px 4px 0 var(--hard);
-  overflow-wrap: break-word; overflow-wrap: anywhere; -webkit-overflow-scrolling: touch; }
+  overflow-wrap: break-word; overflow-wrap: anywhere; -webkit-overflow-scrolling: touch; touch-action: manipulation; }
 #bubble.wide { right: auto; max-height: 55%; }
 #bubble .bt { display: flex; align-items: center; font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; }
 #bubble .bt .grow { flex: 1; }
-#bubble .bt-go { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; color: var(--ink2); margin-right: 8px; }
-#bubble .x { border: 0; padding: 2px 6px; font-size: 16px; color: var(--ink2); }
+#bubble .bt-go { position: relative; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; min-height: 28px; font-size: 12px; font-weight: 600; color: var(--ink2); margin-right: 10px; touch-action: manipulation; }
+#bubble .x { position: relative; border: 0; padding: 4px 8px; min-width: 30px; min-height: 28px; font-size: 16px; line-height: 1; color: var(--ink2); touch-action: manipulation; }
+#bubble .bt-go::after, #bubble .x::after { content: ""; position: absolute; top: -6px; right: -6px; bottom: -6px; left: -6px; }
 #bubble .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.8; margin-top: 2px; white-space: pre-wrap; }
 #bubble .ja { font-family: var(--ja); font-size: calc(13px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); white-space: pre-wrap; }
 #bubble.mode-ja .ja { color: var(--ink); font-size: calc(15px * var(--fs, 1)); margin-top: 2px; padding-top: 0; border-top: 0; }
@@ -550,10 +569,12 @@ html.sheet-ui .phead { margin-top: 0; }
 }
 
 /* phone reader bar: logo, issue, 中文/对照/原文, 点读, 退出 must fit 360px without scrolling */
-html.sheet-ui #bar.reading { gap: 6px; padding: 0 8px; }
+html.sheet-ui #bar.reading { padding: 0 8px; }
+html.sheet-ui #bar.reading > * + * { margin-left: 6px; }
+html.sheet-ui #bar.reading > #user { margin-left: auto; padding-left: 6px; }
 html.sheet-ui #bar.reading #crumb { flex: 0 1 auto; min-width: 56px; }
 html.sheet-ui #bar.reading #magsel, html.sheet-ui #bar.reading #magname { font-size: 14px; padding: 3px 2px; }
-html.sheet-ui #bar.reading #tools { gap: 6px; }
+html.sheet-ui #bar.reading #tools > * + * { margin-left: 6px; }
 html.sheet-ui #bar.reading .seg button { padding: 4px 7px; }
 html.sheet-ui #bar.reading #btn-tap { padding: 4px 8px; }
 html.sheet-ui #bar.reading #user button { padding: 2px 6px; }
@@ -582,8 +603,8 @@ html.sheet-ui #bar.reading #user button { padding: 2px 6px; }
 html.sheet-ui, html.sheet-ui body { overscroll-behavior-x: none; }
 /* browsers without the pinch-zoom keyword (iOS Safari) keep `manipulation`: harmless, since the drag moves #stage and
    #panel themselves, so nothing gains sideways scroll room for the browser to pan */
-html.sheet-ui #stage, html.sheet-ui #panel { touch-action: manipulation; touch-action: pan-y pinch-zoom; overscroll-behavior-x: none; }
-html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #stage.pannable { touch-action: manipulation; }
+html.sheet-ui #stage, html.sheet-ui #stage .bx, html.sheet-ui #panel { touch-action: manipulation; touch-action: pan-y pinch-zoom; overscroll-behavior-x: none; }
+html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #stage .bx, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #stage.pannable, html.sheet-ui #stage.pannable .bx { touch-action: manipulation; }
 #swipe-hint { position: absolute; left: 50%; bottom: calc(var(--peek, 64px) + 18px); transform: translateX(-50%); z-index: 5;
   padding: 6px 14px; border-radius: 999px; background: var(--ink); color: var(--paper); font-size: 13px; font-weight: 600;
   letter-spacing: .04em; white-space: nowrap; pointer-events: none; opacity: .86; animation: swipe-hint-in .3s ease-out; transition: opacity .35s; }
@@ -598,7 +619,8 @@ html.sheet-ui.vv-zoomed #stage, html.sheet-ui.vv-zoomed #panel, html.sheet-ui #s
 .pg img.waiting { visibility: hidden; }
 
 /* ------------------------------------------------------------------ top channel switch & tokyo dispatch ("日潮速报") */
-#topnav { display: inline-flex; align-items: center; gap: 6px; flex: none; margin-left: 4px; }
+#topnav { display: inline-flex; align-items: center; flex: none; margin-left: 18px; }
+#topnav > * + * { margin-left: 6px; }
 #bar.reading #topnav { display: none; }
 #bar:not(.reading) #crumb { min-width: 0; flex: 1 1 0; }
 #topnav a {
@@ -1469,7 +1491,8 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   .wi-face img { object-position: 50% 12%; }
 }
 @media (max-width: 720px) {
-  #topnav { gap: 3px; margin-left: 0; }
+  #topnav { margin-left: 8px; }
+  #topnav > * + * { margin-left: 3px; }
   #topnav a { font-size: 12px; padding: 3px 7px; }
   .wdisp { flex-wrap: wrap; gap: 14px 16px; padding: 16px; }
   .wdisp-art { width: 78px; height: 78px; }

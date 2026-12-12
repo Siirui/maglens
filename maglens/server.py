@@ -6,6 +6,7 @@ and every request is the local admin.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import mimetypes
 import re
@@ -1343,5 +1344,32 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return FileResponse(path, media_type=mtype, headers={"Cache-Control": "private, max-age=86400"})
 
     web = ROOT / "web"
+
+    # Inject per-content ?v=<sha256[:8]> on HTML shells so returning Safari / PWA tabs never mix stale JS/CSS.
+    def _v(name: str) -> str:
+        return hashlib.sha256((web / name).read_bytes()).hexdigest()[:8]
+
+    css_v, app_v, login_v = _v("style.css"), _v("app.js"), _v("login.js")
+    index_html = (web / "index.html").read_text(encoding="utf-8") \
+        .replace('href="style.css"', f'href="style.css?v={css_v}"', 1) \
+        .replace('src="app.js"', f'src="app.js?v={app_v}"', 1).encode("utf-8")
+    login_html = (web / "login.html").read_text(encoding="utf-8") \
+        .replace('href="style.css"', f'href="style.css?v={css_v}"', 1) \
+        .replace('src="login.js"', f'src="login.js?v={login_v}"', 1).encode("utf-8")
+
+    def _html(body: bytes, request: Request) -> Response:
+        return Response(content=b"" if request.method == "HEAD" else body,
+                        media_type="text/html; charset=utf-8",
+                        headers={"Content-Length": str(len(body))})
+
+    @app.api_route("/", methods=["GET", "HEAD"])
+    @app.api_route("/index.html", methods=["GET", "HEAD"])
+    def serve_index(request: Request):
+        return _html(index_html, request)
+
+    @app.api_route("/login.html", methods=["GET", "HEAD"])
+    def serve_login(request: Request):
+        return _html(login_html, request)
+
     app.mount("/", StaticFiles(directory=web, html=True), name="web")
     return app
