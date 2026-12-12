@@ -1361,7 +1361,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     login_etag = f'"{hashlib.sha256(login_html).hexdigest()[:16]}"'
 
     def _html(body: bytes, etag: str, request: Request) -> Response:
-        if request.headers.get("if-none-match") == etag:
+        inm = request.headers.get("if-none-match", "")
+        if any(t.strip().removeprefix("W/") == etag for t in inm.split(",")):
             return Response(status_code=304, headers={"ETag": etag})
         return Response(content=b"" if request.method == "HEAD" else body,
                         media_type="text/html; charset=utf-8",

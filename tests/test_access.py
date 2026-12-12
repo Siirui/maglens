@@ -211,6 +211,7 @@ def test_front_end_files_revalidate_after_a_deploy(libdir, tmp_path):
         m_js = re.search(r'src="(app\.js\?v=[0-9a-f]{8})"', body)
         assert m_css and m_js and r.headers.get("etag"), path
         assert reader.get(path, headers={"If-None-Match": r.headers["etag"]}).status_code == 304
+        assert reader.get(path, headers={"If-None-Match": "W/" + r.headers["etag"]}).status_code == 304
         assert reader.get("/" + m_css.group(1)).status_code == 200
         assert anon.get("/" + m_css.group(1)).status_code == 200
         assert reader.get("/" + m_js.group(1)).status_code == 200

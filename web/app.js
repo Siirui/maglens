@@ -1239,8 +1239,9 @@ $("#stage").addEventListener("click", e => {
       const scale = window.visualViewport?.scale || 1;
       const near = nearestBox(pg, e.clientX, e.clientY, 18 / scale);
       if (near) { tapBox(+pg.dataset.page, near.dataset.id, near); return; }
+      const sec = $(`.psec[data-page="${pg.dataset.page}"]`);
       if (((S.tap === "bubble" && tapUiOn()) || spreadOn()) && !S.data[+pg.dataset.page]
-          && $(`.psec[data-page="${pg.dataset.page}"] .spinner`)) tapNotice("这一页译文还在加载中…");
+          && sec && (!sec.firstChild || sec.querySelector(".spinner"))) tapNotice("这一页译文还在加载中…");
     }
   }
   closeBubble(); hidePop();

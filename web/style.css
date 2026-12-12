@@ -453,7 +453,8 @@ dialog small { color: var(--ink3); font-weight: 400; }
   #user > .uname + * { margin-left: 0; }
   #user .me-short { display: inline; }
   #me-pw input { font-size: 16px; }  /* iOS zooms in on smaller inputs */
-  #bar > #user { margin-left: auto; padding-left: 8px; }
+  #bar > #user { margin-left: auto; }
+  #bar.reading > #user { padding-left: 8px; }
   #pager { padding: 6px 8px; flex-wrap: wrap; }
   #pager > * + * { margin-left: 6px; }
   #pager > .toc-btn { margin-left: 0; }
