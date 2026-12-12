@@ -570,3 +570,98 @@ def test_shelf_and_news_details():
     assert re.search(r"\.ndisp \.go \{[^}]*font-weight: 800; font-synthesis: none", css)
     assert re.search(r"\.ndisp \.go \{[^}]*color: var\(--on-color\)", css)
     assert re.search(r"\.ndisp \.sticker \{[^}]*color: var\(--on-color\)", css)
+
+
+DIALOG_FB = r"""
+const fs = require("fs");
+const app = fs.readFileSync(process.argv[1], "utf8");
+const start = app.indexOf("const mqOn = ");
+const end = app.indexOf("\nconst SHEET = ");
+const code = app.slice(start, end);
+let bd = null, focused = null, openList = [];
+const trigger = { isConnected: true, focus() { focused = "trigger"; } };
+var document = {
+  activeElement: trigger,
+  querySelector(s) { return s === "#dlg-backdrop" ? bd : s === "dialog.dlg-fb[open]" ? openList[0] || null : null; },
+  querySelectorAll(s) { return s === "dialog.dlg-fb[open]" ? openList.slice() : []; },
+  createElement(tag) { return { tag, id: "", hidden: false, onclick: null }; },
+  body: { appendChild(el) { bd = el; } },
+};
+const $ = s => document.querySelector(s);
+eval(code.replace(/^const /gm, "var "));
+// 1) mqOn supports both addEventListener and legacy addListener (Safari 13.4)
+const got = [];
+mqOn({ addEventListener(e, fn) { got.push(["new", e]); fn(); } }, () => got.push("ran1"));
+mqOn({ addListener(fn) { got.push(["old"]); fn(); } }, () => got.push("ran2"));
+// 2) native <dialog> path
+let nativeCalls = [];
+const nat = { open: false, showModal() { this.open = true; nativeCalls.push("show"); }, close() { this.open = false; nativeCalls.push("close"); } };
+openDlg(nat); openDlg(nat); const natOpen = isDlgOpen(nat); closeDlg(nat);
+// 3) fallback path (Safari < 15.4: no showModal / close)
+function makeFb(name) {
+  const listeners = {}, fmListeners = {};
+  let bindCount = 0;
+  const d = {
+    name, attrs: new Set(), classes: new Set(), tabIndex: -1,
+    hasAttribute(k) { return this.attrs.has(k); },
+    setAttribute(k) { this.attrs.add(k); if (k === "open" && !openList.includes(this)) openList.push(this); },
+    removeAttribute(k) { this.attrs.delete(k); if (k === "open") openList = openList.filter(x => x !== this); },
+    classList: { add(c) { d.classes.add(c); }, remove(c) { d.classes.delete(c); } },
+    querySelectorAll() { return [{ addEventListener(ev, fn) { fmListeners[ev] = fn; } }]; },
+    addEventListener(ev, fn) { bindCount++; listeners[ev] = fn; },
+    focus() { focused = name; document.activeElement = d; },
+    _listeners: listeners, _fm: fmListeners, _binds: () => bindCount,
+  };
+  return d;
+}
+const fb = makeFb("fb1"), fb2 = makeFb("fb2");
+openDlg(fb);
+const fbOpen = isDlgOpen(fb), bdShown = bd && !bd.hidden, fbCls = fb.classes.has("dlg-fb"), dlgFocused = focused;
+// non-cancel click inside dialog must not preventDefault or close
+let nonCancelPrev = false;
+fb._listeners.click({ target: { closest: () => null }, preventDefault() { nonCancelPrev = true; } });
+const stillOpen = isDlgOpen(fb);
+// form[method="dialog"] submit closes without reloading
+let prevented = false;
+fb._fm.submit({ preventDefault() { prevented = true; } });
+const afterSubmit = isDlgOpen(fb), bdHidden = bd && bd.hidden, refocused = focused;
+// cancel button click closes and second open does not duplicate listeners
+openDlg(fb);
+let cancelPrev = false;
+fb._listeners.click({ target: { closest: s => s.includes("cancel") }, preventDefault() { cancelPrev = true; } });
+const afterCancel = isDlgOpen(fb), bindsAfterReopen = fb._binds();
+// opening dialog B while dialog A is open replaces A and preserves the original trigger focus
+document.activeElement = trigger; focused = null;
+openDlg(fb);
+openDlg(fb2);
+const replacedA = !isDlgOpen(fb) && isDlgOpen(fb2);
+bd.onclick();
+const afterBackdrop = isDlgOpen(fb2), restoredTrigger = focused;
+console.log(JSON.stringify({ got, nativeCalls, natOpen, natClosed: !isDlgOpen(nat),
+  fbOpen, bdShown, fbCls, dlgFocused, nonCancelPrev, stillOpen, prevented, afterSubmit, bdHidden, refocused,
+  cancelPrev, afterCancel, bindsAfterReopen, replacedA, afterBackdrop, restoredTrigger }));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_dialog_and_matchmedia_fallback_for_older_safari():
+    """Safari / iPadOS < 15.4 has no <dialog>.showModal() (and 13.4 has no MediaQueryList.addEventListener):
+    every dialog goes through openDlg/closeDlg/isDlgOpen and falls back cleanly without reloading the page."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    login = (WEB / "login.html").read_text(encoding="utf-8")
+    # Every dialog open/close in app.js goes through the helpers (only openDlg/closeDlg touch native methods)
+    assert app.count(".showModal(") == 1 and app.count(".close(") == 1
+    for mq in ("LANDPHONE", "WIDE", "SHEET.mq", "WD_NARROW"):
+        assert f"{mq}.addEventListener" not in app
+    assert "dialog:not([open]) { display: none; }" in css
+    assert "#dlg-backdrop {" in css and "dialog.dlg-fb[open] {" in css and "max-height: calc(100% - 24px)" in css
+    assert "height: auto; min-height: 100%;" in login
+    out = json.loads(subprocess.run(["node", "-e", DIALOG_FB, str(APP)], capture_output=True, text=True, check=True).stdout)
+    assert out["got"] == [["new", "change"], "ran1", ["old"], "ran2"]
+    assert out["nativeCalls"] == ["show", "close"] and out["natOpen"] and out["natClosed"]
+    assert out["fbOpen"] and out["bdShown"] and out["fbCls"] and out["dlgFocused"] == "fb1"
+    assert not out["nonCancelPrev"] and out["stillOpen"]
+    assert out["prevented"] and not out["afterSubmit"] and out["bdHidden"] and out["refocused"] == "trigger"
+    assert out["cancelPrev"] and not out["afterCancel"] and out["bindsAfterReopen"] == 1
+    assert out["replacedA"] and not out["afterBackdrop"] and out["restoredTrigger"] == "trigger"

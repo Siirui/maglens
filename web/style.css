@@ -317,7 +317,11 @@ html.has-wm .pg::before { content: ""; position: absolute; inset: 0; pointer-eve
 
 /* glossary */
 dialog { border: 1px solid var(--line); border-radius: 10px; background: var(--paper); color: var(--ink); width: min(760px, 92vw); padding: 20px 24px; }
+dialog:not([open]) { display: none; }
 dialog::backdrop { background: rgba(0,0,0,.35); }
+#dlg-backdrop { position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 199; background: rgba(0,0,0,.35); }
+dialog.dlg-fb[open] { display: block; position: fixed; z-index: 200; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  margin: 0; max-height: calc(100% - 24px); overflow: auto; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
 dialog h2 { margin: 0 0 6px; font-size: 18px; }
 dialog small { color: var(--ink3); font-weight: 400; }
 .hint { font-size: 12.5px; color: var(--ink2); margin: 0 0 12px; }

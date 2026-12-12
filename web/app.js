@@ -74,20 +74,66 @@ const S = {
 };
 // Phones (portrait): the page fills the screen and the translation lives in a bottom sheet with three
 // heights: 0 = just a strip with the page title, 1 = half the screen, 2 = almost all of it.
+const mqOn = (mq, fn) => mq.addEventListener ? mq.addEventListener("change", fn) : mq.addListener?.(fn);
+// Native <dialog> modal API arrived in Safari 15.4; older iPadOS / iOS (13.4–15.3) run the rest of
+// app.js fine, so fall back to a centered overlay + backdrop rather than making 解锁全部 / 我的 / 目录 silent.
+const nativeDlg = dlg => !!(dlg && typeof dlg.showModal === "function");
+const isDlgOpen = dlg => !!(dlg && (nativeDlg(dlg) ? dlg.open : dlg.hasAttribute("open")));
+function openDlg(dlg) {
+  if (!dlg) return;
+  if (nativeDlg(dlg)) { if (!dlg.open) dlg.showModal(); return; }
+  if (dlg.hasAttribute("open")) return;
+  let prev = document.activeElement;
+  for (const other of document.querySelectorAll("dialog.dlg-fb[open]")) {
+    if (other._prevFocus) prev = other._prevFocus;
+    other.removeAttribute("open"); other.classList.remove("dlg-fb"); other._prevFocus = null;
+  }
+  if (!dlg._fb) {
+    dlg._fb = true;
+    for (const fm of dlg.querySelectorAll('form[method="dialog"]'))
+      fm.addEventListener("submit", e => { e.preventDefault(); closeDlg(dlg); });
+    dlg.addEventListener("click", e => {
+      if (e.target.closest('button[value="cancel"]')) { e.preventDefault(); closeDlg(dlg); }
+    });
+  }
+  let bd = $("#dlg-backdrop");
+  if (!bd) {
+    bd = document.createElement("div"); bd.id = "dlg-backdrop";
+    bd.onclick = () => { const open = document.querySelector("dialog.dlg-fb[open]"); if (open) closeDlg(open); };
+    document.body.appendChild(bd);
+  }
+  bd.hidden = false;
+  dlg._prevFocus = prev;
+  dlg.classList.add("dlg-fb");
+  dlg.setAttribute("open", "");
+  if (dlg.tabIndex < 0) dlg.tabIndex = -1;
+  try { dlg.focus(); } catch {}
+}
+function closeDlg(dlg) {
+  if (!dlg) return;
+  if (nativeDlg(dlg)) { if (dlg.open) dlg.close(); return; }
+  dlg.removeAttribute("open");
+  dlg.classList.remove("dlg-fb");
+  const bd = $("#dlg-backdrop");
+  if (bd && !document.querySelector("dialog.dlg-fb[open]")) bd.hidden = true;
+  const prev = dlg._prevFocus; dlg._prevFocus = null;
+  if (prev && prev.isConnected) try { prev.focus(); } catch {}
+}
+
 const SHEET = { mq: matchMedia("(max-width: 600px), (max-width: 860px) and (orientation: portrait)"),
   lvl: store.get("sheet", 0) };
 const sheetOn = () => SHEET.mq.matches;
 // landscape phones hide the fit/zoom buttons, so they must not inherit a fit or zoom saved elsewhere
 const LANDPHONE = matchMedia("(max-height: 500px) and (orientation: landscape)");
 const fixedFit = () => sheetOn() || LANDPHONE.matches;
-LANDPHONE.addEventListener("change", () => fitPages());
+mqOn(LANDPHONE, () => fitPages());
 // A picture printed across two pages (the server tells which pages: maglens.spreads) is shown as one, across
 // the window, with each page's translation under it. On a screen with the room for it only.
 const WIDE = matchMedia("(min-width: 900px) and (min-height: 501px)");
 const autoSpread = () => S.spread === "auto" && WIDE.matches;
 const spreadLayout = vis => autoSpread() && vis.length === 2;
 const spreadOn = () => $("#reader").classList.contains("spread");   // what render() last decided
-WIDE.addEventListener("change", () => { if (S.mag && !$("#reader").hidden && S.spread === "auto") render(); });
+mqOn(WIDE, () => { if (S.mag && !$("#reader").hidden && S.spread === "auto") render(); });
 
 // ---------------------------------------------------------------- routing
 function setTopNav(tab) {
@@ -581,7 +627,7 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
     setTimeout(hideHint, 3000);
   }
   new MutationObserver(maybeHint).observe($("#reader"), { attributes: true, attributeFilter: ["hidden"] });
-  SHEET.mq.addEventListener("change", () => setTimeout(maybeHint));  // after applyLayout() has built the sheet
+  mqOn(SHEET.mq, () => setTimeout(maybeHint));  // after applyLayout() has built the sheet
   maybeHint(); syncZoom();
 }
 // drag to pan when the page is larger than the stage (not while box-selecting)
@@ -871,7 +917,7 @@ function applyLayout() {
   fitPages();
   if (S.mag && document.activeElement?.id !== "magsel") fillMagSelect();  // short issue labels on phones
 }
-SHEET.mq.addEventListener("change", applyLayout);
+mqOn(SHEET.mq, applyLayout);
 new ResizeObserver(() => { if (sheetOn()) setSheet(SHEET.lvl, false); }).observe($("#reader"));
 applyLayout();
 // drag the handle to resize (snaps to the nearest height); a tap cycles 0 -> 1 -> 2 -> 0
@@ -982,7 +1028,7 @@ function bindFeedback() {
 }
 async function openFeedback() {
   const t = $("#fb-table");
-  t.textContent = "加载中…"; $("#fbdlg").showModal();
+  t.textContent = "加载中…"; openDlg($("#fbdlg"));
   let list;
   try { list = (await uapi("/api/feedback")).feedback; } catch (e) { t.textContent = e.message; return; }
   t.textContent = "";
@@ -993,7 +1039,7 @@ async function openFeedback() {
     const a = document.createElement("a");
     a.href = `#/m/${encodeURIComponent(f.mag_id)}/${f.page + 1}`;
     a.textContent = `${String(f.title || "").trim()} · 第 ${f.page + 1} 页`;
-    a.onclick = () => $("#fbdlg").close();
+    a.onclick = () => closeDlg($("#fbdlg"));
     const who = document.createElement("span"); who.textContent = f.user;
     const when = document.createElement("span"); when.textContent = new Date(f.time).toLocaleString();
     h.append(a, who, when);
@@ -1098,19 +1144,19 @@ const TOC = { id: null, list: null, req: 0 };
 async function openToc() {
   const dlg = $("#tocdlg"), list = $("#toc-list"), mag = S.mag, req = ++TOC.req;
   list.textContent = "加载中…";
-  if (!dlg.open) dlg.showModal();
+  if (!isDlgOpen(dlg)) openDlg(dlg);
   let toc = TOC.id === mag.id && !isAdmin() ? TOC.list : null;
   if (!toc) {
     try { toc = (await api(`/api/mag/${mag.id}/toc`)).toc; }
     catch { if (req === TOC.req && S.mag === mag) list.textContent = "目录没加载出来，过一会儿再试"; return; }
     Object.assign(TOC, { id: mag.id, list: toc });
   }
-  if (req !== TOC.req || S.mag !== mag || !dlg.open) return;
+  if (req !== TOC.req || S.mag !== mag || !isDlgOpen(dlg)) return;
   if (!toc.length) { list.innerHTML = `<div class="empty">这一期没有可用的目录。</div>`; return; }
   const here = visiblePages()[0], cur = toc.reduce((c, t, i) => t.page <= here ? i : c, -1);
   list.innerHTML = toc.map((t, i) => `<a href="#/m/${encodeURIComponent(mag.id)}/${t.page + 1}" class="toc-row${i === cur ? " cur" : ""}">
     <span class="toc-t">${esc(t.title)}</span><span class="toc-p">${t.page + 1}</span></a>`).join("");
-  for (const a of list.querySelectorAll("a")) a.onclick = () => { track("toc", { act: "jump" }); dlg.close(); };
+  for (const a of list.querySelectorAll("a")) a.onclick = () => { track("toc", { act: "jump" }); closeDlg(dlg); };
   list.querySelector(".cur")?.scrollIntoView({ block: "center" });
 }
 for (const b of document.querySelectorAll(".toc-btn")) b.onclick = e => { e.stopPropagation(); track("toc", { act: "open" }); openToc(); };
@@ -1144,7 +1190,7 @@ function unlockSignup(open) {
 function openUnlock() {
   track("unlock");
   unlockSignup(ME.signup);
-  $("#unlockdlg").showModal();
+  openDlg($("#unlockdlg"));
   $("#unlock-close").focus();
   // it may have opened or filled up since the page loaded (an answer that is not one, e.g. 429: as it was)
   fetch("/api/me").then(r => r.ok ? r.json() : Promise.reject(r.status)).then(me => unlockSignup(me.signup_all)).catch(() => {});
@@ -1167,22 +1213,22 @@ function inappHint() {
 let endFor = null;  // the issue the wish draft belongs to: kept while the card is closed and reopened
 async function openEnd() {
   const dlg = $("#enddlg"), mag = S.mag;
-  if (dlg.open) return;
+  if (isDlgOpen(dlg)) return;
   $("#end-title").textContent = `读完了！${seriesName(mag)} ${issueName(mag)}`;
   $("#end-msg").textContent = "";
   if (endFor !== mag.id) { $("#end-wish").value = ""; endFor = mag.id; }
   $("#end-next").innerHTML = "";
   // local no-account mode: nobody to send a wish to (same as the page feedback)
   $("#end-wish-box").hidden = $("#end-send").hidden = !ME.auth;
-  dlg.showModal();
+  openDlg(dlg);
   track("end", { mag: mag.id });
   $("#end-close").focus();  // not the text box: on a phone that would pop the keyboard over the covers
   let lib;
   try { lib = await api("/api/library"); } catch {
-    if (S.mag === mag && dlg.open) $("#end-next").innerHTML = `<p class="hint">推荐没加载出来，回书架看看。</p>`;
+    if (S.mag === mag && isDlgOpen(dlg)) $("#end-next").innerHTML = `<p class="hint">推荐没加载出来，回书架看看。</p>`;
     return;
   }
-  if (S.mag !== mag || !dlg.open) return;
+  if (S.mag !== mag || !isDlgOpen(dlg)) return;
   const rank = seriesRank(lib);
   // the newest issue of every magazine this account can open, this one's own magazine too (its next
   // issue is the obvious read), but not the issue just finished
@@ -1195,7 +1241,7 @@ async function openEnd() {
   $("#end-next").innerHTML = next.length ? `<h3>接着看</h3><div class="end-list">${next.slice(0, 8).map(m => `
     <a href="#/m/${encodeURIComponent(m.id)}" data-id="${esc(m.id)}"><img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">
       <span>${esc(seriesName(m))}</span><small>${esc(issueName(m))}</small></a>`).join("")}</div>` : "";
-  for (const a of $("#end-next").querySelectorAll("a")) a.onclick = () => { track("end_next", { mag: a.dataset.id }); dlg.close(); };
+  for (const a of $("#end-next").querySelectorAll("a")) a.onclick = () => { track("end_next", { mag: a.dataset.id }); closeDlg(dlg); };
 }
 $("#end-send").onclick = async () => {
   const text = $("#end-wish").value.trim(), msg = $("#end-msg");
@@ -1282,6 +1328,10 @@ $("#prev").onclick = () => go(S.rtl ? 1 : -1, "button");
 $("#next").onclick = () => go(S.rtl ? -1 : 1, "button");
 $("#pageinput").onchange = e => { location.hash = `#/m/${S.mag.id}/${clampPage(+e.target.value - 1) + 1}`; };
 document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && !e.isComposing) {
+    const fb = document.querySelector("dialog.dlg-fb[open]");
+    if (fb) { e.preventDefault(); e.stopImmediatePropagation(); closeDlg(fb); return; }
+  }
   if ($("#reader").hidden || ["INPUT", "TEXTAREA"].includes(e.target.tagName) || document.querySelector("dialog[open]")) return;
   if (e.key === "ArrowLeft") go(S.rtl ? 1 : -1, "key");
   else if (e.key === "ArrowRight") go(S.rtl ? -1 : 1, "key");
@@ -1307,7 +1357,7 @@ let gloss = [];
 $("#btn-gloss").onclick = async () => {
   const r = await api(`/api/glossary/${encodeURIComponent(S.mag.series)}`);
   gloss = r.terms; $("#gloss-series").textContent = S.mag.series; $("#gloss-filter").value = "";
-  drawGloss(); $("#gloss").showModal();
+  drawGloss(); openDlg($("#gloss"));
 };
 function drawGloss() {
   const f = $("#gloss-filter").value.trim();
@@ -1325,7 +1375,7 @@ $("#gloss-add").onclick = () => { gloss.unshift({ ja: "", zh: "", kind: "other",
 $("#gloss-save").onclick = async () => {
   await api(`/api/glossary/${encodeURIComponent(S.mag.series)}`, { method: "PUT",
     headers: { "Content-Type": "application/json" }, body: JSON.stringify({ terms: gloss }) });
-  $("#gloss").close(); $("#status").textContent = "术语表已保存（之后翻译的页面生效；已翻的页可点「重译」）";
+  closeDlg($("#gloss")); $("#status").textContent = "术语表已保存（之后翻译的页面生效；已翻的页可点「重译」）";
 };
 
 // ---------------------------------------------------------------- my account (anyone logged in with one)
@@ -1348,7 +1398,7 @@ function openMe() {
   $("#me-pw").hidden = shared; $("#me-shared").hidden = !shared;
   $("#me-name").value = u.name; $("#me-old").value = $("#me-new").value = "";
   meMsg("");
-  $("#medlg").showModal();
+  openDlg($("#medlg"));
 }
 function meMsg(text, err = false) { const m = $("#me-msg"); m.textContent = text; m.classList.toggle("err", err); }
 $("#me-save").onclick = async () => {
@@ -2517,7 +2567,7 @@ function renderWardrobePanel(ep, fade = false) {
   wardrobeStick();
 }
 // Narrowing the window past one column (or widening it back) moves how to wear a still back beside it.
-WD_NARROW.addEventListener?.("change", () => {
+mqOn(WD_NARROW, () => {
   if (WD.current && !$("#wardrobe").hidden) { wardrobeCapPlace(); renderWardrobePanel(WD.current); }
 });
 
