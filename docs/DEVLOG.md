@@ -1,14 +1,14 @@
 # MagLens 开发记录
 
-## 当前状态（2026-12-11）
+## 当前状态（2026-12-12）
 
 | 项目 | 状态 |
 |---|---|
 | 代码 | `~/Projects/maglens`，`main` 分支，306 个测试通过（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py`、`tests/fake_agy.py` 与日潮速报、电影衣橱权限测试），pyflakes 无警告 |
-| 杂志 PDF | `~/Magazines/2026`：14 本 POPEYE（2027.01 是 12-11 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 6 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 12 本；`Premium/` 1 本（`&Premium 2027.01`，12-11 新系列） |
-| 翻译数据 | `~/.maglens/maglens.sqlite3`：7 个系列 69 期全部翻完（2026-12-11），11,030 页里翻好 11,029 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 14 期 2,467 页；BRUTUS 17 期 2,041 页；2nd 6 期 1,119 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 12 期 2,882 页；&Premium 1 期 160 页 |
-| 翻译花费 | 前 65 期用 Haiku（按标价约 $108，计入 Claude 订阅额度）；2026-12-11 新增的 4 期（642 页）用 `agy` CLI + `gemini-4-hydrogen-medium`（计入 Antigravity 订阅额度，无额外 API 花费） |
-| 部署包 | `~/.maglens/dist`（69 期全部可读，5.15GB WebP + 精简数据库；日潮速报 4 期；电影衣橱 3 期），已同步到线上（2026-12-11：新增 4 期 2027.01 杂志，含文字框校正与 59 个新跨页）；日潮速报 4 期：2026-11-21、2026-11-27、2026-12-04、2026-12-10（12-10 手动生成并同步上线：39 篇、7 栏目、69 张高清 WebP，62/62 源全通；2026-11-19 一期按用户要求下线）；11-21、11-27 两期重新配过图（第 50 条） |
+| 杂志 PDF | `~/Magazines/2026`：14 本 POPEYE（2027.01 是 12-11 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 6 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 12 本；`Premium/` 13 本（`&Premium 2026.01`–`2027.01`，12-11/12-12 新系列） |
+| 翻译数据 | `~/.maglens/maglens.sqlite3`：7 个系列 81 期全部翻完（2026-12-12），12,782 页里翻好 12,781 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 14 期 2,467 页；BRUTUS 17 期 2,041 页；2nd 6 期 1,119 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 12 期 2,882 页；&Premium 13 期 1,912 页 |
+| 翻译花费 | 前 65 期用 Haiku（按标价约 $108，计入 Claude 订阅额度）；2026-12-11/12 新增的 16 期（2,394 页）用 `agy` CLI + `gemini-4-hydrogen-medium`（计入 Antigravity 订阅额度，无额外 API 花费） |
+| 部署包 | `~/.maglens/dist`（81 期全部可读，5.83GB WebP + 精简数据库；日潮速报 4 期；电影衣橱 3 期），已同步到线上（2026-12-12：新增 12 期 `&Premium 2026.01`–`2026.12`，含文字框校正与 48 个新跨页）；日潮速报 4 期：2026-11-21、2026-11-27、2026-12-04、2026-12-10（12-10 手动生成并同步上线：39 篇、7 栏目、69 张高清 WebP，62/62 源全通；2026-11-19 一期按用户要求下线）；11-21、11-27 两期重新配过图（第 50 条） |
 | 线上 | 2026-12-01 起是管理页 + 一次性设密码链接 + 邀请码不限期的版本（第 53、54 条）。服务器地址等私密信息在本机的 `docs/PRIVATE.md`（已加入 .gitignore，仓库是公开的）。**https://maglens.net**（2026-11-12 上线）：阿里云吉隆坡轻量通用型，Alibaba Cloud Linux 4，`ssh admin@<服务器IP>`，同步用 `deploy/sync.sh admin@<服务器IP>`。详见 [DEPLOY.md](DEPLOY.md) 开头 |
 | 本机服务 | `python run.py --manual`（只读，不调用模型）→ http://127.0.0.1:8765/ |
 | 电影衣橱 | **2026-12-05 已合并进 main 并上线**（用户同意）；期页改成「先讲电影和人物，再看海报里的穿搭」，先只用真海报和剧照（15 张图，每套造型只出现在一张图上，17 套造型），不画手绘；电脑上海报和剧照都是左边小图、中间图、右边服装（第 59–62 条）；按设计 review 改的一轮（第 63 条）2026-12-05 也已合并上线。做一期、更新一期的流程写成了项目 skill `wardrobe-episode`，设计 review 写成了 `maglens-design-review`（第 64 条）。第二期《痴迷》（Obsession，2026）做好了，按设计 review 改过一轮，人物卡头像换成清楚的大图，书架横幅和目录卡改写副标题（第 65–68 条）；第三期《峡湾》（Fjord，2026）做好了（第 69 条）。**2026-12-07 三期都已导入正式数据并同步上线**（用户同意；第一期重导以后头像也变清楚了，第 70 条）。第二轮设计 review 的 12 条改完（第 71 条：手机上点圆点以后的顺序、‹ › 不再随图挪、「期」字黑块等）。剩下几条（剧透、副标题人名、暗剧照小图、平板人物卡、大图翻页、目录铺满、页底竖海报）和「只放主要人物、人物卡跟人数排」也做完了（第 72、73 条，《痴迷》《峡湾》各剩两个人），三轮 code review 修完，已合并进 main。**2026-12-07 三期重新导入正式数据并同步上线**（用户同意；第 71 条的 12 条一起上线，线上删掉了去掉的人物用的 8 张图）。图和考据在 `~/Projects/maglens-hand-drawn`（本机 git 仓库，没有远端；流程见那里的 `PIPELINE.md`，生图交给 agy，见 `AGY.md`），第 57、58 条 |
@@ -564,6 +564,11 @@ deploy/sync.sh ubuntu@服务器IP
      - `web/app.js` 新增 `mqOn` 兼容 Safari 13.4 缺少 `MediaQueryList.addEventListener`（4 处 `LANDPHONE` / `WIDE` / `SHEET.mq` / `WD_NARROW`）。
      - `web/style.css` 新增 `dialog:not([open]) { display: none; }`、`#dlg-backdrop` 和 `dialog.dlg-fb[open]`；`web/login.html` 的 `body` 改为 `height: auto; min-height: 100%;`，iPad 横屏弹出软键盘时仍可滚动点到「登录」按钮。
    - **检查与上线**：Playwright 实测模拟旧版 iPadOS（删掉 `HTMLDialogElement.prototype.showModal/close/open` 和 `MediaQueryList.prototype.addEventListener`）下浅/深色 1024×768 完整走通「解锁全部 → 好的/Esc/遮罩关闭不刷新 → 已有账号？登录 → 登录成功 → 我的账号 → 阅读页目录」，并测过 1024×400 短横屏登录页以及原生模式 768 / 375 / 360 宽，0 报错、0 横向溢出；`tests/test_frontend.py` 新增 Node 回归测试（306 个测试全过，pyflakes 无警告）。两轮 code review 修完合并进 `main` 并用 `deploy/sync.sh` 同步上线，线上 `app.js`、`style.css`、`login.html` SHA-256 与本机一致，服务 `active`。
+78. **2026 年 12 期 `&Premium`（2026.01–2026.12）批量翻译并上线（2026-12-11 ~ 12-12）**：
+   - 将 `~/Downloads` 中的 12 个 PDF 统一重命名为 `&Premium 2026.01.pdf`～`&Premium 2026.12.pdf` 搬入 `~/Magazines/2026/Premium/`，全部归入 `&premium` 系列（与 2027.01 共 13 期）。
+   - 用 `python -m maglens.cli_runner --cli agy --model gemini-4-hydrogen-medium --concurrency 6 --only '&Premium 2026.'` 从新到旧一次性翻完 **1,752 / 1,752 页、0 错误**（前 11 期每本 10–13 分钟；第 12 期 `2026.01` 剩最后 18 页时命中 Gemini 5 小时额度自动暂停并在额度重置后自动续跑完成，无人工干预）。
+   - 核对全 12 期：0 字面 `\n`、0 漏接段落、全部首尾中文推广插页（及 `2026.02` 第 77 页夹页）均被 `inserted_pages` 自动跳过；微调了两期略宽的标签（`2026.07` 去掉「电影」只留「工作」，`2026.09` 去掉「漫画」只留「电影」）。
+   - 导出并上线：`maglens.publish` 渲染 12 期三档 WebP（约 685 MB）、文字框校正 1,562 页上的 13,684 个框、识别 48 个跨页；`deploy/sync.sh` 增量上传（首轮 rsync 中途 SSH 闪断，重跑续传完成）。线上数据库 SHA-256 与本机一致，13 期 `&premium` 页面图全部完整（81 本全部可读），服务 `active`，磁盘剩余 15G（49%），未登录 `/api/library` 仍是 401 且带 `X-Robots-Tag: noindex, nofollow`，游客见最新一期 `&Premium 2027.01` 及「还有 12 期」。
 
 ## 已知问题
 - 电影衣橱（第 71、72 条以后还在的）：目录卡的 VOL 贴纸盖住海报一角；两栏时竖版海报右边空一块（为了 ‹ › 不动，图靠左）。手机横屏、键盘操作时，点一个靠上的圆点，单品卡可能在屏幕下面（先保证圆点在屏幕里）。中文 Windows 上的标题字体没有真机看过；iOS 15.4 以前（不认识 `:focus-visible`）用外接键盘、网又慢时，焦点可能停在还没显示的圆点上（第三轮 code review 提的，只差图下载完的那一会儿，没改）。阅读页的译文标题（`.t-title .zh`，700 粗）在没有宋体以外衬线字的 Windows 上还是宋体模拟加粗，这一轮没动阅读页，要改得单页、跨页两种布局都看。
