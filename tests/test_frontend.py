@@ -665,3 +665,60 @@ def test_dialog_and_matchmedia_fallback_for_older_safari():
     assert out["prevented"] and not out["afterSubmit"] and out["bdHidden"] and out["refocused"] == "trigger"
     assert out["cancelPrev"] and not out["afterCancel"] and out["bindsAfterReopen"] == 1
     assert out["replacedA"] and not out["afterBackdrop"] and out["restoredTrigger"] == "trigger"
+
+
+TAP_BOX = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+var S = { selecting: false, tap: "sheet" };
+var SHEET = { lvl: 0 };
+var _sheet = false, _spread = false, _touch = false;
+var sheetOn = () => _sheet, spreadOn = () => _spread, isTouchTap = () => _touch;
+var log = [];
+function showBubble(n, id) { log.push(["bubble", n, id]); }
+function closeBubble() { log.push(["close"]); }
+function setSheet(l) { SHEET.lvl = l; log.push(["sheet", l]); }
+function activate(n, id, sc) { log.push(["act", n, id, sc]); }
+function toText(n, id) { log.push(["toText", n, id]); }
+var setTimeout = fn => fn();
+eval(src.match(/function tapBox\([\s\S]*?\n\}\n/)[0]);
+const run = (sheet, spread, touch, tap, lvl = 0) => {
+  log = []; _sheet = sheet; _spread = spread; _touch = touch; S.tap = tap; SHEET.lvl = lvl;
+  tapBox(3, "b1", {});
+  return log;
+};
+console.log(JSON.stringify({
+  phoneBubble: run(true, false, true, "bubble"),
+  phoneSheet: run(true, false, true, "sheet", 0),
+  ipadSpreadTouchSheet: run(false, true, true, "sheet"),
+  ipadSpreadTouchBubble: run(false, true, true, "bubble"),
+  ipadSingleTouchBubble: run(false, false, true, "bubble"),
+  ipadSingleTouchSheet: run(false, false, true, "sheet"),
+  desktopSpreadMouse: run(false, true, false, "bubble"),
+  desktopSingleMouse: run(false, false, false, "bubble"),
+}));
+"""
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_ipad_tap_to_read_and_safari14_inset_compat():
+    """Safari <= 14.0.x (iPadOS <= 14.4) drops CSS `inset:` (collapsing .ov and every .bx to 0x0), and
+    iPad touch taps must not trigger mouse hover traps; touch taps on spreads or with 点读 on open #bubble."""
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    # No CSS `inset:` property anywhere (box-shadow: inset and env(safe-area-inset-*) are fine)
+    assert re.findall(r"(?:^|[;{\s])inset\s*:", css) == []
+    assert ".ov { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }" in css
+    assert "#left {" in css and "position: relative;" in css.split("#left {")[1].split("}")[0]
+    assert "@media (hover: none), (pointer: coarse) { #btn-tap.phone-only { display: inline-block; } }" in css
+    assert "el.onmouseenter" not in app and "el.onmouseleave" not in app
+    assert 'e.pointerType !== "mouse"' in app
+    out = json.loads(subprocess.run(["node", "-e", TAP_BOX, str(APP)], capture_output=True, text=True, check=True).stdout)
+    assert out["phoneBubble"] == [["bubble", 3, "b1"]]
+    assert out["phoneSheet"] == [["sheet", 1], ["act", 3, "b1", False], ["act", 3, "b1", True]]
+    assert out["ipadSpreadTouchSheet"] == [["bubble", 3, "b1"]]
+    assert out["ipadSpreadTouchBubble"] == [["bubble", 3, "b1"]]
+    assert out["ipadSingleTouchBubble"] == [["bubble", 3, "b1"]]
+    assert out["ipadSingleTouchSheet"] == [["close"], ["act", 3, "b1", True]]
+    assert out["desktopSpreadMouse"] == [["close"], ["act", 3, "b1", True], ["toText", 3, "b1"]]
+    assert out["desktopSingleMouse"] == [["close"], ["act", 3, "b1", True]]
+

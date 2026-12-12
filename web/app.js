@@ -135,6 +135,16 @@ const spreadLayout = vis => autoSpread() && vis.length === 2;
 const spreadOn = () => $("#reader").classList.contains("spread");   // what render() last decided
 mqOn(WIDE, () => { if (S.mag && !$("#reader").hidden && S.spread === "auto") render(); });
 
+// Show 「点读」 on hybrid touch tablets (e.g. iPad with keyboard) once a touch is seen; CSS handles touch-only screens on load.
+window.addEventListener("touchstart", () => document.documentElement.classList.add("touch-ui"), { passive: true, once: true });
+let lastPtr = { type: "", at: 0 };
+const notePtr = e => { if (e.pointerType) lastPtr = { type: e.pointerType, at: Date.now() }; };
+document.addEventListener("pointerdown", notePtr, true);
+document.addEventListener("pointerup", notePtr, true);
+const isTouchTap = () => (Date.now() - lastPtr.at < 1000 && lastPtr.type)
+  ? lastPtr.type !== "mouse"
+  : matchMedia("(hover: none), (pointer: coarse)").matches;
+
 // ---------------------------------------------------------------- routing
 function setTopNav(tab) {
   for (const a of document.querySelectorAll("#topnav a"))
@@ -807,8 +817,8 @@ function drawPanel(n, r) {
   const pk = $("#peek-text"), first = n === visiblePages()[0];
   if (first || !pk.dataset.page) { pk.textContent = peekTitle(d); pk.dataset.page = first ? n : ""; }
   sec.querySelectorAll(".blk").forEach(el => {
-    el.onmouseenter = () => activate(n, el.dataset.id, false);
-    el.onmouseleave = () => activate(n, null);
+    el.addEventListener("pointerenter", e => { if (e.pointerType === "mouse") activate(n, el.dataset.id, false); });
+    el.addEventListener("pointerleave", e => { if (e.pointerType === "mouse") activate(n, null); });
     el.onclick = () => { activate(n, el.dataset.id, false); if (spreadOn() && getSelection().isCollapsed) toBox(n, el.dataset.id); };
   });
 }
@@ -823,13 +833,27 @@ function drawBoxes(n) {
   const ov = $(`.pg[data-page="${n}"] .ov`), d = S.data[n];
   if (!ov || !d) return;
   const drawn = new Set();
-  ov.innerHTML = d.blocks.filter(b => b.type !== "meta" || S.boxes).filter(b => !drawn.has(boxKey(b)) && drawn.add(boxKey(b))).map(b => {
+  const boxes = d.blocks.filter(b => (b.type !== "meta" && !trivial(b)) || S.boxes)
+    .filter(b => !drawn.has(boxKey(b)) && drawn.add(boxKey(b)))
+    // Larger boxes first so smaller nested captions/callouts paint on top and stay tappable
+    .sort((a, b) => (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]) - (a.bbox[2] - a.bbox[0]) * (a.bbox[3] - a.bbox[1]));
+  ov.innerHTML = boxes.map(b => {
     const [x0, y0, x1, y1] = b.bbox;
     return `<div class="bx" data-id="${b.id}" style="left:${x0 * 100}%;top:${y0 * 100}%;width:${(x1 - x0) * 100}%;height:${(y1 - y0) * 100}%"></div>`;
   }).join("");
   ov.querySelectorAll(".bx").forEach(el => {
-    el.onmouseenter = () => { if (!sheetOn()) { activate(n, el.dataset.id, true, true); showPop(n, el.dataset.id, el); } };
-    el.onmouseleave = () => { if (!sheetOn()) { activate(n, null); hidePop(); } };
+    // Only real mouse/trackpad hover previews in #pop: on iPadOS Safari, mutating DOM in hover on a
+    // touch tap cancels the first click (double-tap trap) and leaves #pop stuck on screen.
+    el.addEventListener("pointerenter", e => {
+      if (e.pointerType !== "mouse" || sheetOn() || $("#bubble")) return;
+      activate(n, el.dataset.id, true, true);
+      showPop(n, el.dataset.id, el);
+    });
+    el.addEventListener("pointerleave", e => {
+      if (e.pointerType !== "mouse" || sheetOn() || $("#bubble")) return;
+      activate(n, null);
+      hidePop();
+    });
     el.onclick = e => { e.stopPropagation(); tapBox(n, el.dataset.id, el); };
   });
 }
@@ -887,7 +911,8 @@ function showPop(n, id, el) {
 function hidePop() { const p = $("#pop"); if (p) p.hidden = true; }
 // reading the translation under a spread: a way back up to the pages, and on to the next ones
 function syncTop() { $("#totop").hidden = !(spreadOn() && $("#reader").scrollTop > $("#left").offsetHeight * 0.5); }
-$("#reader").addEventListener("scroll", () => { syncTop(); hidePop(); }, { passive: true });
+$("#reader").addEventListener("scroll", () => { syncTop(); hidePop(); if ($("#bubble")) closeBubble(); }, { passive: true });
+$("#stage").addEventListener("scroll", () => { if ($("#bubble")) closeBubble(); }, { passive: true });
 $("#totop").onclick = e => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.dataset.go) $(b.dataset.go === "prev" ? "#prev" : "#next").click();
@@ -926,6 +951,7 @@ applyLayout();
   let y0 = null, h0 = 0, moved = false, L = null;
   grab.addEventListener("pointerdown", e => {
     if (e.target.closest("button") || !sheetOn()) return;
+    closeBubble();
     y0 = e.clientY; h0 = right.offsetHeight; moved = false; L = sheetLevels();
     grab.setPointerCapture(e.pointerId); right.classList.add("dragging");
   });
@@ -955,42 +981,91 @@ function peekTitle(d) {
 }
 function tapBox(n, id, el) {
   if (S.selecting) return;
-  if (!sheetOn()) { activate(n, id, true, true); return spreadOn() ? toText(n, id) : undefined; }
-  if (S.tap === "bubble") return showBubble(n, id, el);
-  const raise = SHEET.lvl === 0;
-  if (raise) setSheet(1);
-  activate(n, id, false, true);
-  setTimeout(() => activate(n, id, true, true), raise ? 300 : 0);  // after the sheet has grown
+  if (sheetOn()) {
+    if (S.tap === "bubble") return showBubble(n, id, el);
+    const raise = SHEET.lvl === 0;
+    if (raise) setSheet(1);
+    activate(n, id, false, true);
+    setTimeout(() => activate(n, id, true, true), raise ? 300 : 0);  // after the sheet has grown
+    return;
+  }
+  // Wide layout (desktop / iPad landscape / large iPad portrait): on touch, show the reading bubble in
+  // place when 「点读」 is on or on a spread (where translation sits below the fold with no hover preview).
+  if (isTouchTap() && (S.tap === "bubble" || spreadOn())) return showBubble(n, id, el);
+  closeBubble();
+  activate(n, id, true, true);
+  if (spreadOn()) toText(n, id);
 }
 function showBubble(n, id, el) {
   closeBubble();
+  hidePop();
   const bs = boxMates(S.data[n]?.blocks, id).filter(b => !trivial(b));    // every paragraph of the box tapped
   if (!bs.length) return;
-  activate(n, id, false, true);
+  // On side-by-side layout (iPad landscape single page), keep the right translation column synced too
+  activate(n, id, !sheetOn() && !spreadOn(), true);
   const left = $("#left"), bub = document.createElement("div");
-  const hasJa = bs.some(showJa), notes = bs.map(b => b.note).filter(showNote);
+  const hasZh = bs.some(b => b.zh), hasJa = bs.some(showJa), notes = bs.map(b => b.note).filter(showNote);
+  const jaOnly = S.mode === "ja" && hasJa, bi = S.mode === "bi" && hasJa;
+  const canToggle = jaOnly ? hasZh : hasJa;
+  const toggleLabel = open => jaOnly ? (open ? "点一下收起译文" : "点一下看译文") : (open ? "点一下收起原文" : "点一下看原文");
   bub.id = "bubble";
-  bub.innerHTML = `<div class="bt"><span>P.${n + 1}</span><span class="grow"></span><button type="button" class="x" aria-label="关闭">✕</button></div>
-    <div class="zh"></div>${hasJa ? `<div class="ja" lang="ja" hidden></div><div class="more">点一下看原文</div>` : ""}
-    ${notes.length ? `<div class="note"></div>` : ""}`;
-  bub.querySelector(".zh").innerHTML = bs.map(b => txt(b.zh)).join("<br><br>");
-  if (hasJa) bub.querySelector(".ja").innerHTML = bs.filter(showJa).map(b => txt(b.ja)).join("<br><br>");
+  if (jaOnly) bub.classList.add("mode-ja");
+  bub.innerHTML = `<div class="bt"><span>P.${n + 1}</span><span class="grow"></span>`
+    + (spreadOn() ? `<button type="button" class="bt-go">↓ 译文</button>` : "")
+    + `<button type="button" class="x" aria-label="关闭">✕</button></div>`
+    + (jaOnly
+      ? `<div class="ja" lang="ja"></div>${hasZh ? `<div class="zh" hidden></div><div class="more">${toggleLabel(false)}</div>` : ""}`
+      : `<div class="zh"></div>${hasJa ? `<div class="ja" lang="ja"${bi ? "" : " hidden"}></div><div class="more">${toggleLabel(bi)}</div>` : ""}`)
+    + `${notes.length ? `<div class="note"></div>` : ""}`;
+  if (hasZh) bub.querySelector(".zh").innerHTML = bs.filter(b => b.zh).map(b => txt(b.zh)).join("<br><br>");
+  if (hasJa) bub.querySelector(".ja").innerHTML = (jaOnly ? bs.map(b => b.ja || b.zh) : bs.filter(showJa).map(b => b.ja)).filter(Boolean).map(txt).join("<br><br>");
   if (notes.length) bub.querySelector(".note").innerHTML = notes.map(txt).join("<br>");
   left.appendChild(bub);
-  const r = el.getBoundingClientRect(), L = left.getBoundingClientRect();
-  const room = L.height - (parseFloat($("#reader").style.getPropertyValue("--peek")) || 64);
-  const below = r.bottom - L.top + 8, above = r.top - L.top - bub.offsetHeight - 8;
-  bub.style.top = (below + bub.offsetHeight <= room ? below : Math.max(8, above)) + "px";
+
+  const r = el.getBoundingClientRect(), L = left.getBoundingClientRect(), rdR = $("#reader").getBoundingClientRect();
+  const minTop = Math.max(8, rdR.top - L.top + 8);
+  const bottomCover = sheetOn()
+    ? Math.max($("#right")?.offsetHeight || 0, parseFloat($("#reader").style.getPropertyValue("--peek")) || 64)
+    : ($("#pager")?.offsetHeight || 0) + ($("#thumbs")?.offsetHeight || 0);
+  const room = Math.max(minTop + 80, Math.min(L.height - bottomCover, rdR.bottom - L.top));
+  if (L.width > 540) {
+    const bw = Math.min(440, L.width - 24);
+    bub.classList.add("wide");
+    bub.style.width = bw + "px";
+    const bh = bub.offsetHeight;
+    const below = r.bottom - L.top + 8, above = r.top - L.top - bh - 8;
+    const cx = Math.min(L.width - bw - 12, Math.max(12, (r.left + r.right) / 2 - L.left - bw / 2));
+    const clampY = y => Math.min(Math.max(minTop, room - bh - 8), Math.max(minTop, y));
+    if (below + bh <= room - 6) {
+      bub.style.left = cx + "px"; bub.style.top = Math.max(minTop, below) + "px";
+    } else if (above >= minTop) {
+      bub.style.left = cx + "px"; bub.style.top = above + "px";
+    } else if (r.right - L.left + 10 + bw <= L.width - 8) {
+      bub.style.left = (r.right - L.left + 10) + "px"; bub.style.top = clampY(r.top - L.top) + "px";
+    } else if (r.left - L.left - 10 - bw >= 8) {
+      bub.style.left = (r.left - L.left - 10 - bw) + "px"; bub.style.top = clampY(r.top - L.top) + "px";
+    } else {
+      bub.style.left = cx + "px"; bub.style.top = clampY(below) + "px";
+    }
+  } else {
+    const bh = bub.offsetHeight;
+    const below = r.bottom - L.top + 8, above = r.top - L.top - bh - 8;
+    bub.style.top = (below + bh <= room ? Math.max(minTop, below) : Math.max(minTop, above)) + "px";
+  }
   bub.querySelector(".x").onclick = e => { e.stopPropagation(); closeBubble(); };
-  bub.onclick = () => {
-    if (!hasJa) return;
-    const ja = bub.querySelector(".ja"); ja.hidden = !ja.hidden;
-    bub.querySelector(".more").textContent = ja.hidden ? "点一下看原文" : "点一下收起原文";
+  const goBtn = bub.querySelector(".bt-go");
+  if (goBtn) goBtn.onclick = e => { e.stopPropagation(); closeBubble(); activate(n, id, false, true); toText(n, id); };
+  bub.onclick = e => {
+    e.stopPropagation();
+    if (!canToggle) return;
+    const extra = bub.querySelector(jaOnly ? ".zh" : ".ja");
+    extra.hidden = !extra.hidden;
+    bub.querySelector(".more").textContent = toggleLabel(!extra.hidden);
   };
 }
 function closeBubble() { const b = $("#bubble"); if (b) { b.remove(); activate(0, null); } }
-// tapping the page outside any passage closes the bubble
-$("#stage").addEventListener("click", e => { if (!e.target.closest(".bx")) closeBubble(); });
+// tapping the page outside any passage closes the bubble (and any hover preview)
+$("#stage").addEventListener("click", e => { if (!e.target.closest(".bx")) { closeBubble(); hidePop(); } });
 
 // ---------------------------------------------------------------- feedback (readers -> admin)
 // The draft survives page turns (the panel is rebuilt on every render), so a stray swipe loses nothing.
@@ -1312,14 +1387,18 @@ function syncToolButtons() {
   $("#btn-tap").classList.toggle("on", S.tap === "bubble");
 }
 function setSelecting(v) { S.selecting = v; $("#pages").classList.toggle("selecting", v); syncToolButtons(); }
-$("#mode").onclick = e => { if (e.target.dataset.mode) { S.mode = e.target.dataset.mode; store.set("mode", S.mode); syncToolButtons(); track("mode", { to: S.mode }); } };
+$("#mode").onclick = e => { if (e.target.dataset.mode) { S.mode = e.target.dataset.mode; store.set("mode", S.mode); closeBubble(); syncToolButtons(); track("mode", { to: S.mode }); } };
 $("#btn-spread").onclick = () => {      // 自动 -> 全部 -> 关 -> 自动
   S.spread = { auto: "all", all: "off", off: "auto" }[S.spread]; store.set("spreads", S.spread); render();
 };
 $("#btn-dir").onclick = () => { S.rtl = !S.rtl; store.set("rtl", S.rtl); render(); };
 $("#btn-boxes").onclick = () => { S.boxes = !S.boxes; render(); };
 $("#btn-select").onclick = () => setSelecting(!S.selecting);
-$("#btn-tap").onclick = () => { S.tap = S.tap === "bubble" ? "sheet" : "bubble"; store.set("tap", S.tap); closeBubble(); syncToolButtons(); track("tap", { to: S.tap }); };
+$("#btn-tap").onclick = () => {
+  S.tap = S.tap === "bubble" ? "sheet" : "bubble"; store.set("tap", S.tap); closeBubble();
+  if (S.tap === "bubble" && sheetOn() && SHEET.lvl > 0) setSheet(0);
+  syncToolButtons(); track("tap", { to: S.tap });
+};
 $("#btn-retry").onclick = () => visiblePages().forEach(retry);
 // per-page retry buttons in the panel (no inline onclick: the CSP forbids inline handlers)
 $("#panel").addEventListener("click", e => { const b = e.target.closest(".retry-page"); if (b) retry(+b.dataset.page); });
@@ -1338,7 +1417,7 @@ document.addEventListener("keydown", e => {
   else if (e.key === "s") $("#btn-spread").click();
   else if (e.key === "b" && isAdmin()) $("#btn-boxes").click();
   else if (e.key === "r" && canTranslate()) $("#btn-select").click();
-  else if (e.key === "Escape") setSelecting(false);
+  else if (e.key === "Escape") { closeBubble(); hidePop(); setSelecting(false); }
   else if (e.key === "+" || e.key === "=") setZoom(zoomNow() * 1.25);
   else if (e.key === "-" || e.key === "_") setZoom(zoomNow() / 1.25);
   else if (e.key === "0") setZoom(1);

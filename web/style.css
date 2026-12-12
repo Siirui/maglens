@@ -196,21 +196,26 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 
 /* reader */
 #reader { display: flex; height: calc(100% - var(--top)); }
-#left { flex: 1 1 58%; display: flex; flex-direction: column; background: var(--stage); min-width: 0; }
+#left { flex: 1 1 58%; display: flex; flex-direction: column; background: var(--stage); min-width: 0; position: relative; }
 #divider { width: 5px; cursor: col-resize; background: var(--line); }
 #right { flex: 1 1 42%; overflow: auto; background: var(--paper); min-width: 280px; }
 #stage { flex: 1; overflow: auto; min-height: 0; display: flex; padding: 16px; overscroll-behavior: contain; }
 #pages { display: flex; gap: 0; margin: auto; flex: none; }
 .pg { position: relative; flex: none; box-shadow: var(--page-shadow); background: #fff; }
 .pg img { height: 100%; width: 100%; display: block; user-select: none; -webkit-user-drag: none; }
-.ov { position: absolute; inset: 0; }
+/* Explicit top/right/bottom/left instead of `inset: 0`: Safari < 14.1 (iPadOS <= 14.4) drops `inset`,
+   collapsing .ov to 0x0 and making every .bx tap target unclickable. */
+.ov { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
 /* per-account watermark (app.js setWatermark): two tiles across the page, so it scales with the page.
    ::before paints above the image but below .ov, so box highlights stay on top. */
-html.has-wm .pg::before { content: ""; position: absolute; inset: 0; pointer-events: none;
+html.has-wm .pg::before { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; pointer-events: none;
   background-image: var(--wm); background-size: 50% auto; background-repeat: repeat; opacity: .07; }
-.bx { position: absolute; border: 1.5px solid transparent; border-radius: 2px; cursor: pointer; transition: background .12s; }
+.bx { position: absolute; border: 1.5px solid transparent; border-radius: 2px; cursor: pointer; touch-action: manipulation; transition: background .12s; }
 .showboxes .bx { border-color: rgba(210, 69, 45, .55); }
-.bx:hover { background: var(--accent-soft); }
+/* Only real pointing devices hover: on iPad/touch screens :hover sticks after tapping */
+@media (hover: hover) and (pointer: fine) {
+  .bx:hover { background: var(--accent-soft); }
+}
 .bx.active { background: var(--hl); border-color: var(--hl-line); }
 .selecting .ov { cursor: crosshair; }
 .selecting .bx { pointer-events: none; }
@@ -277,7 +282,9 @@ html.has-wm .pg::before { content: ""; position: absolute; inset: 0; pointer-eve
 .summary { font-size: 13px; color: var(--ink2); background: var(--bg); padding: 8px 12px; border-radius: 6px; margin-bottom: 16px; }
 .blk { padding: 8px 10px; margin: 0 -10px 4px; border-radius: 6px; border-left: 3px solid transparent; cursor: pointer;
   overflow-wrap: break-word; overflow-wrap: anywhere; }  /* long unspaced runs, e.g. "UK5.0(23.5cm)/UK5.5(24.0cm)/…" */
-.blk:hover { background: var(--bg); }
+@media (hover: hover) and (pointer: fine) {
+  .blk:hover { background: var(--bg); }
+}
 .blk.active { background: var(--hl); border-left-color: var(--hl-line); }
 .blk .tag { font-size: 10.5px; color: var(--ink3); letter-spacing: .05em; margin-bottom: 2px; }
 .blk .tag .sup { color: var(--accent); margin-left: 6px; }
@@ -490,6 +497,9 @@ dialog small { color: var(--ink3); font-weight: 400; }
    html.sheet-ui is set by app.js (portrait phones / narrow portrait tablets). Landscape keeps the side-by-side layout. */
 .phone-only, #grab { display: none; }
 html.sheet-ui .phone-only { display: inline-block; }
+/* Show 「点读」 on touch tablets in landscape too (e.g. iPad 1024x768); pure desktop mice stay clean */
+@media (hover: none), (pointer: coarse) { #btn-tap.phone-only { display: inline-block; } }
+html.touch-ui #btn-tap.phone-only { display: inline-block; }
 html.sheet-ui #reader { position: relative; flex-direction: column; overflow: hidden; }
 html.sheet-ui #left { flex: 1 1 auto !important; height: auto; min-height: 0; position: relative; }
 html.sheet-ui #divider, html.sheet-ui #pager, html.sheet-ui #thumbs { display: none; }
@@ -516,12 +526,16 @@ html.sheet-ui .phead { margin-top: 0; }
 /* tap mode: a bubble with the passage's translation, right on the page */
 #bubble { position: absolute; left: 10px; right: 10px; z-index: 5; max-height: 45%; overflow: auto; padding: 10px 14px 12px;
   background: var(--paper); color: var(--ink); border: 2px solid var(--hard); border-radius: 14px; box-shadow: 4px 4px 0 var(--hard);
-  overflow-wrap: break-word; overflow-wrap: anywhere; }
+  overflow-wrap: break-word; overflow-wrap: anywhere; -webkit-overflow-scrolling: touch; }
+#bubble.wide { right: auto; max-height: 55%; }
 #bubble .bt { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 700; color: var(--ink3); letter-spacing: .06em; }
 #bubble .bt .grow { flex: 1; }
-#bubble .x { border: 0; padding: 2px 4px; font-size: 16px; color: var(--ink2); }
-#bubble .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.8; margin-top: 2px; }
-#bubble .ja { font-family: var(--ja); font-size: calc(13px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
+#bubble .bt-go { border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 11.5px; font-weight: 600; color: var(--ink2); margin-right: 6px; }
+#bubble .x { border: 0; padding: 2px 6px; font-size: 16px; color: var(--ink2); }
+#bubble .zh { font-size: calc(15.5px * var(--fs, 1)); line-height: 1.8; margin-top: 2px; white-space: pre-wrap; }
+#bubble .ja { font-family: var(--ja); font-size: calc(13px * var(--fs, 1)); line-height: 1.7; color: var(--ink2); margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); white-space: pre-wrap; }
+#bubble.mode-ja .ja { color: var(--ink); font-size: calc(15px * var(--fs, 1)); margin-top: 2px; padding-top: 0; border-top: 0; }
+#bubble.mode-ja .zh { color: var(--ink2); font-size: calc(14px * var(--fs, 1)); margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--line); }
 #bubble .note { font-size: calc(12.5px * var(--fs, 1)); color: var(--ink2); margin-top: 6px; }
 #bubble .note::before { content: "译注 · "; color: var(--accent); }
 #bubble .more { margin-top: 6px; font-size: 11.5px; color: var(--ink3); }
@@ -777,7 +791,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
    text is taller still, the column stretches and the pictures fill it. They are laid over the column so that
    their own shapes cannot push its width around. */
 .ndrop-lead-media { position: relative; place-self: stretch; min-width: 0; background: var(--line); }
-.ndrop-lead-media > .nphoto, .ndrop-lead-media > .npair { position: absolute; inset: 0; }
+.ndrop-lead-media > .nphoto, .ndrop-lead-media > .npair { position: absolute; top: 0; right: 0; bottom: 0; left: 0; }
 .ndrop-lead-media .nphoto { aspect-ratio: auto !important; }
 /* browsers without aspect-ratio (iOS before 15): nothing else gives this column a height */
 @supports not (aspect-ratio: 1) { .ndrop-lead-media { min-height: 300px; } }
@@ -880,7 +894,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
 
 /* full-screen CSP-safe HD lightbox */
 .nlb {
-  position: fixed; inset: 0; z-index: 80; background: rgba(12, 11, 10, .94);
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 80; background: rgba(12, 11, 10, .94);
   display: flex; align-items: center; justify-content: center;
   padding: max(20px, env(safe-area-inset-top, 0px)) 56px max(20px, env(safe-area-inset-bottom, 0px));
 }
@@ -888,7 +902,7 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   margin: 0; display: flex; flex-direction: column; align-items: center; max-width: 100%; max-height: 100%;
 }
 .nlb-stage img {
-  max-width: min(92vw, 1400px); max-height: 80dvh; object-fit: contain;
+  max-width: min(92vw, 1400px); max-height: 80vh; max-height: 80dvh; object-fit: contain;
   border-radius: 4px; box-shadow: 0 16px 48px rgba(0, 0, 0, .55);
 }
 .nlb.w-lb .nlb-stage img { background: var(--w-board); padding: 14px; border-radius: 10px; }
@@ -1196,11 +1210,11 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 }
 .wp-frame.both { cursor: ew-resize; }
 .wp-img {
-  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block;
+  position: absolute; top: 0; right: 0; bottom: 0; left: 0; width: 100%; height: 100%; object-fit: cover; display: block;
   pointer-events: none; -webkit-user-drag: none;
 }
 .wp-frame.cutout .wp-img { object-fit: contain; padding: 14px; box-sizing: border-box; }
-.wp-over { position: absolute; inset: 0; background: var(--w-board); }
+.wp-over { position: absolute; top: 0; right: 0; bottom: 0; left: 0; background: var(--w-board); }
 .wp-frame.both .wp-over { clip-path: inset(0 0 0 var(--wp-split)); }
 .wp-split {
   position: absolute; top: 0; bottom: 0; left: var(--wp-split); z-index: 1; width: 4px; margin-left: -2px;
@@ -1243,7 +1257,7 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
   text-shadow: 0 0 3px var(--w-pin-num-shadow); box-shadow: 0 0 0 3px var(--w-pin-ring), 0 2px 6px rgba(0, 0, 0, .2);
   transition: transform .15s, background .15s, box-shadow .15s;
 }
-.wp-frame .w-pin::after { content: ""; position: absolute; inset: -7px; border-radius: 50%; }   /* a bigger target */
+.wp-frame .w-pin::after { content: ""; position: absolute; top: -7px; right: -7px; bottom: -7px; left: -7px; border-radius: 50%; }   /* a bigger target */
 .wp-frame .w-pin:focus-visible { background: var(--accent); }
 .wp-frame .w-pin.on { z-index: 4; background: var(--yellow); text-shadow: none; }
 /* not on an empty frame (app.js: the image's load), and another person's quieter on a picture of several (app.js
@@ -1260,8 +1274,8 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 /* a touch screen has no pointing: the pins stay see-through, just less so */
 @media not all and (hover: hover) and (pointer: fine) {   /* anything else is a finger: no pointing, a bigger pin */
   .wp-bar .wp-nav button { position: relative; width: 40px; height: 40px; }   /* (over .wp-nav button below) */
-  .wp-nav button::after { content: ""; position: absolute; inset: -3px; }   /* 44px to a finger, one line on a phone */
-  .wp-zoom::after { content: ""; position: absolute; inset: -6px; }
+  .wp-nav button::after { content: ""; position: absolute; top: -3px; right: -3px; bottom: -3px; left: -3px; }   /* 44px to a finger, one line on a phone */
+  .wp-zoom::after { content: ""; position: absolute; top: -6px; right: -6px; bottom: -6px; left: -6px; }
   .w-src { padding-block: 8px; margin-top: 2px; }
   .wi-look { min-height: 40px; }
   .wp-frame .w-pin { background: var(--w-pin-fill-touch); width: 28px; height: 28px; font-size: 12px; }

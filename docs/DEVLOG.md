@@ -4,7 +4,7 @@
 
 | 项目 | 状态 |
 |---|---|
-| 代码 | `~/Projects/maglens`，`main` 分支，306 个测试通过（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py`、`tests/fake_agy.py` 与日潮速报、电影衣橱权限测试），pyflakes 无警告 |
+| 代码 | `~/Projects/maglens`，`main` 分支，307 个测试通过（含 `tests/test_frontend.py`、`tests/test_sync_prune.py`、`tests/test_boxfix.py`、`tests/test_reflow.py`、`tests/test_spreads.py`、`tests/fake_agy.py` 与日潮速报、电影衣橱权限测试），pyflakes 无警告 |
 | 杂志 PDF | `~/Magazines/2026`：14 本 POPEYE（2027.01 是 12-11 新加的；2 月号原本是 JPG 文件夹，已转成 PDF 放在 `~/.maglens/converted/`）；`BRUTUS/` 17 本；`2nd/` 6 本；`FUDGE/` 10 本；`MENS_FUDGE/` 9 本；`Lightning/` 12 本；`Premium/` 13 本（`&Premium 2026.01`–`2027.01`，12-11/12-12 新系列） |
 | 翻译数据 | `~/.maglens/maglens.sqlite3`：7 个系列 81 期全部翻完（2026-12-12），12,782 页里翻好 12,781 页，只差 POPEYE 4 月号第 145 页（每次都被内容过滤拦下，只能看原图）。POPEYE 14 期 2,467 页；BRUTUS 17 期 2,041 页；2nd 6 期 1,119 页；FUDGE 10 期 1,264 页；MEN'S FUDGE 9 期 1,097 页；Lightning 12 期 2,882 页；&Premium 13 期 1,912 页 |
 | 翻译花费 | 前 65 期用 Haiku（按标价约 $108，计入 Claude 订阅额度）；2026-12-11/12 新增的 16 期（2,394 页）用 `agy` CLI + `gemini-4-hydrogen-medium`（计入 Antigravity 订阅额度，无额外 API 花费） |
@@ -569,6 +569,12 @@ deploy/sync.sh ubuntu@服务器IP
    - 用 `python -m maglens.cli_runner --cli agy --model gemini-4-hydrogen-medium --concurrency 6 --only '&Premium 2026.'` 从新到旧一次性翻完 **1,752 / 1,752 页、0 错误**（前 11 期每本 10–13 分钟；第 12 期 `2026.01` 剩最后 18 页时命中 Gemini 5 小时额度自动暂停并在额度重置后自动续跑完成，无人工干预）。
    - 核对全 12 期：0 字面 `\n`、0 漏接段落、全部首尾中文推广插页（及 `2026.02` 第 77 页夹页）均被 `inserted_pages` 自动跳过；微调了两期略宽的标签（`2026.07` 去掉「电影」只留「工作」，`2026.09` 去掉「漫画」只留「电影」）。
    - 导出并上线：`maglens.publish` 渲染 12 期三档 WebP（约 685 MB）、文字框校正 1,562 页上的 13,684 个框、识别 48 个跨页；`deploy/sync.sh` 增量上传（首轮 rsync 中途 SSH 闪断，重跑续传完成）。线上数据库 SHA-256 与本机一致，13 期 `&premium` 页面图全部完整（81 本全部可读），服务 `active`，磁盘剩余 15G（49%），未登录 `/api/library` 仍是 401 且带 `X-Robots-Tag: noindex, nofollow`，游客见最新一期 `&Premium 2027.01` 及「还有 12 期」。
+79. **修复 iPad 点读功能失效与横屏/跨页气泡体验（2026-12-12，分支 `feat/ipad-tap-fix`，用户反馈 iPad 点读有问题）**：
+   - **定位**：结合线上 Caddy 日志与 `events.jsonl` 确认 一位读者 的 iPad 为 `Safari 14.0.3`（iPadOS 14.4），登录后连续阅读 `POPEYE 2026.08` 湘南地图跨页（33–34 页）与 `2026年 07月` 跨页（19–30 页），查出四处叠加问题：① **旧版 Safari `inset` 失效**：`web/style.css` 的 `.ov { position: absolute; inset: 0; }`（及全站另外 8 处 `inset:`）在 Safari 14.1 / iPadOS 14.5 之前完全不支持，`.ov` 坍缩为 `0×0`，页面上所有百分比 `.bx` 热区全部 `0×0`，点哪里都没反应；② **所有 iPadOS 触屏 hover 陷阱**：`.bx` 绑定的 `onmouseenter` 在跨页触屏点击时会先弹出 `#pop` 改变可见 DOM，导致 WebKit 吞掉第一次 `click`，且点空白处不关 `#pop`；`.bx:hover` / `.blk:hover` 未限制 `@media (hover: hover) and (pointer: fine)` 导致粘滞高亮；③ **iPad 横屏与跨页缺气泡点读**：`#btn-tap` 标了 `.phone-only` 在 iPad 横屏隐藏，跨页触屏点文字只能被直接滚到底部译文区；④ **空块遮挡与竖屏气泡细节**：`POPEYE 2026.08` 第 34 页上 `drawBoxes` 未过滤无译文的 `trivial` 块（如空块 `b76` 盖住有译文的 `b23`）拦截点击；竖屏抽屉展开时点「点读」未收起抽屉，气泡定位未避开展开的抽屉，且未遵循「中文 / 对照 / 原文」模式。
+   - **修复**：
+     - `web/style.css`：全部 9 处 `inset:` 展开为 `top/right/bottom/left`（`#nlb-img` 补 `80vh` 兜底）；`#left` 补 `position: relative`；`.bx` 加 `touch-action: manipulation`，`.bx:hover` / `.blk:hover` 包进 `@media (hover: hover) and (pointer: fine)`；`@media (hover: none), (pointer: coarse)` 与 `html.touch-ui` 显示 `#btn-tap`（纯桌面鼠标端依然隐藏）；新增 `#bubble.wide`（iPad 限宽 440px）、`.bt-go`（跨页跳转底部译文）与 `#bubble.mode-ja` 样式。
+     - `web/app.js`：`.bx` / `.blk` 改用 `pointerenter` / `pointerleave` 且仅 `e.pointerType === "mouse"` 时触发悬浮预览（外接鼠标/触控板照旧，手指/Apple Pencil 零双击陷阱）；用 `lastPtr` + `isTouchTap()` 区分触屏与鼠标，跨页触屏点击（无论是否开「点读」）和触屏开启「点读」时均原地弹出 `#bubble`（智能避开被点文字与抽屉/页栏，跨页右上角提供「↓ 译文」）；`drawBoxes` 过滤 `trivial(b)`（保留管理员 `S.boxes` 调试显示）并按面积降序排布使小框始终在顶层可点；竖屏开「点读」自动收起抽屉；点空白处、滚动或按 Esc 同时关闭 `#bubble` 和 `#pop`。
+   - **检查**：Playwright 在 `POPEYE 2026.08` 第 34 页实测 iPad 横屏 1024×768（浅/深色、跨页与单页、中文/对照/原文、跳转底部译文、空白关闭）、iPad 竖屏 768×1024（抽屉自动收起 + 限宽气泡）、桌面鼠标 1440×900（隐藏点读按钮 + hover `#pop` + 点击跳转）、iPhone 375×812 与安卓 360×780，全部 0 报错、0 横向溢出；`tests/test_frontend.py` 新增 `test_ipad_tap_to_read_and_safari14_inset_compat`（含零 CSS `inset:` 回归检查），307 个测试全过，pyflakes 无警告。
 
 ## 已知问题
 - 电影衣橱（第 71、72 条以后还在的）：目录卡的 VOL 贴纸盖住海报一角；两栏时竖版海报右边空一块（为了 ‹ › 不动，图靠左）。手机横屏、键盘操作时，点一个靠上的圆点，单品卡可能在屏幕下面（先保证圆点在屏幕里）。中文 Windows 上的标题字体没有真机看过；iOS 15.4 以前（不认识 `:focus-visible`）用外接键盘、网又慢时，焦点可能停在还没显示的圆点上（第三轮 code review 提的，只差图下载完的那一会儿，没改）。阅读页的译文标题（`.t-title .zh`，700 粗）在没有宋体以外衬线字的 Windows 上还是宋体模拟加粗，这一轮没动阅读页，要改得单页、跨页两种布局都看。
