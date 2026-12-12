@@ -347,3 +347,119 @@ def test_guess_series():
     assert guess_series("BRUTUS No.1061") == "brutus"
     assert guess_series("BRUTUS 特別編集") == "brutus"
     assert guess_series("2nd 2026.11") == guess_series("2nd 2026.01") == "2nd"
+    assert guess_series("2nd2027.01") == "2nd"
+    assert guess_series("&Premium 2027.01") == guess_series("&Premium2027.01") == "&premium"
+    assert "&premium" in load_config().shelf_about
+
+
+def _agy_runner(tmp_path, pdf):
+    from maglens.cli_runner import Runner
+    from maglens.store import Store
+    cfg = load_config(data_dir=tmp_path)
+    store = Store(cfg.db_path)
+    store.upsert_magazine({**mag(pdf), "aspect": 0.7, "mtime": 0})
+    fake = str(Path(__file__).resolve().parent / "fake_agy.py")
+    return Runner(cfg, store, "gemini-4-hydrogen-medium", 2, fake, cli="agy"), store
+
+
+def test_agy_runner_translates_unescapes_and_cleans_conversations(tmp_path, pdf, monkeypatch):
+    clean_log = tmp_path / "cleaned.txt"
+    monkeypatch.setenv("FAKE_AGY_CLEAN_LOG", str(clean_log))
+    r, store = _agy_runner(tmp_path, pdf)
+    store.save_page("x", 0, {"blocks": []}, 0.0, "manual", "v1")
+    r.run([store.magazine("x")])
+    assert store.page_statuses("x") == {0: "done", 1: "done", 2: "done"}
+    p = store.page("x", 2)
+    assert p["model"] == "gemini-4-hydrogen-medium"
+    assert p["data"]["meta"]["engine"] == "agy"
+    assert p["data"]["meta"]["usage"][0]["in"] == 16000  # cache_read_tokens not double-counted
+    assert p["data"]["page_summary"] == "测试\n页"
+    assert p["data"]["blocks"][0]["ja"] == "テスト\n改行"
+    assert "约45元人民币" in p["data"]["blocks"][0]["zh"]
+    assert "\n第二行" in p["data"]["blocks"][0]["zh"] and "\\n" not in p["data"]["blocks"][0]["zh"]
+    assert store.issue_tags()["x"]["theme"] == "居家厨房指南"
+    # 2 translated pages + 1 tags call = 3 cleaned conversations
+    assert len(clean_log.read_text(encoding="utf-8").splitlines()) == 3
+    status = json.loads((tmp_path / "runner.json").read_text())
+    assert status["cli"] == "agy" and status["model"] == "gemini-4-hydrogen-medium"
+
+
+def test_agy_runner_errors_and_spinner_prefix(tmp_path, pdf, monkeypatch):
+    from maglens import cli_runner
+    clean_log = tmp_path / "cleaned.txt"
+    monkeypatch.setenv("FAKE_AGY_CLEAN_LOG", str(clean_log))
+    r, store = _agy_runner(tmp_path, pdf)
+    m = store.magazine("x")
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "spinner")
+    r.do_page(m, 0)
+    assert store.page_statuses("x")[0] == "done"
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "quota")
+    with pytest.raises(cli_runner.LimitError):
+        r.do_page(m, 1)
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "auth")
+    with pytest.raises(cli_runner.LoginError):
+        r.do_page(m, 1)
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "prose")
+    with pytest.raises(cli_runner.PageError) as e:
+        r.do_page(m, 1)
+    assert not isinstance(e.value, cli_runner.LimitError) and e.value.answered is True
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "empty_so")
+    with pytest.raises(cli_runner.PageError) as e:
+        r.do_page(m, 1)
+    assert not isinstance(e.value, cli_runner.LimitError) and e.value.answered is True
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "error_no_status")
+    with pytest.raises(cli_runner.LimitError):
+        r.do_page(m, 1)
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "cut_off")
+    with pytest.raises(cli_runner.PageError) as e:
+        r.do_page(m, 1)
+    assert not isinstance(e.value, cli_runner.LimitError)
+
+    monkeypatch.setenv("FAKE_AGY_MODE", "plain_err")
+    with pytest.raises(cli_runner.LimitError):
+        r.do_page(m, 1)
+
+    # Every JSON call with a conversation_id (spinner, quota, auth, prose, empty_so) cleaned up its conversation
+    assert len(clean_log.read_text(encoding="utf-8").splitlines()) == 5
+
+
+def test_agy_edge_cases_and_failure_gating(tmp_path, pdf):
+    from maglens import cli_runner
+    from maglens.cli_runner import LimitError, LoginError, PageError, Runner, failure, page_prompt
+    from maglens.store import Store
+
+    # Model prose quoting prices/numbers/words must never pause the whole run
+    for prose in ("商品价格 4290日元", "电话 03-3429-0001", "quota exceeded", "overloaded"):
+        assert type(failure(prose, own=False)) is PageError
+    assert type(failure("HTTP 429", status=429, own=False)) is LimitError
+    # Bare 429 inside a larger number is not HTTP 429, while standalone 429 after long warning is
+    assert type(failure("pid 42900 crashed")) is PageError
+    assert type(failure("w" * 400 + " error 429 too many requests")) is LimitError
+    assert type(failure("out of quota for gemini")) is LimitError
+    assert type(failure("please run 'agy login'")) is LoginError
+    assert not cli_runner.CONV_ID_PAT.match("-flag-injection")
+    assert cli_runner.CONV_ID_PAT.match("conv-1234-abcd")
+
+    m = mag(pdf)
+    assert "Read 工具" in page_prompt(m, 0, [], None, None, "claude")
+    assert "read_file 工具" in page_prompt(m, 0, [], None, None, "agy")
+
+    cfg = load_config(data_dir=tmp_path)
+    with pytest.raises(ValueError):
+        Runner(cfg, Store(cfg.db_path), "m", 1, "agy", cli="invalid")
+
+
+def test_agy_runner_reflow(tmp_path, pdf, monkeypatch):
+    monkeypatch.setenv("FAKE_AGY_MODE", "cut")
+    r, store = _agy_runner(tmp_path, pdf)
+    r.do_page(store.magazine("x"), 0)
+    p = store.page("x", 0)
+    assert p["data"]["meta"].get("reflow") is not None
+    assert "\n" in p["data"]["blocks"][0]["zh"] and "\\n" not in p["data"]["blocks"][0]["zh"]

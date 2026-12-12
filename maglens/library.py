@@ -25,11 +25,11 @@ def file_id(path: Path) -> str:
 
 
 def guess_series(title: str) -> str:
-    """'POPEYE 2026年1月号' -> 'popeye', '2nd 2026.11' -> '2nd'. Glossaries are shared per series."""
+    """'POPEYE 2026年1月号' -> 'popeye', '2nd 2026.11' -> '2nd', '&Premium 2027.01' -> '&premium'."""
     m = re.match(r"\s*(\d+(?:st|nd|rd|th))(?![A-Za-z])", title, re.I)  # names that start with a number
     if m:
         return m.group(1).lower()
-    m = re.match(r"\s*([A-Za-z][A-Za-z&'. -]*?)(?:[\s_\-]*(?:\d|No|vol|Vol|第|$))", title)
+    m = re.match(r"\s*([A-Za-z&][A-Za-z&'. -]*?)(?:[\s_\-]*(?:\d|No|vol|Vol|第|$))", title)
     if m and m.group(1).strip():
         return m.group(1).strip().lower()
     return re.split(r"[\s_\-\d（(]", title.strip(), maxsplit=1)[0].lower() or title.lower()

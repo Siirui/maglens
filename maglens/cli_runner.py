@@ -1,9 +1,10 @@
-"""Translate whole magazines in the background through Claude Code's headless mode (`claude -p`).
+"""Translate whole magazines in the background through Claude Code (`claude -p`) or Antigravity (`agy -p`).
 
-This path needs no Anthropic API key: each page is one `claude -p` call that runs under the
-user's own Claude subscription (and its usage credits once plan limits are hit).
+This path needs no API key: each page is one CLI call running under the user's own subscription
+(Claude Code by default, or `--cli agy` for Antigravity models such as Gemini Hydrogen / Sonnet).
 
-    python -m maglens.cli_runner --series popeye --model haiku      # 杂志目录默认读 config.toml
+    python -m maglens.cli_runner --series popeye --model haiku                  # 杂志目录默认读 config.toml
+    python -m maglens.cli_runner --cli agy --model gemini-4-hydrogen-medium     # 走 Antigravity CLI
 
 Magazines are processed newest issue first, one at a time; pages within an issue run
 concurrently. Progress is written to the shared SQLite DB (the web UI picks it up) and to
@@ -44,13 +45,23 @@ from .extract import coverage, finish_page, text_layer_usable
 from .store import Store
 
 CLI_PASS = "cli"
-CALL_TIMEOUT = 600  # seconds of wall-clock time per `claude -p` call
-LIMIT_PAT = re.compile(r"usage limit|rate.?limit|hit your limit|limit reached|spend limit|429|overloaded",
-                       re.I)
-# The login `claude -p` runs under has expired. Nothing is wrong with the page and retrying at once
-# cannot help: wait like for a limit, until the user has logged in to Claude Code again.
-AUTH_PAT = re.compile(r"failed to authenticate|oauth (session|token)\b.{0,40}(expired|revoked|invalid)"
-                      r"|authentication_error|not logged in|invalid api key|please run /login", re.I)
+CALL_TIMEOUT = 600  # seconds of wall-clock time per CLI call
+LIMIT_PAT = re.compile(
+    r"usage limit|rate.?limit|hit your limit|limit reached|spend limit|(?<!\d)429(?!\d)|overloaded"
+    r"|quota.{0,40}(?:exceeded|exhausted|limit|reached)|(?:exceeded|exhausted|reached|out of).{0,20}quota"
+    r"|resource.?exhausted|too many requests",
+    re.I,
+)
+# The login the CLI runs under has expired. Nothing is wrong with the page and retrying at once
+# cannot help: wait like for a limit, until the user has logged in again.
+AUTH_PAT = re.compile(
+    r"failed to authenticate|oauth (session|token)\b.{0,40}(expired|revoked|invalid)"
+    r"|authentication_error|not logged in|invalid api key|please run /login"
+    r"|unauthenticated|please run [`'\"]?agy login[`'\"]?",
+    re.I,
+)
+CONV_ID_PAT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{7,127}$")
+_ANSI_CSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 class LimitError(RuntimeError):
@@ -66,35 +77,58 @@ class PageError(RuntimeError):
 
 
 def failure(text: str, status=None, own: bool = True) -> RuntimeError:
-    """The exception for a failed call, from what `claude -p` said. `own` is False when the words are a
+    """The exception for a failed CLI call (`claude -p` or `agy -p`). `own` is False when the words are a
     reply the model wrote (a result without structured output), which may quote anything on the page:
-    those are never read as a login error. The login notice is looked for at both ends of the CLI's own
-    output (it is the last thing printed, after any warnings); the message kept, and the limit wording,
-    are the first 300 characters."""
+    those are never read as a login or limit error unless an HTTP status says so. CLI notices are looked
+    for at both ends of the output (they may appear after long warnings); the message kept is the first
+    300 characters."""
     seen = " ".join(text.split())
     msg = seen[:300]
-    if status == 401 or (own and (AUTH_PAT.search(msg) or AUTH_PAT.search(seen[-600:]))):
+    tail = seen[-600:]
+    if status == 401 or (own and (AUTH_PAT.search(msg) or AUTH_PAT.search(tail))):
         return LoginError(msg)
-    if status in (429, 529) or LIMIT_PAT.search(msg):
+    if status in (429, 529) or (own and (LIMIT_PAT.search(msg) or LIMIT_PAT.search(tail))):
         return LimitError(msg)
     return PageError(msg)
 
 
+def _cr_tail(line: str) -> str:
+    """Keep the final non-empty carriage-return segment of a terminal line, stripping ANSI CSI escapes."""
+    parts = [_ANSI_CSI.sub("", p) for p in line.split("\r")]
+    parts = [p for p in parts if p.strip()]
+    return parts[-1].lstrip() if parts else ""
+
+
+def _unescape_newlines(obj):
+    """Gemini structured output occasionally double-escapes line breaks as literal `\\n`."""
+    if isinstance(obj, str):
+        return obj.replace("\\n", "\n")
+    if isinstance(obj, list):
+        return [_unescape_newlines(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _unescape_newlines(v) for k, v in obj.items()}
+    return obj
+
+
 def page_prompt(mag: dict, n: int, glossary: list[dict], prev_summary: str | None,
-                text_layer: str | None) -> str:
+                text_layer: str | None, cli: str = "claude") -> str:
     base = prompts.main_user_text(text_layer=text_layer, glossary=glossary, prev_summary=prev_summary,
                                   title=mag["title"], page_no=n + 1, total=mag["pages"])
-    return (base + "\n\n请先用 Read 工具依次查看当前目录下的三张图：page.png（整页）、"
+    tool = "Read" if cli == "claude" else "read_file"
+    return (base + f"\n\n请先用 {tool} 工具依次查看当前目录下的三张图：page.png（整页）、"
             "top.png（上半部 y 0–0.55 的放大图）、bottom.png（下半部 y 0.45–1 的放大图）。"
             "放大图只用来看清小字，bbox 一律按整页 0–1 坐标给出。然后按 JSON schema 输出这一页全部文本块。")
 
 
 class Runner:
-    def __init__(self, cfg, store: Store, model: str, concurrency: int, claude_bin: str):
-        self.cfg, self.store, self.model = cfg, store, model
+    def __init__(self, cfg, store: Store, model: str, concurrency: int, claude_bin: str, cli: str = "claude"):
+        if cli not in ("claude", "agy"):
+            raise ValueError(f"unsupported cli backend: {cli}")
+        self.cfg, self.store, self.model, self.cli = cfg, store, model, cli
         self.concurrency, self.claude = concurrency, claude_bin
         self.status_file = cfg.data_dir / "runner.json"
         self.lock = threading.RLock()   # write_status takes it too, also from inside a locked section
+        self.clean_lock = threading.Lock()
         self.pause_until = 0.0
         self.limit_pause = 15 * 60  # seconds to wait after hitting a plan limit
         self.pause_reason = None    # "limit" / "login" from the first pause until a page succeeds after it
@@ -102,7 +136,7 @@ class Runner:
         self.started = time.time()
         self.run_done = 0
         self.run_cost = 0.0
-        self.state = {"pid": os.getpid(), "state": "starting", "model": model,
+        self.state = {"pid": os.getpid(), "state": "starting", "cli": cli, "model": model,
                       "concurrency": concurrency, "started": self.started}
         self.schema = json.dumps(prompts.PAGE_SCHEMA, ensure_ascii=False)
         self.reflow_schema = json.dumps(reflow.SCHEMA, ensure_ascii=False)
@@ -135,13 +169,7 @@ class Runner:
         return n
 
     # ------------------------------------------------------------------ one page
-    def call_claude(self, workdir: Path, prompt: str, system: str = prompts.SYSTEM, schema: str | None = None,
-                    tools: str = "Read") -> dict:
-        cmd = [self.claude, "-p", "--model", self.model,
-               "--tools", tools, *(["--allowedTools", tools] if tools else []),
-               "--system-prompt", system, "--json-schema", schema or self.schema,
-               "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
-               "--max-budget-usd", "0.25", prompt]
+    def _run_cmd(self, cmd: list[str], workdir: Path) -> tuple[int, str, str]:
         # Wall-clock timeout: subprocess's own timeout uses a monotonic clock that stops while the
         # Mac sleeps, so a connection that died during sleep could hang forever.
         with tempfile.TemporaryFile("w+") as fo, tempfile.TemporaryFile("w+") as fe:
@@ -152,11 +180,84 @@ class Runner:
                 if time.time() > deadline or self.stop:
                     proc.kill()
                     proc.wait()
-                    raise PageError(f"claude -p timed out after {CALL_TIMEOUT // 60} min"
+                    raise PageError(f"{self.cli} -p timed out after {CALL_TIMEOUT // 60} min"
                                     if not self.stop else "stopped")
                 time.sleep(1)
             fo.seek(0); fe.seek(0)
-            proc_out, proc_err = fo.read(), fe.read()
+            return proc.returncode, fo.read(), fe.read()
+
+    def _clean_agy_conversation(self, conv_id: str | None):
+        if not isinstance(conv_id, str) or not CONV_ID_PAT.match(conv_id):
+            return
+        try:
+            with self.clean_lock:
+                subprocess.run([self.claude, "conversations", "clean", "-y", conv_id],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=15)
+        except Exception:  # noqa: BLE001 - best-effort disk cleanup, never worth failing a page
+            pass
+
+    def call_agy(self, workdir: Path, prompt: str, system: str = prompts.SYSTEM, schema: str | None = None) -> dict:
+        full_prompt = f"{system}\n\n---\n\n{prompt}" if system else prompt
+        cmd = [self.claude, "--model", self.model, "--output-format", "json",
+               "--disable-slash-commands", "--sandbox",
+               "--json-schema", schema or self.schema, f"-p={full_prompt}"]
+        rc, proc_out, proc_err = self._run_cmd(cmd, workdir)
+        out_lines = [_cr_tail(ln) for ln in proc_out.split("\n")]
+        err_lines = [_cr_tail(ln) for ln in proc_err.split("\n")]
+        res = {}
+        for tail in reversed(out_lines):
+            if tail.startswith("{"):
+                try:
+                    res = json.loads(tail)
+                except ValueError:
+                    continue
+                if isinstance(res, dict) and ("status" in res or "error" in res):
+                    break
+                res = {}
+        conv_id = res.get("conversation_id") if isinstance(res, dict) else None
+        try:
+            if not res:
+                plain = "\n".join(ln for ln in out_lines if ln and not ln.startswith("{"))
+                err_plain = "\n".join(ln for ln in err_lines if ln)
+                said = "\n".join(t for t in (err_plain, plain) if t)
+                raise failure(said or f"exit {rc}")
+            status = res.get("status")
+            so = res.get("structured_output")
+            if status != "SUCCESS" or not isinstance(so, dict) or not so:
+                u = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+                text = str(res.get("error") or res.get("response") or status or "no structured output")
+                own = (status != "SUCCESS") or bool(res.get("error")) or not u.get("output_tokens")
+                err = failure(text, own=own)
+                if isinstance(err, PageError):
+                    err.answered = not own
+                raise err
+            u = res.get("usage") if isinstance(res.get("usage"), dict) else {}
+            return {
+                "structured_output": _unescape_newlines(so),
+                "total_cost_usd": 0.0,
+                "modelUsage": {self.model: {}},
+                "usage": {
+                    # agy's input_tokens already includes cache_read_tokens
+                    "input_tokens": u.get("input_tokens") or 0,
+                    "cache_read_input_tokens": 0,
+                    "cache_creation_input_tokens": 0,
+                    "output_tokens": u.get("output_tokens") or 0,
+                },
+            }
+        finally:
+            self._clean_agy_conversation(conv_id)
+
+    def call_claude(self, workdir: Path, prompt: str, system: str = prompts.SYSTEM, schema: str | None = None,
+                    tools: str = "Read") -> dict:
+        if self.cli == "agy":
+            return self.call_agy(workdir, prompt, system=system, schema=schema)
+        cmd = [self.claude, "-p", "--model", self.model,
+               "--tools", tools, *(["--allowedTools", tools] if tools else []),
+               "--system-prompt", system, "--json-schema", schema or self.schema,
+               "--output-format", "json", "--no-session-persistence", "--strict-mcp-config",
+               "--max-budget-usd", "0.25", prompt]
+        rc, proc_out, proc_err = self._run_cmd(cmd, workdir)
         out = proc_out.strip()
         # The result is the last line of stdout that is a JSON object; a notice printed after it must not
         # hide it. Split at "\n" only: splitlines() would also break the JSON at a U+2028 inside a block.
@@ -175,7 +276,7 @@ class Runner:
             # hold the page's text, not a message from the CLI, so those are left out.
             plain = "\n".join(ln for ln in out.split("\n") if not ln.lstrip().startswith("{"))
             said = "\n".join(t for t in (proc_err.strip(), plain.strip()) if t)    # a warning on stderr
-            raise failure(said or f"exit {proc.returncode}")                       # must not hide stdout
+            raise failure(said or f"exit {rc}")                                    # must not hide stdout
         if res.get("is_error") or not res.get("structured_output"):
             if res["type"] == "error":      # an API error object instead of a result: its kind and message
                 err = res.get("error") if isinstance(res.get("error"), dict) else {}
@@ -209,7 +310,7 @@ class Runner:
             (workdir / "top.png").write_bytes(render.render_png(path, n, 2000, clip=(0, 0, 1, 0.55)))
             (workdir / "bottom.png").write_bytes(render.render_png(path, n, 2000, clip=(0, 0.45, 1, 1)))
             t0 = time.time()
-            res = self.call_claude(workdir, page_prompt(mag, n, glossary, prev_summary, layer))
+            res = self.call_claude(workdir, page_prompt(mag, n, glossary, prev_summary, layer, self.cli))
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -220,7 +321,8 @@ class Runner:
         cost = float(res.get("total_cost_usd") or 0)
         model = next(iter(res.get("modelUsage") or {}), self.model)
         u = res.get("usage") or {}
-        page["meta"].update(engine="claude-code", seconds=round(time.time() - t0, 1), usage=[{
+        engine = "claude-code" if self.cli == "claude" else "agy"
+        page["meta"].update(engine=engine, seconds=round(time.time() - t0, 1), usage=[{
             "model": model, "in": (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
             + (u.get("cache_creation_input_tokens") or 0), "out": u.get("output_tokens"), "cost": round(cost, 5)}])
         try:    # running text cut at the end of a column: a second, small call puts the paragraphs together
@@ -294,8 +396,9 @@ class Runner:
                     if fresh or (login and self.pause_reason != "login"):
                         self.pause_reason = "login" if login else "limit"
                         mins = round(self.limit_pause / 60)
+                        who = "Claude Code" if self.cli == "claude" else "Antigravity (agy login)"
                         self.emit(f"PAUSED    {mag['title']} p{n + 1}: {e} | " + (
-                            f"log in to Claude Code again; checking every {mins} min" if login
+                            f"log in to {who} again; checking every {mins} min" if login
                             else f"retry in {mins} min"))
                         self.write_status(state="paused", last_error=str(e), resume_at=self.pause_until,
                                           pause_reason=self.pause_reason)
@@ -456,10 +559,12 @@ class Runner:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="用 Claude Code（claude -p）后台批量翻译整本杂志")
+    ap = argparse.ArgumentParser(description="用 Claude Code（claude -p）或 Antigravity（agy -p）后台批量翻译整本杂志")
     ap.add_argument("--dir", help="杂志目录（默认读 config.toml）")
     ap.add_argument("--data-dir")
-    ap.add_argument("--model", default="haiku", help="claude -p 的模型（haiku / sonnet / opus 或完整 ID）")
+    ap.add_argument("--cli", choices=("claude", "agy"), default="claude",
+                    help="调用的命令行工具（claude 或 agy，默认 claude）")
+    ap.add_argument("--model", help="模型名（claude 默认 haiku；agy 默认 gemini-4-hydrogen-medium）")
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--series", help="把所选杂志都归入这个系列（共用术语表），如 popeye")
     ap.add_argument("--only", nargs="*", help="只跑标题包含这些字样的杂志")
@@ -468,9 +573,12 @@ def main(argv=None):
     ap.add_argument("--tags", action="store_true",
                     help="不翻新页：给还没有主题和标签的已翻完的期各问一次（书架左边按标签找杂志；python -m maglens.tags 查看、手改）")
     ap.add_argument("--claude", default=shutil.which("claude") or "claude")
+    ap.add_argument("--agy", default=shutil.which("agy") or "agy")
     a = ap.parse_args(argv)
+    model = a.model or ("haiku" if a.cli == "claude" else "gemini-4-hydrogen-medium")
+    cli_bin = a.claude if a.cli == "claude" else a.agy
 
-    cfg = load_config(library_dir=a.dir, data_dir=a.data_dir, model=a.model)
+    cfg = load_config(library_dir=a.dir, data_dir=a.data_dir, model=model)
     store = Store(cfg.db_path, recover=not (a.reflow or a.tags))    # these may run beside a translation batch
     mags = library.scan_all(cfg, store)
     if a.only:
@@ -482,7 +590,7 @@ def main(argv=None):
                 m["series"] = a.series
     order = library.newest_first(mags)
 
-    runner = Runner(cfg, store, a.model, a.concurrency, a.claude)
+    runner = Runner(cfg, store, model, a.concurrency, cli_bin, cli=a.cli)
 
     def on_signal(*_):
         runner.stop = True
