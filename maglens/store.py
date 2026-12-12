@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS pages (
   cost REAL DEFAULT 0, model TEXT, prompt_ver TEXT, updated REAL,
   PRIMARY KEY (mag_id, page)
 );
+CREATE INDEX IF NOT EXISTS idx_pages_mag_status ON pages(mag_id, status);
 CREATE TABLE IF NOT EXISTS glossary (
   series TEXT, ja TEXT, zh TEXT, kind TEXT, locked INTEGER DEFAULT 0, updated REAL,
   PRIMARY KEY (series, ja)
@@ -61,12 +62,51 @@ class Store:
             self._db.execute("UPDATE pages SET status='error', error='interrupted' "
                              "WHERE status IN ('running','queued')")
         self._db.commit()
+        self._write_gen = 0
+        self._cache_ver: tuple[int, int] | None = None
+        self._cache: dict[str, object] = {}
+        self._pdir_stamp: tuple[int, int] | None = None
+        self._pdir_names: set[str] = set()
+
+    def version(self) -> tuple[int, int]:
+        """Changes whenever this connection commits a write or another connection updates the DB."""
+        with self._lock:
+            dv = self._db.execute("PRAGMA data_version").fetchone()[0]
+            return self._write_gen, dv
+
+    def _cached(self, key: str, loader):
+        with self._lock:
+            ver = self._write_gen, self._db.execute("PRAGMA data_version").fetchone()[0]
+            if ver != self._cache_ver:
+                self._cache.clear()
+                self._cache_ver = ver
+            if key not in self._cache:
+                self._cache[key] = loader()
+            return self._cache[key]
+
+    def _page_dirs(self) -> set[str]:
+        if not self.pages_dir:
+            return set()
+        try:
+            st = self.pages_dir.stat()
+            stamp = (st.st_ino, st.st_mtime_ns)
+        except OSError:
+            return set()
+        with self._lock:
+            if stamp != self._pdir_stamp:
+                try:
+                    self._pdir_names = {p.name for p in self.pages_dir.iterdir() if p.is_dir()}
+                except OSError:
+                    self._pdir_names = set()
+                self._pdir_stamp = stamp
+            return self._pdir_names
 
     def _q(self, sql: str, args=(), one=False, commit=False):
         with self._lock:
             cur = self._db.execute(sql, args)
             if commit:
                 self._db.commit()
+                self._write_gen += 1
             rows = cur.fetchall()
         rows = [dict(r) for r in rows]
         return (rows[0] if rows else None) if one else rows
@@ -81,32 +121,43 @@ class Store:
         self._q("UPDATE magazines SET series=? WHERE id=?", (series, mag_id), commit=True)
 
     def magazines(self) -> list[dict]:
-        rows = self._q("SELECT m.*, (SELECT COUNT(*) FROM pages p WHERE p.mag_id=m.id AND "
-                       "p.status='done') AS done, (SELECT COUNT(*) FROM pages p WHERE p.mag_id=m.id "
-                       "AND p.status='error') AS errors, (SELECT COALESCE(SUM(cost),0) FROM pages p "
-                       "WHERE p.mag_id=m.id) AS cost FROM magazines m ORDER BY title")
-        return [r for r in rows if (r["path"] and Path(r["path"]).exists())
-                or (self.pages_dir and (self.pages_dir / r["id"]).is_dir())]
+        rows = self._cached(
+            "magazines",
+            lambda: self._q(
+                "SELECT m.*, COALESCE(p.done, 0) AS done, COALESCE(p.errors, 0) AS errors, "
+                "COALESCE(p.cost, 0) AS cost FROM magazines m "
+                "LEFT JOIN (SELECT mag_id, SUM(CASE WHEN status='done' THEN 1 ELSE 0 END) AS done, "
+                "SUM(CASE WHEN status='error' THEN 1 ELSE 0 END) AS errors, "
+                "COALESCE(SUM(cost), 0) AS cost FROM pages GROUP BY mag_id) p ON p.mag_id=m.id "
+                "ORDER BY m.title"
+            ),
+        )
+        pdirs = self._page_dirs()
+        return [dict(r) for r in rows
+                if (r["path"] and Path(r["path"]).exists()) or r["id"] in pdirs]
 
     def catalog(self, have: set[str] | None = None) -> list[dict]:
         """Issues known only by name (published deployments): never openable, shown as not translated yet.
         `have`: ids of self.magazines() if the caller already has them."""
         have = {m["id"] for m in self.magazines()} if have is None else have
-        return [r for r in self._q("SELECT id, title, series, pages FROM catalog ORDER BY title") if r["id"] not in have]
+        rows = self._cached("catalog", lambda: self._q("SELECT id, title, series, pages FROM catalog ORDER BY title"))
+        return [dict(r) for r in rows if r["id"] not in have]
 
     def covers(self) -> dict[str, int]:
         """Front-cover page per magazine: page 0 if the model called it a cover, otherwise the first
         'cover' page that carries the masthead (scans sometimes start elsewhere; back covers are
         labelled 'cover' too)."""
-        rows = self._q("SELECT mag_id, page, (data LIKE '%ISSUE%' OR data LIKE '%Magazine for%') AS mast "
-                       "FROM pages WHERE status='done' AND json_extract(data,'$.page_kind')='cover' "
-                       "ORDER BY mag_id, page")
-        out: dict[str, tuple[int, bool]] = {}
-        for r in rows:
-            cur = out.get(r["mag_id"])
-            if cur is None or (cur[0] != 0 and (r["page"] == 0 or (r["mast"] and not cur[1]))):
-                out[r["mag_id"]] = (r["page"], bool(r["mast"]))
-        return {k: v[0] for k, v in out.items()}
+        def _load():
+            rows = self._q("SELECT mag_id, page, (data LIKE '%ISSUE%' OR data LIKE '%Magazine for%') AS mast "
+                           "FROM pages WHERE status='done' AND json_extract(data,'$.page_kind')='cover' "
+                           "ORDER BY mag_id, page")
+            out: dict[str, tuple[int, bool]] = {}
+            for r in rows:
+                cur = out.get(r["mag_id"])
+                if cur is None or (cur[0] != 0 and (r["page"] == 0 or (r["mast"] and not cur[1]))):
+                    out[r["mag_id"]] = (r["page"], bool(r["mast"]))
+            return {k: v[0] for k, v in out.items()}
+        return dict(self._cached("covers", _load))
 
     def magazine(self, mag_id: str) -> dict | None:
         return self._q("SELECT * FROM magazines WHERE id=?", (mag_id,), one=True)
@@ -159,6 +210,8 @@ class Store:
                                    "AND json_extract(data, '$.meta.reflow') IS ?",
                                    (json.dumps(data, ensure_ascii=False), mag_id, page, updated, *marks))
             self._db.commit()
+            if cur.rowcount == 1:
+                self._write_gen += 1
             return cur.rowcount == 1
 
     def all_pages(self, mag_id: str) -> list[dict]:
@@ -178,9 +231,13 @@ class Store:
 
     def issue_tags(self) -> dict[str, dict]:
         """mag_id -> {theme, tags, source, version}."""
-        return {r["mag_id"]: {"theme": r["theme"], "tags": json.loads(r["tags"] or "[]"), "source": r["source"],
-                              "version": r["version"] or 0}
-                for r in self._q("SELECT * FROM issue_tags")}
+        rows = self._cached(
+            "issue_tags",
+            lambda: {r["mag_id"]: {"theme": r["theme"], "tags": json.loads(r["tags"] or "[]"), "source": r["source"],
+                                   "version": r["version"] or 0}
+                     for r in self._q("SELECT * FROM issue_tags")},
+        )
+        return {k: {**v, "tags": list(v["tags"])} for k, v in rows.items()}
 
     def set_issue_tags(self, mag_id: str, theme: str, tags: list[str], source: str, version: int):
         self._q("INSERT OR REPLACE INTO issue_tags (mag_id, theme, tags, source, version, updated) VALUES (?,?,?,?,?,?)",
@@ -195,31 +252,36 @@ class Store:
 
     # glossary ------------------------------------------------------------
     def glossary(self, series: str) -> list[dict]:
-        return self._q("SELECT ja, zh, kind, locked FROM glossary WHERE series=? ORDER BY kind, ja",
+        """User-locked terms first, then newest discovered terms, so prompt truncation never drops locked entries
+        or entire non-brand categories."""
+        return self._q("SELECT ja, zh, kind, locked FROM glossary WHERE series=? "
+                       "ORDER BY locked DESC, updated DESC, kind, ja",
                        (series,))
 
     def add_terms(self, series: str, terms: list[dict]):
         """Add auto-discovered terms; never overwrite an existing (esp. user-edited) entry."""
         now = time.time()
         with self._lock:
-            for t in terms:
-                ja, zh = (t.get("ja") or "").strip(), (t.get("zh") or "").strip()
-                if not ja or not zh:
-                    continue
-                self._db.execute("INSERT OR IGNORE INTO glossary (series,ja,zh,kind,locked,updated)"
-                                 " VALUES (?,?,?,?,0,?)", (series, ja, zh, t.get("kind", ""), now))
-            self._db.commit()
+            with self._db:
+                for t in terms:
+                    ja, zh = (t.get("ja") or "").strip(), (t.get("zh") or "").strip()
+                    if not ja or not zh:
+                        continue
+                    self._db.execute("INSERT OR IGNORE INTO glossary (series,ja,zh,kind,locked,updated)"
+                                     " VALUES (?,?,?,?,0,?)", (series, ja, zh, t.get("kind", ""), now))
+            self._write_gen += 1
 
     def replace_glossary(self, series: str, terms: list[dict]):
         now = time.time()
         with self._lock:
-            self._db.execute("DELETE FROM glossary WHERE series=?", (series,))
-            for t in terms:
-                ja, zh = (t.get("ja") or "").strip(), (t.get("zh") or "").strip()
-                if ja and zh:
-                    self._db.execute("INSERT OR REPLACE INTO glossary VALUES (?,?,?,?,?,?)",
-                                     (series, ja, zh, t.get("kind", ""), int(t.get("locked", 1)), now))
-            self._db.commit()
+            with self._db:
+                self._db.execute("DELETE FROM glossary WHERE series=?", (series,))
+                for t in terms:
+                    ja, zh = (t.get("ja") or "").strip(), (t.get("zh") or "").strip()
+                    if ja and zh:
+                        self._db.execute("INSERT OR REPLACE INTO glossary VALUES (?,?,?,?,?,?)",
+                                         (series, ja, zh, t.get("kind", ""), int(t.get("locked", 1)), now))
+            self._write_gen += 1
 
     # batches -------------------------------------------------------------
     def add_batch(self, batch_id: str, mag_id: str, pages: list[int]):

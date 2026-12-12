@@ -84,18 +84,30 @@ def median(xs: list[float]) -> float:
     return round(statistics.median(xs), 1) if xs else 0
 
 
-def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> dict:
-    """What readers did in the last `hours` (entries from events.jsonl, any order)."""
+def summarize(entries, hours: int, now: datetime | None = None, *, ordered_desc: bool = False) -> dict:
+    """What readers did in the last `hours` (entries from events.jsonl, any order; when `ordered_desc=True`,
+    streams newest-first and stops past `cutoff - 2h` to avoid reading older history)."""
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(hours=hours)
+    stop = cutoff - timedelta(hours=2) if ordered_desc else None  # ago() can shift an event back at most 1 hour
     rows = []
+    stale_streak = 0
     for e in entries:
         try:
             t = datetime.fromisoformat(e["time"])
             user, sid, ev, p = str(e["user"]), str(e["sid"]), str(e["e"]), e.get("p") or {}
         except (KeyError, TypeError, ValueError):
             continue
-        if t.tzinfo is None or t < cutoff or not isinstance(p, dict):
+        if t.tzinfo is None or not isinstance(p, dict):
+            continue
+        if stop is not None:
+            if t < stop:
+                stale_streak += 1
+                if stale_streak >= 64:
+                    break
+                continue
+            stale_streak = 0
+        if t < cutoff:
             continue
         rows.append((t, user, sid, ev, p))
     rows.sort(key=lambda r: r[0])
@@ -114,7 +126,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
 
     for t, user, sid, ev, p in rows:
         people.add(user)
-        days.setdefault(user, set()).add((t + LOCAL).date())
+        days.setdefault(user, set()).add((t.astimezone(timezone.utc) + LOCAL).date())
         s = sessions.setdefault((user, sid), [t, t, 0])  # a sid only counts within one person
         s[1] = t
         if ev == "session":
@@ -123,22 +135,24 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
                     count(setting[k], str(p[k]).lower())
         elif ev == "open":
             opened.add(user)
-        elif ev == "page" and "mag" in p and "page" in p:
-            s[2] += 1
-            if p.get("ms", 0) >= 1000:  # a flick or a jump: not reading time, not a page read, not a depth
-                dwell.append(p["ms"])
+        elif ev == "page" and isinstance(p.get("mag"), str) and isinstance(p.get("page"), int) and not isinstance(p.get("page"), bool):
+            ms = p.get("ms", 0)
+            if isinstance(ms, (int, float)) and not isinstance(ms, bool) and ms >= 1000:
+                # a flick or a jump (<1s): not reading time, not a page read, not a depth
+                s[2] += 1
+                dwell.append(ms)
                 pages_by_user.setdefault(user, set()).add((p["mag"], p["page"]))
                 m = mags.setdefault(p["mag"], {"readers": set(), "deepest": {}, "finished": set()})
                 m["readers"].add(user)
                 m["deepest"][user] = max(m["deepest"].get(user, -1), p["page"])
-        elif ev == "end" and "mag" in p:
+        elif ev == "end" and isinstance(p.get("mag"), str):
             ends.append((user, p["mag"]))
         elif ev == "turn" and p.get("how") in turns:
             turns[p["how"]] += 1
         elif ev in ("mode", "tap", "fs", "wish", "chip", "topic", "end_next", "unlock", "unlock_join", "inapp_close"):
             uses[ev].add(user)
-        elif ev == "toc":
-            uses["toc_open" if p.get("act") == "open" else "toc_jump"].add(user)
+        elif ev == "toc" and p.get("act") in ("open", "jump"):
+            uses["toc_open" if p["act"] == "open" else "toc_jump"].add(user)
 
     # 翻到最后: reached the end card having actually read that issue, not just jumped to its last page
     for user, mag in ends:

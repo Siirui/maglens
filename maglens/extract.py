@@ -95,7 +95,7 @@ def coverage(spans: list[dict], blocks: list[dict]) -> tuple[float, list[dict]]:
 
 
 # ---------------------------------------------------------------------------
-_YEN = re.compile(r"([0-9][0-9,]*)\s*日元")
+_YEN = re.compile(r"(?<![\d.])([0-9][0-9,]*)\s*日元")
 
 
 def add_cny(text: str, rate: float) -> str:
@@ -119,7 +119,10 @@ def _clamp_bbox(b) -> list[float]:
         x0, y0, x1, y1 = (float(v) for v in list(b)[:4])
     except Exception:
         return [0, 0, 1, 1]
-    if max(x0, y0, x1, y1) > 1.5:  # model answered in percent
+    hi = max(x0, y0, x1, y1)
+    if hi > 105:  # model answered in 0..1000 normalized coordinates (e.g. Gemini)
+        x0, y0, x1, y1 = (v / 1000 for v in (x0, y0, x1, y1))
+    elif hi > 1.5:  # model answered in percent
         x0, y0, x1, y1 = (v / 100 for v in (x0, y0, x1, y1))
     x0, x1 = sorted((min(max(x0, 0), 1), min(max(x1, 0), 1)))
     y0, y1 = sorted((min(max(y0, 0), 1), min(max(y1, 0), 1)))
@@ -256,7 +259,10 @@ def _region(self, mag: dict, index: int, bbox: list[float], glossary,
     for b in data.get("blocks", []):
         bx0, by0, bx1, by1 = _clamp_bbox(b.get("bbox", [0, 0, 1, 1]))
         w, h = x1 - x0, y1 - y0
-        b["bbox"] = [x0 + bx0 * w, y0 + by0 * h, x0 + bx1 * w, y0 + by1 * h]
+        b["bbox"] = [round(x0 + bx0 * w, 4), round(y0 + by0 * h, 4),
+                     round(x0 + bx1 * w, 4), round(y0 + by1 * h, 4)]
+        if self.cfg.show_cny and isinstance(b.get("zh"), str):
+            b["zh"] = add_cny(b["zh"], self.cfg.cny_rate)
         b["supplement"] = True
         blocks.append(b)
     return blocks, data.get("new_terms", []), usage
@@ -289,6 +295,9 @@ class ManualEngine(MockEngine):
 
     def process_page(self, mag, index, glossary, prev_summary):
         raise ExtractError("manual mode: pages are not processed automatically")
+
+    def process_region(self, mag, index, bbox, glossary, context):
+        raise ExtractError("manual mode: regions are not processed automatically")
 
 
 def make_engine(cfg: Config) -> Engine:

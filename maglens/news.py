@@ -39,7 +39,7 @@ def valid_image_name(name: str) -> bool:
     return bool(isinstance(name, str) and IMG_RE.fullmatch(name))
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=4096)
 def _size_at(path: str, stamp: int) -> tuple[int, int]:
     """Width and height of a picture, read from its header; (0, 0) when it cannot be read.
     `stamp` is the file's modification time, so a replaced picture is measured again. Every picture of every
@@ -165,10 +165,36 @@ def load_issue(news_dir: Path, issue_id: str) -> dict[str, Any] | None:
     }
 
 
+_INDEX_CACHE: dict[Path, tuple[tuple, list[dict[str, Any]]]] = {}
+
+
+def _news_stamp(news_dir: Path) -> tuple | None:
+    try:
+        entries = []
+        for child in sorted(news_dir.iterdir(), key=lambda p: p.name, reverse=True):
+            if not child.is_dir() or not valid_date(child.name):
+                continue
+            meta = child / "issue.json"
+            try:
+                mst = meta.stat()
+                dst = child.stat()
+                entries.append((child.name, mst.st_ino, mst.st_mtime_ns, mst.st_size, dst.st_mtime_ns))
+            except OSError:
+                continue
+        return tuple(entries)
+    except OSError:
+        return None
+
+
 def list_issues(news_dir: Path) -> list[dict[str, Any]]:
-    """Return lightweight metadata for every valid issue, newest first."""
+    """Return lightweight metadata for every valid issue, newest first (cached by issue.json & dir mtimes)."""
     if not news_dir.is_dir():
         return []
+    key = news_dir.resolve()
+    stamp = _news_stamp(news_dir)
+    cached = _INDEX_CACHE.get(key)
+    if stamp is not None and cached is not None and cached[0] == stamp:
+        return [dict(x) for x in cached[1]]
     out: list[dict[str, Any]] = []
     for child in sorted(news_dir.iterdir(), key=lambda p: p.name, reverse=True):
         if not child.is_dir() or not valid_date(child.name):
@@ -183,7 +209,11 @@ def list_issues(news_dir: Path) -> list[dict[str, Any]]:
             "item_count": issue["item_count"],
             "trends": issue["trends"][:3],
         })
-    return out
+    if stamp is not None:
+        if len(_INDEX_CACHE) > 32:
+            _INDEX_CACHE.clear()
+        _INDEX_CACHE[key] = (stamp, out)
+    return [dict(x) for x in out]
 
 
 def image_path(news_dir: Path, issue_id: str, name: str) -> Path | None:

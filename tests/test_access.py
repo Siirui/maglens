@@ -307,7 +307,11 @@ def test_the_copy_kept_to_undo_a_rejoin_is_not_served(libdir, tmp_path):
         c = TestClient(app)
         login(c, name)
         got = c.get(f"/api/mag/{done}/page/1").json()
-        assert got["status"] == "done" and "blocks_cut" not in got["data"]["meta"] and "切断" not in json.dumps(got, ensure_ascii=False)
+        if name == "amy":
+            assert got["status"] == "done" and "meta" not in got["data"] and "page_kind" not in got["data"]
+        else:
+            assert got["status"] == "done" and "blocks_cut" not in got["data"]["meta"]
+        assert "切断" not in json.dumps(got, ensure_ascii=False)
     assert c.get(f"/api/mag/{done}/page/1?ensure=false").json()["data"]["blocks"] == data["blocks"]
     assert "blocks_cut" in store.page(done, 1)["data"]["meta"]      # still there to undo it
     assert TestClient(app).get(f"/api/mag/{done}/page/1").status_code == 401
@@ -3242,3 +3246,104 @@ def test_wardrobe_withdraw_takes_an_episode_down_until_it_is_imported_again(tmp_
     assert wardrobe.withdrawn(w_dir) == set() and not (w_dir / "withdrawn.txt").exists()
     wardrobe.sync_wardrobe(w_dir, dist)
     assert (dist / "film1" / "episode.json").is_file() and not (dist / "withdrawn.txt").exists()
+
+
+def test_security_audit_fixes(libdir, tmp_path):
+    """ADMIN_ONLY blocks signed/formatted page ints (+0/-0/0_0), OpenAPI/docs are disabled, readers never
+    get page_kind/meta/usage/new_terms, early middleware returns carry security headers & HSTS, page bounds
+    and private Cache-Control are enforced, truncated UTF-8 & surrogates don't 500, and glossary rolls back."""
+    app, store = make_app(libdir, tmp_path, users=[("boss", "admin"), ("amy", "reader")])
+    jan, _ = ids(store)
+    store.save_page(jan, 0, {
+        "page_kind": "article", "page_summary": "s",
+        "blocks": [{"id": "b0", "type": "body", "bbox": [0, 0, 1, 1], "ja": "日", "zh": "中", "note": ""}],
+        "new_terms": [{"ja": "x", "zh": "y"}],
+        "meta": {"engine": "agy", "seconds": 12.3, "usage": [{"model": "secret-model", "cost": 0.05}]},
+    }, 0.05, "secret-model", "v2")
+    Auth(tmp_path / "auth.json").set_mags("amy", ["other-nonexistent-id"])
+    Auth(tmp_path / "auth.json").set_guest(True)
+    anon, amy, boss = TestClient(app), TestClient(app), TestClient(app)
+    login(amy, "amy")
+    login(boss, "boss")
+
+    # 1. ADMIN_ONLY cannot be bypassed with +0, -0, 0_0, %2B0; ManualEngine refuses /region even for admin
+    for seg in ("0", "+0", "-0", "0_0", "%2B0"):
+        assert amy.post(f"/api/mag/{jan}/page/{seg}/region", json={"bbox": [0, 0, 1, 1]}).status_code == 403
+        assert amy.post(f"/api/mag/{jan}/page/{seg}/retranslate").status_code == 403
+    assert boss.post(f"/api/mag/{jan}/page/0/region", json={"bbox": [0, 0, 1, 1]}).status_code == 409
+
+    # 2. FastAPI OpenAPI / docs / redoc are disabled
+    for p in ("/openapi.json", "/docs", "/redoc"):
+        assert boss.get(p).status_code == 404
+        assert amy.get(p).status_code == 404
+
+    # 3. Readers never receive page_kind, meta, usage, model, cost, or new_terms
+    Auth(tmp_path / "auth.json").set_mags("amy", None)
+    rd = amy.get(f"/api/mag/{jan}/page/0").json()
+    assert set(rd["data"].keys()) == {"page_summary", "blocks"}
+    assert "secret-model" not in json.dumps(rd) and "agy" not in json.dumps(rd)
+    bd = boss.get(f"/api/mag/{jan}/page/0").json()
+    assert bd["data"]["page_kind"] == "article" and bd["data"]["meta"]["engine"] == "agy"
+
+    # 4. Early middleware returns (401/403/303) still include SECURITY_HEADERS & HSTS over HTTPS
+    https_anon = TestClient(app, base_url="https://maglens.net")
+    for r in (https_anon.get("/api/library"), https_anon.get("/admin.html", follow_redirects=False)):
+        assert r.headers.get("x-content-type-options") == "nosniff"
+        assert "noindex" in r.headers.get("x-robots-tag", "")
+        assert "max-age=" in r.headers.get("strict-transport-security", "")
+    https_amy = TestClient(app, base_url="https://maglens.net")
+    login(https_amy, "amy")
+    r_forbid = https_amy.get("/api/feedback")
+    assert r_forbid.status_code == 403 and r_forbid.headers.get("x-content-type-options") == "nosniff"
+    assert "max-age=" in r_forbid.headers.get("strict-transport-security", "")
+
+    # 5. Page bounds check & Cache-Control: private on page_png
+    assert amy.get(f"/api/mag/{jan}/page/-1").status_code == 404
+    assert amy.get(f"/api/mag/{jan}/page/999").status_code == 404
+    assert amy.get(f"/api/mag/{jan}/page/-1.png").status_code == 404
+    assert amy.get(f"/api/mag/{jan}/page/999.png").status_code == 404
+    r_img = amy.get(f"/api/mag/{jan}/page/0.png?w=360")
+    assert r_img.status_code == 200 and "private" in r_img.headers.get("cache-control", "")
+
+    # 6. Truncated multi-byte UTF-8 in JsonlFile does not crash reads; lone surrogates return 400
+    (tmp_path / "feedback.jsonl").write_bytes(b'{"time":"2026-12-12T00:00:00+00:00","user":"amy","text":"\xe4\xb8\xad"}\n{"text":"\xe4\xb8')
+    assert boss.get("/api/feedback").status_code == 200
+    assert len(boss.get("/api/feedback").json()["feedback"]) == 1
+    assert amy.post("/api/feedback", content=b'{"mag_id":"' + jan.encode() + b'","page":0,"text":"\\ud800"}',
+                    headers={"content-type": "application/json"}).status_code == 400
+    assert amy.post("/api/events", content=b'{"sid":"\\ud800","events":[]}',
+                    headers={"content-type": "application/json"}).status_code == 400
+
+    # 7. admin.html and about.html get ?v= cache-busting and If-None-Match: * returns 304
+    adm_r = boss.get("/admin.html")
+    assert "admin.js?v=" in adm_r.text and "admin.css?v=" in adm_r.text and "style.css?v=" in adm_r.text
+    assert boss.get("/admin.html", headers={"if-none-match": "*"}).status_code == 304
+    ab_r = anon.get("/about.html")
+    assert "style.css?v=" in ab_r.text
+
+    # 8. Store.replace_glossary rolls back on exception and glossary prioritizes locked terms first
+    store.add_terms("sample", [{"ja": "A-Brand", "zh": "甲牌", "kind": "brand"}])
+    store.replace_glossary("sample", [
+        {"ja": "A-Brand", "zh": "甲牌", "kind": "brand", "locked": 0},
+        {"ja": "Z-Shop", "zh": "尾店", "kind": "shop", "locked": 1},
+    ])
+    assert store.glossary("sample")[0]["ja"] == "Z-Shop"
+    try:
+        store.replace_glossary("sample", [{"ja": "ok", "zh": "ok", "locked": "not-an-int"}])
+    except ValueError:
+        pass
+    assert len(store.glossary("sample")) == 2  # rolled back, not wiped
+
+    # 9. Analytics ignores <1s flicks in session page counts and shared account named "游客" isn't counted as guest
+    from maglens import analytics
+    flick_only = [{"time": "2026-12-12T10:00:00+00:00", "user": "amy", "sid": "s1", "e": "page",
+                   "p": {"mag": jan, "page": 0, "ms": 300}}]
+    sm = analytics.summarize(flick_only, 24, now=datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc))
+    assert sm["time"]["sessions"] == 0 and sm["time"]["median_pages"] == 0
+    Auth(tmp_path / "auth.json").set_user("游客", "shared-pass-123", "reader")
+    Auth(tmp_path / "auth.json").set_shared("游客", True)
+    sh = TestClient(app)
+    assert sh.post("/api/login", json={"name": "游客", "password": "shared-pass-123"}).status_code == 200
+    assert sh.post("/api/events", json={"sid": "s9", "vid": "v9", "events": [{"e": "shelf", "p": {}}]}).status_code == 200
+    an = boss.get("/api/analytics?hours=24").json()
+    assert an["funnel"]["people"] == 1 and an["funnel"]["guests"] == 0

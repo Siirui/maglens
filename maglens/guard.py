@@ -79,6 +79,7 @@ RULES: dict[str, list[tuple[int, float]]] = {  # bucket -> [(max hits, window se
     "setup_try_ip": [(30, HOUR)],
 }
 PRUNE_EVERY = 60.0  # seconds between sweeps that drop keys with no hit inside their longest window
+MAX_KEYS = 50_000   # cap active rate-limit keys against distributed flood memory growth
 # A client hammering after its 429 isn't counted (see RateLimiter), so without this every refused
 # request would add a log line: log at most one "limited" line per (bucket, key) per this many seconds.
 NOTE_EVERY = 10.0
@@ -162,6 +163,11 @@ class RateLimiter:
             if not record:
                 return None
             for bucket, key in checks:
+                if (bucket, key) not in self._hits and len(self._hits) >= MAX_KEYS:
+                    self._prune(now)
+                    if len(self._hits) >= MAX_KEYS:
+                        # drop the oldest-inserted key so memory stays bounded under distributed floods
+                        self._hits.pop(next(iter(self._hits)), None)
                 q = self._hits.setdefault((bucket, key), deque())
                 q.append(now)
                 _trim(q, self.rules[bucket], now)
@@ -225,23 +231,61 @@ class JsonlFile:
                 break
         return out
 
-    def newest_first(self, include_old: bool = False):
-        """The same entries as entries(), one at a time: a caller that stops early (once it is past the time it
-        wants) never parses the rest."""
-        for p in [self.path] + ([self.old] if include_old else []):
+    @staticmethod
+    def _lines_reversed(path: Path, chunk_size: int = 65536):
+        """Yield lines from `path` newest-first in fixed-size byte chunks (low memory, tolerates truncated UTF-8).
+        Splits on 0x0A only so U+2028 / U+0085 inside JSON strings stay intact."""
+        with path.open("rb") as f:
+            f.seek(0, 2)
+            pos = f.tell()
+            tail = b""
+            while pos > 0:
+                take = min(chunk_size, pos)
+                pos -= take
+                f.seek(pos)
+                buf = f.read(take) + tail
+                parts = buf.split(b"\n")
+                tail = parts[0]
+                for raw in reversed(parts[1:]):
+                    if raw:
+                        yield raw.decode("utf-8", errors="replace")
+            if tail:
+                yield tail.decode("utf-8", errors="replace")
+
+    def oldest_time(self, include_old: bool = False) -> datetime | None:
+        """Timestamp of the earliest readable entry (O(1) read from the head of the oldest file)."""
+        files = ([self.old] if include_old else []) + [self.path]
+        for p in files:
             try:
-                text = p.read_text(encoding="utf-8")
+                with p.open("rb") as f:
+                    for raw in f:
+                        try:
+                            entry = json.loads(raw.decode("utf-8", errors="replace"))
+                            if isinstance(entry, dict) and "time" in entry:
+                                t = datetime.fromisoformat(entry["time"])
+                                if t.tzinfo is not None:
+                                    return t
+                        except (TypeError, ValueError):
+                            continue
             except FileNotFoundError:
                 continue
-            # split on \n only: splitlines() would also break on U+2028 / U+0085 inside a text,
-            # which json.dumps(ensure_ascii=False) leaves unescaped
-            for line in reversed(text.split("\n")):
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(entry, dict):
-                    yield entry
+        return None
+
+    def newest_first(self, include_old: bool = False):
+        """The same entries as entries(), one at a time: a caller that stops early (once it is past the time it
+        wants) never reads or parses the rest."""
+        for p in [self.path] + ([self.old] if include_old else []):
+            try:
+                lines = self._lines_reversed(p)
+                for line in lines:
+                    try:
+                        entry = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(entry, dict):
+                        yield entry
+            except FileNotFoundError:
+                continue
 
 
 def utc_now(ms: bool = False) -> str:
@@ -253,14 +297,16 @@ def utc_now(ms: bool = False) -> str:
 GUESTS = GUEST_PREFIX
 
 
-def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> dict:
+def summarize(entries, hours: int, now: datetime | None = None, *,
+              ordered_desc: bool = False, oldest_time: datetime | None = None) -> dict:
     """Totals over the last `hours` of access-log entries: per account (`users`), all guests together
     (`guests`, plus how many different guests and how many came in), per issue (`mags`: page views and
     how many people read it), the most recent 429s, and sign-ups with an invite code (`signups`: in all, and per
-    Beijing day)."""
+    Beijing day). When `ordered_desc=True` (newest_first stream), stops past `cutoff - 1d`."""
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=hours)
+    stop = cutoff - timedelta(days=1) if ordered_desc else None
     signup_days: dict[str, int] = {}
-    oldest = None
+    oldest = oldest_time
     users: dict[str, dict] = {}
     pages: dict[str, set] = {}
     ips: dict[str, set] = {}
@@ -269,6 +315,7 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
     mags: dict[str, dict] = {}
     readers: dict[str, set] = {}
     limited = []
+    stale_streak = 0
     for e in entries:
         try:
             t = datetime.fromisoformat(e["time"])
@@ -277,7 +324,15 @@ def summarize(entries: list[dict], hours: int, now: datetime | None = None) -> d
             continue
         if t.tzinfo is None:
             continue
-        oldest = t if oldest is None or t < oldest else oldest
+        if oldest_time is None:
+            oldest = t if oldest is None or t < oldest else oldest
+        if stop is not None:
+            if t < stop:
+                stale_streak += 1
+                if stale_streak >= 64:
+                    break
+                continue
+            stale_streak = 0
         if t < cutoff:
             continue
         if event == "register":
@@ -346,7 +401,7 @@ def series_readers(entries, series_of: dict[str, str], days: int, now: datetime 
     return {s: len(p) for s, p in people.items()}
 
 
-def activity(entries: list[dict], names: dict[str, float], now: datetime | None = None) -> dict[str, dict]:
+def activity(entries, names: dict[str, float], now: datetime | None = None) -> dict[str, dict]:
     """Per account in `names` (name -> when it was made, 0 if not known; lines from before then belong to an
     earlier account of the same name and are left out; guests are not accounts): when it was last seen (any
     logged request), how many

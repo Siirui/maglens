@@ -67,7 +67,7 @@ def valid_image_name(name: str) -> bool:
     return bool(isinstance(name, str) and IMG_RE.fullmatch(name))
 
 
-@functools.lru_cache(maxsize=None)
+@functools.lru_cache(maxsize=4096)
 def _size_at(path: str, stamp: int) -> tuple[int, int]:
     try:
         with Image.open(path) as im:
@@ -422,10 +422,36 @@ def _load_meta(meta_path: Path, ep_dir: Path, slug: str) -> dict[str, Any] | Non
     }
 
 
+_INDEX_CACHE: dict[Path, tuple[tuple, list[dict[str, Any]]]] = {}
+
+
+def _wardrobe_stamp(wardrobe_dir: Path) -> tuple | None:
+    try:
+        entries = []
+        for child in sorted(wardrobe_dir.iterdir(), key=lambda p: p.name):
+            if not child.is_dir() or not valid_slug(child.name):
+                continue
+            meta = child / "episode.json"
+            try:
+                mst = meta.stat()
+                dst = child.stat()
+                entries.append((child.name, mst.st_ino, mst.st_mtime_ns, mst.st_size, dst.st_mtime_ns))
+            except OSError:
+                continue
+        return tuple(entries)
+    except OSError:
+        return None
+
+
 def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
-    """Return lightweight index metadata for every valid episode, newest first."""
+    """Return lightweight index metadata for every valid episode, newest first (cached by episode.json & dir mtimes)."""
     if not wardrobe_dir.is_dir():
         return []
+    key = wardrobe_dir.resolve()
+    stamp = _wardrobe_stamp(wardrobe_dir)
+    cached = _INDEX_CACHE.get(key)
+    if stamp is not None and cached is not None and cached[0] == stamp:
+        return [dict(x) for x in cached[1]]
     loaded: list[dict[str, Any]] = []
     for child in wardrobe_dir.iterdir():
         if not child.is_dir() or not valid_slug(child.name):
@@ -434,7 +460,12 @@ def list_episodes(wardrobe_dir: Path) -> list[dict[str, Any]]:
         if ep:
             loaded.append(ep)
     loaded.sort(key=lambda e: (e["published_at"], e["issue_no"], e["slug"]), reverse=True)
-    return [_summary(ep) for ep in loaded]
+    out = [_summary(ep) for ep in loaded]
+    if stamp is not None:
+        if len(_INDEX_CACHE) > 32:
+            _INDEX_CACHE.clear()
+        _INDEX_CACHE[key] = (stamp, out)
+    return [dict(x) for x in out]
 
 
 def _summary(ep: dict[str, Any]) -> dict[str, Any]:

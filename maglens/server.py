@@ -29,7 +29,7 @@ from .reading import GuestReading, ReadingState
 from .auth import (BAD_NAME, COOKIE, INVITE_MAX, KNOWN_COOKIE, KNOWN_DAYS, ROLES, SESSION_DAYS, SETUP_DAYS, Auth,
                    AuthFileError, InviteError, hash_password, name_ok, verify_password, weak_password)
 from .config import ROOT, Config
-from .extract import make_engine
+from .extract import ExtractError, make_engine
 from .jobs import Jobs
 from .prompts import PROMPT_VERSION
 from .store import Store, available
@@ -72,8 +72,8 @@ CRAWLER = re.compile(r"bot\b|bot[/-]|spider|crawl|slurp|preview|inspectiontool|f
 PUBLIC |= {"/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-512.png", "/apple-touch-icon.png"}
 ADMIN_ONLY = [  # (method, path regex)
     ("POST", r"/api/library/rescan"),
-    ("POST", r"/api/mag/[^/]+/page/\d+/retranslate"),
-    ("POST", r"/api/mag/[^/]+/page/\d+/region"),
+    ("POST", r"/api/mag/[^/]+/page/[^/]+/retranslate"),
+    ("POST", r"/api/mag/[^/]+/page/[^/]+/region"),
     ("GET", r"/api/glossary/.*"),
     ("PUT", r"/api/glossary/.*"),
     ("GET", r"/api/mag/[^/]+/export\.md"),
@@ -108,7 +108,7 @@ _PROMO = re.compile(r"我读网|wodu|阿静杂志|资源站|资源库|站长|推
 
 class NewInvite(BaseModel):
     """Body of POST /api/invites."""
-    max: int = 10      # how many may sign up with it
+    max: StrictInt = 10      # how many may sign up with it
     days: StrictInt | None = 14  # valid for; null: no end date (until the places are used, or it is stopped)
     note: str = ""     # e.g. 「小红书第一篇」
     trial: StrictBool = True   # who signs up is a trial reader; false: may open every issue
@@ -148,7 +148,7 @@ class GuestSwitch(BaseModel):
 class Scope(BaseModel):
     """Body of POST /api/users/{name}/mags: named issues (null = every issue), or "trial": true."""
     mags: list[str] | None = None
-    trial: bool = False
+    trial: StrictBool = False
 
 
 # 目录 keeps the titles the reader shows: like `trivial` in web/app.js, any kana / kanji, or more than 3
@@ -175,11 +175,26 @@ def inserted_pages(store: Store, mag_id: str, rows: list[dict] | None = None) ->
     return out
 
 
-def shown(data):
-    """A page's data as the browser gets it: without the copy kept to undo maglens.reflow (nothing to show)."""
-    if isinstance(data, dict) and isinstance(data.get("meta"), dict) and "blocks_cut" in data["meta"]:
+def shown(data, admin: bool = True):
+    """A page's data as the browser gets it.
+    Admins get everything except `meta.blocks_cut` (kept only to undo maglens.reflow).
+    Readers and guests only get what they need to read (`page_summary` and `blocks`), never
+    `page_kind`, `meta` (engine, model usage, costs, coverage, passes), or `new_terms`."""
+    if not isinstance(data, dict):
+        return data
+    if not admin:
+        return {"page_summary": data.get("page_summary", ""), "blocks": data.get("blocks", [])}
+    if isinstance(data.get("meta"), dict) and "blocks_cut" in data["meta"]:
         return {**data, "meta": {k: v for k, v in data["meta"].items() if k != "blocks_cut"}}
     return data
+
+
+def _check_utf8(s: str, msg: str = "内容里包含无法保存的字符"):
+    """Reject lone UTF-16 surrogates (valid in JSON, invalid in UTF-8) before writing files."""
+    try:
+        s.encode("utf-8")
+    except UnicodeEncodeError:
+        raise HTTPException(400, msg)
 
 
 def published_image(cfg: Config, mag_id: str, n: int, w: int) -> Path:
@@ -187,7 +202,9 @@ def published_image(cfg: Config, mag_id: str, n: int, w: int) -> Path:
 
 
 def create_app(cfg: Config, engine=None) -> FastAPI:
-    store = Store(cfg.db_path, pages_dir=cfg.data_dir / "pages")
+    # Read-only / manual servers never own running translations: keep recover=False so starting a
+    # local preview beside cli_runner never flips in-flight pages to error.
+    store = Store(cfg.db_path, pages_dir=cfg.data_dir / "pages", recover=not cfg.manual)
     engine = engine or make_engine(cfg)
     jobs = Jobs(cfg, store, engine)
     auth = Auth(cfg.data_dir / "auth.json")
@@ -197,7 +214,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         start_heat()           # after a deploy already get the order everyone gets afterwards
         yield
 
-    app = FastAPI(title="MagLens", lifespan=lifespan)
+    app = FastAPI(title="MagLens", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.store, app.state.jobs, app.state.auth = store, jobs, auth
 
     @app.exception_handler(AuthFileError)
@@ -215,9 +232,23 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.middleware("http")
     async def session(request: Request, call_next):
         path = request.url.path
+
+        def finish(resp: Response, *, allow_intro: bool = True) -> Response:
+            resp.headers.update(SECURITY_HEADERS)
+            if allow_intro and is_intro(path) and "x-robots-tag" in resp.headers:
+                del resp.headers["x-robots-tag"]
+            # Front-end files (html/js/css/icons) must revalidate on every load: without a Cache-Control header
+            # browsers (Safari, WeChat, home-screen apps) guess a lifetime and keep serving an old app.js after a
+            # deploy. Revalidation is a cheap 304. Page images set their own max-age; fonts never change.
+            if not path.startswith(("/api/", "/fonts/")) and "cache-control" not in resp.headers:
+                resp.headers["Cache-Control"] = "no-cache"
+            if request.url.scheme == "https":
+                resp.headers["Strict-Transport-Security"] = HSTS
+            return resp
+
         if any(seg in (".", "..") for seg in path.split("/")):
             # "/about/../app.js" would pass a prefix check below and then be served as /app.js: refuse
-            return PlainTextResponse("not found", status_code=404, headers=SECURITY_HEADERS)
+            return finish(PlainTextResponse("not found", status_code=404), allow_intro=False)
         auth.refresh()  # accounts edited from the CLI apply at once, including the very first one
         new_guest = None  # a guest session handed out on this request (guest mode, first visit)
         if not auth.enabled:
@@ -226,17 +257,15 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             # started before `maglens.users add` never hands out admin access.
             client = request.client.host if request.client else ""
             if request.headers.get("x-forwarded-for") or client not in ("127.0.0.1", "::1", "localhost", "testclient"):
-                return PlainTextResponse("MagLens：还没有创建账号。请先在服务器上运行 "
-                                         "python -m maglens.users add <名字> --role admin", status_code=403)
+                return finish(PlainTextResponse("MagLens：还没有创建账号。请先在服务器上运行 "
+                                                "python -m maglens.users add <名字> --role admin", status_code=403))
             request.state.user = LOCAL_ADMIN
         else:
             cookie = request.cookies.get(COOKIE)
             request.state.user = auth.read_token(cookie)
             if request.state.user is None and path in ("/", "/index.html") and request.method in ("GET", "HEAD") \
                     and "sec-fetch-dest" not in request.headers and CRAWLER.search(request.headers.get("user-agent", "")):
-                resp = RedirectResponse("/about.html", status_code=302)  # temporary: people still get the app
-                resp.headers.update(SECURITY_HEADERS)
-                return resp
+                return finish(RedirectResponse("/about.html", status_code=302))  # temporary: people still get the app
             if request.state.user is None and path in ("/", "/index.html") and request.method == "GET" \
                     and (not cookie or Auth.is_guest_token(cookie)) and top_level_page(request):
                 # guest mode: opening the site is enough, straight to the shelf as a guest (no login page).
@@ -248,10 +277,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             if request.state.user is None and path not in PUBLIC and not path.startswith("/fonts/") \
                     and not is_intro(path):
                 if path.startswith("/api/"):
-                    return JSONResponse({"detail": "login required"}, status_code=401)
+                    return finish(JSONResponse({"detail": "login required"}, status_code=401))
                 bare = "/" + "/".join(seg for seg in path.split("/") if seg)
                 back = "#next=admin" if re.fullmatch(r"(?i)/admin\.html", bare) else ""  # login.js goes back there
-                return RedirectResponse("/login.html" + back, status_code=303)
+                return finish(RedirectResponse("/login.html" + back, status_code=303))
         user = request.state.user
         # matched with empty segments dropped: the static files would serve "//admin.html" and "/admin.html/" as
         # /admin.html (dot segments were refused above)
@@ -259,31 +288,32 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if user and user["role"] != "admin" and any(
                 request.method == m and re.fullmatch(p, bare) for m, p in ADMIN_ONLY):
             if not path.startswith("/api/"):  # a reader who followed a link to an admin page: the shelf
-                return RedirectResponse("/", status_code=303, headers=SECURITY_HEADERS)
-            return JSONResponse({"detail": "admin only"}, status_code=403)
+                return finish(RedirectResponse("/", status_code=303))
+            return finish(JSONResponse({"detail": "admin only"}, status_code=403))
         # account changes (some take no body, so a plain form could send them): only from the admin page itself,
         # which sends a header no other site can (a form can't, a cross-site fetch with one needs a CORS preflight)
         if request.method not in ("GET", "HEAD") and ACCOUNT_CHANGES.fullmatch(bare) and auth.enabled and (
                 request.headers.get("x-maglens") != "admin" or request.headers.get("sec-fetch-site") == "cross-site"
                 or not same_origin(request)):
-            return JSONResponse({"detail": "请在管理页里操作"}, status_code=403, headers=SECURITY_HEADERS)
+            return finish(JSONResponse({"detail": "请在管理页里操作"}, status_code=403))
         resp = await call_next(request)
         if new_guest:
             with_session(resp, request, new_guest)
-        resp.headers.update(SECURITY_HEADERS)
-        if is_intro(path):
-            del resp.headers["X-Robots-Tag"]
-        # Front-end files (html/js/css/icons) must revalidate on every load: without a Cache-Control header
-        # browsers (Safari, WeChat, home-screen apps) guess a lifetime and keep serving an old app.js after a
-        # deploy. Revalidation is a cheap 304. Page images set their own max-age; fonts never change.
-        if not path.startswith(("/api/", "/fonts/")) and "cache-control" not in resp.headers:
-            resp.headers["Cache-Control"] = "no-cache"
-        if request.url.scheme == "https":
-            resp.headers["Strict-Transport-Security"] = HSTS
-        return resp
+        return finish(resp)
 
     def is_admin(request: Request) -> bool:
         return (request.state.user or {}).get("role") == "admin"
+
+    def require_admin(request: Request):
+        """Defense-in-depth admin check inside admin handlers (in addition to ADMIN_ONLY middleware)."""
+        if not is_admin(request):
+            raise HTTPException(403, "admin only")
+
+    def session_token(user: dict) -> str:
+        try:
+            return auth.make_token(user)
+        except KeyError:
+            raise HTTPException(401, "账号已失效，请重新登录")
 
     def client_ip(request: Request) -> str:
         return request.client.host if request.client else "?"
@@ -426,7 +456,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             end_try(request, name, held, failed=user is None)
         if not user:
             raise HTTPException(401, "用户名或密码不对")
-        return remember_device(with_session(JSONResponse({"user": user}), request, auth.make_token(user)), request, name)
+        return remember_device(with_session(JSONResponse({"user": user}), request, session_token(user)), request, name)
 
     def remember_device(resp: Response, request: Request, name: str) -> Response:
         """This browser now knows `name` (KNOWN_COOKIE): kept across logouts, so a locked account's owner still
@@ -464,7 +494,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             carry_reading(me_user["name"], user["name"])  # a new account: the guest's places come along, as when
                                                           # signing up (a reset one keeps its own)
         # logs this browser in as the account, over any session it had (also a guest's)
-        return remember_device(with_session(JSONResponse({"user": user}), request, auth.make_token(user)), request,
+        return remember_device(with_session(JSONResponse({"user": user}), request, session_token(user)), request,
                                user["name"])
 
     def setup_target(request: Request, token) -> dict:
@@ -487,7 +517,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         stays in. Not for guests, nor on an account that is handed around (anyone on it could lock the others
         out). A wrong old password counts like a failed login."""
         user = request.state.user or {}
-        if request.headers.get("x-maglens") != "password" or not same_origin(request):
+        if request.headers.get("x-maglens") != "password" or request.headers.get("sec-fetch-site") == "cross-site" \
+                or not same_origin(request):
             raise HTTPException(403, "请在网站里修改")
         if not auth.enabled or user.get("guest") or handed_around(user):
             raise HTTPException(403, "这个账号不能改密码")
@@ -511,7 +542,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             auth.set_password(name, hash_password(new), old_hash)
         except KeyError:  # reset or changed elsewhere meanwhile
             raise HTTPException(409, "密码刚刚在别处改过了，请重新登录")
-        return remember_device(with_session(JSONResponse({"ok": True}), request, auth.make_token(user)), request, name)
+        return remember_device(with_session(JSONResponse({"ok": True}), request, session_token(user)), request, name)
 
     def with_session(resp: Response, request: Request, token: str) -> Response:
         resp.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
@@ -601,7 +632,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         log_access(request, "", -1, "register", name)
         if me_user and me_user.get("guest"):
             carry_reading(me_user["name"], name)
-        return remember_device(with_session(JSONResponse({"user": user}), request, auth.make_token(user)), request, name)
+        return remember_device(with_session(JSONResponse({"user": user}), request, session_token(user)), request, name)
 
     def handed_around(user: dict) -> bool:
         """An account whose password is posted publicly and used by many people (Auth.is_shared, which
@@ -626,6 +657,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.post("/api/invites")
     def invites_add(request: Request, body: NewInvite):
         accounts(request)
+        _check_utf8(body.note, "备注里有不能用的字符")
         if not (1 <= body.max <= INVITE_MAX and (body.days is None or 1 <= body.days <= 365)):
             raise HTTPException(400, f"名额 1–{INVITE_MAX} 个，有效期 1–365 天（或者不限期）")
         try:
@@ -658,21 +690,23 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         """Everyone who signed up with this code, and whoever still will, may open every issue / is a trial
         reader from now on (a batch whose 「先暂时给全部」 is over, in one go)."""
         accounts(request)
-        inv = auth.find_invite(code)
-        same = bool(inv) and inv.get("trial", True) == body.trial  # gives that already (another tab, a double click)
-        out = auth.set_invite_scope(code, body.trial)
+        out = auth.set_invite_scope(code, body.trial, with_same=True)
         if out is None:
             raise HTTPException(404, "没有这个邀请码")
-        return {**account_list(), "changed": out[0], "kept": out[1], "same": same}
+        changed, kept, same = out
+        return {**account_list(), "changed": changed, "kept": kept, "same": same}
 
     def same_origin(request: Request) -> bool:
         """No Origin, or "null" (privacy modes, some in-app browsers): can't tell, rely on Sec-Fetch-Site.
-        Otherwise its host must be ours (case and a default port don't matter)."""
+        Otherwise its scheme and host must match ours (case and a default port don't matter)."""
         origin = request.headers.get("origin")
         if not origin or origin == "null":
             return True
+        scheme, sep, host = origin.partition("://")
+        if sep and scheme.strip().lower() != request.url.scheme.lower():
+            return False
         norm = lambda h: re.sub(r":(80|443)$", "", h.strip().lower())
-        return norm(origin.split("//", 1)[-1]) == norm(request.headers.get("host", ""))
+        return norm(host if sep else origin) == norm(request.headers.get("host", ""))
 
     @app.post("/api/guest/settings")
     def guest_settings(request: Request, body: GuestSwitch):
@@ -681,15 +715,16 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return account_list()
 
     @app.post("/api/logout")
-    def logout():
+    def logout(request: Request):
         resp = JSONResponse({"ok": True})
-        resp.delete_cookie(COOKIE)
+        resp.delete_cookie(COOKIE, httponly=True, samesite="lax", secure=request.url.scheme == "https")
         return resp
 
     # ------------------------------------------------------------------ accounts (admin only)
     # Every handler re-reads auth.json first, so accounts added with `python -m maglens.users` while the
     # server is running are neither invisible here nor overwritten by the next save.
     def accounts(request: Request) -> str:
+        require_admin(request)
         if not auth.refresh():  # never save over an auth.json we couldn't read
             raise HTTPException(503, "账号文件 auth.json 读取失败，请先在服务器上检查")
         if not auth.enabled:
@@ -746,6 +781,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return account_list()
 
     activity_cache: list = [None, None, None]  # (when, accounts, result): the whole log is up to ~40 MB
+    activity_lock = threading.Lock()
 
     @app.get("/api/users/activity")
     def users_activity(request: Request):
@@ -753,10 +789,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         before auth.json kept that): from the access log, so a separate, slower call than the list."""
         accounts(request)
         since = {n: u.get("created", 0) for n, u in auth.users.items()}  # a reused name: not the old account's lines
-        now = time.monotonic()
-        if activity_cache[0] is None or now - activity_cache[0] > 60 or activity_cache[1] != since:
-            activity_cache[:] = [now, since, guard.activity(access_log.entries(include_old=True), since)]
-        return {"users": activity_cache[2]}
+        with activity_lock:
+            now = time.monotonic()
+            if activity_cache[0] is None or now - activity_cache[0] > 60 or activity_cache[1] != since:
+                activity_cache[:] = [now, since, guard.activity(access_log.newest_first(include_old=True), since)]
+            return {"users": activity_cache[2]}
 
     # The admin never types or sees a password: a new account, or a reset, comes with a one-time link for its
     # owner to set one (see /api/setup). The token is in this one answer only; auth.json keeps just its hash.
@@ -859,6 +896,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             info = next((x for x in mags if x["id"] == mag_id), None)
             if not info or not available(info) or not can_see(request, mag_id, mags):
                 raise HTTPException(404, "magazine not available yet")
+            return info
         return m
 
     def reader_mag(m: dict) -> dict:
@@ -902,8 +940,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         for series, items in by_series.items():
             if series not in have:
                 pick, items = items[0], items[1:]
-                cards.append({"id": pick["id"], "title": pick["title"], "series": series, "pages": pick["pages"],
-                              "done": 0, "available": False, "cover": 0, "placeholder": True})
+                card = {"id": pick["id"], "title": pick["title"], "series": series, "pages": pick["pages"],
+                        "done": 0, "available": False, "cover": 0, "placeholder": True}
+                if pick["id"] in finished:
+                    card["closed"] = True  # finished but outside this account's trial scope (e.g. trial=0)
+                cards.append(card)
             for m in items:
                 k = more.setdefault(series, {})
                 key = "closed" if m["id"] in finished else "todo"
@@ -976,7 +1017,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 "total_cost": round(store.total_cost(), 4)}
 
     @app.post("/api/library/rescan")
-    def rescan():
+    def rescan(request: Request):
+        require_admin(request)
         return {"magazines": library.scan_all(cfg, store)}
 
     @app.get("/api/progress")
@@ -990,7 +1032,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         if f.exists():
             try:
                 runner = json.loads(f.read_text(encoding="utf-8"))
-            except ValueError:
+            except (ValueError, OSError):
                 runner = None
         return {"done": sum(m["done"] for m in mags), "pages": sum(m["pages"] for m in mags),
                 "cost": round(store.total_cost(), 4),
@@ -999,14 +1041,43 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                                "cost": round(m["cost"] or 0, 4)} for m in mags],
                 "runner": runner}
 
+    # Per-issue derived caches (skip list + TOC), invalidated automatically whenever the DB version changes.
+    issue_cache_lock = threading.Lock()
+    issue_cache_ver: list = [None]
+    skip_cache: dict[str, list[int]] = {}
+    toc_cache: dict[str, list[dict]] = {}
+
+    def _issue_cache_sync():
+        ver = store.version()
+        if issue_cache_ver[0] != ver:
+            skip_cache.clear()
+            toc_cache.clear()
+            issue_cache_ver[0] = ver
+
+    def cached_skip(mag_id: str) -> list[int]:
+        with issue_cache_lock:
+            _issue_cache_sync()
+            if mag_id in skip_cache:
+                return list(skip_cache[mag_id])
+        skip = inserted_pages(store, mag_id)
+        with issue_cache_lock:
+            _issue_cache_sync()
+            skip_cache[mag_id] = skip
+        return list(skip)
+
     @app.get("/api/mag/{mag_id}/toc")
     def get_toc(mag_id: str, request: Request):
         """Table of contents for the reader: each page's headline (first `title` block), in page order. Ads,
         covers, inserted promo pages, continuations and repeats are left out; page kinds aren't sent."""
         throttle(request, mag_id, -1, "data")
         mag_or_404(mag_id, request)
+        with issue_cache_lock:
+            _issue_cache_sync()
+            if mag_id in toc_cache:
+                return {"toc": toc_cache[mag_id]}
         rows = store.all_pages(mag_id)
-        skip, out, last = set(inserted_pages(store, mag_id, rows)), [], None
+        skip_list = inserted_pages(store, mag_id, rows)
+        skip, out, last = set(skip_list), [], None
         for row in rows:
             d = row["data"] or {}
             if row["page"] in skip or d.get("page_kind") in ("ad", "cover", "toc"):  # toc: the magazine's own
@@ -1017,38 +1088,45 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                 continue
             out.append({"page": row["page"], "title": t if len(t) <= 60 else t[:59] + "…"})
             last = t
+        with issue_cache_lock:
+            _issue_cache_sync()
+            skip_cache[mag_id] = skip_list
+            toc_cache[mag_id] = out
         return {"toc": out}
 
     @app.get("/api/mag/{mag_id}")
     def get_mag(mag_id: str, request: Request):
         m = mag_or_404(mag_id, request)
-        st, skip = store.page_statuses(mag_id), inserted_pages(store, mag_id)
+        st, skip = store.page_statuses(mag_id), cached_skip(mag_id)
         # pages that are one picture across both, which side the issue is bound on, the grey band above and
         # below its page images (maglens.spreads; None for an issue not looked at)
         sp = store.spreads(mag_id)
         sp = sp and {k: sp.get(k) for k in ("binding", "pairs", "trim")}
         if not is_admin(request):
-            info = next(x for x in store.magazines() if x["id"] == mag_id)
-            return {**reader_mag(info), "statuses": st, "skip": skip, "spreads": sp}
+            return {**reader_mag(m), "statuses": st, "skip": skip, "spreads": sp}
         return {**m, "statuses": st, "skip": skip, "spreads": sp}
 
     @app.get("/api/mag/{mag_id}/page/{n}.png")
     def page_png(mag_id: str, n: int, request: Request, w: int = 1600):
         throttle(request, mag_id, n, "thumb" if w <= 360 else "img")
         m = mag_or_404(mag_id, request)
+        if not (0 <= n < m["pages"]):
+            raise HTTPException(404, "page not found")
         w = 360 if w <= 360 else 1600 if w <= 1600 else 2400
         pub = published_image(cfg, mag_id, n, w)
         if pub.exists():
-            return FileResponse(pub, media_type="image/webp", headers={"Cache-Control": "max-age=86400"})
+            return FileResponse(pub, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
         if not m["path"] or not Path(m["path"]).exists():
             raise HTTPException(404, "page image not found")
         p = render.cached_png(cfg.cache_dir, mag_id, Path(m["path"]), n, w)
-        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "max-age=86400"})
+        return FileResponse(p, media_type="image/png", headers={"Cache-Control": "private, max-age=86400"})
 
     @app.get("/api/mag/{mag_id}/page/{n}")
     def page_data(mag_id: str, n: int, request: Request, ensure: bool = True):
         throttle(request, mag_id, n, "data")
-        mag_or_404(mag_id, request)
+        m = mag_or_404(mag_id, request)
+        if not (0 <= n < m["pages"]):
+            raise HTTPException(404, "page not found")
         admin = is_admin(request)
         if not admin:
             log_access(request, mag_id, n, "view")
@@ -1056,7 +1134,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             jobs.ensure(mag_id, n)
             jobs.prefetch(mag_id, n)
         row = store.page(mag_id, n) or {"status": "none"}
-        out = {"status": row.get("status"), "data": shown(row.get("data"))}
+        out = {"status": row.get("status"), "data": shown(row.get("data"), admin=admin)}
         if admin:
             out.update(error=row.get("error"), cost=row.get("cost"))
         elif out["status"] == "error":
@@ -1064,19 +1142,28 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return out
 
     @app.post("/api/mag/{mag_id}/page/{n}/retranslate")
-    def retranslate(mag_id: str, n: int):
-        mag_or_404(mag_id)
+    def retranslate(mag_id: str, n: int, request: Request):
+        require_admin(request)
+        m = mag_or_404(mag_id)
+        if not (0 <= n < m["pages"]):
+            raise HTTPException(404, "page not found")
         return {"status": jobs.ensure(mag_id, n, force=True)}
 
     @app.post("/api/mag/{mag_id}/page/{n}/region")
-    def region(mag_id: str, n: int, bbox: list[float] = Body(..., embed=True)):
+    def region(mag_id: str, n: int, request: Request, bbox: list[float] = Body(..., embed=True)):
+        require_admin(request)
         m = mag_or_404(mag_id)
+        if not (0 <= n < m["pages"]):
+            raise HTTPException(404, "page not found")
         row = store.page(mag_id, n)
         if not row or row["status"] != "done":
             raise HTTPException(409, "page not processed yet")
         data = row["data"]
-        blocks, terms, usage = engine.process_region(
-            m, n, bbox, store.glossary(m["series"]), data.get("page_summary"))
+        try:
+            blocks, terms, usage = engine.process_region(
+                m, n, bbox, store.glossary(m["series"]), data.get("page_summary"))
+        except ExtractError as e:
+            raise HTTPException(409, str(e))
         # past every number a drawn block has (the list gets shorter when maglens.reflow joins paragraphs)
         start = max([len(data["blocks"])] + [int(str(b.get("id"))[1:]) + 1 for b in data["blocks"]
                                              if re.fullmatch(r"r\d+", str(b.get("id")))])
@@ -1086,24 +1173,27 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                                    "note": b.get("note", ""), "supplement": True})
         store.add_terms(m["series"], terms)
         store.save_page(mag_id, n, data, usage.cost, cfg.model, PROMPT_VERSION, add_cost=True)
-        return {"added": len(blocks), "data": shown(data)}
+        return {"added": len(blocks), "data": shown(data, admin=True)}
 
     @app.get("/api/glossary/{series}")
-    def get_glossary(series: str):
+    def get_glossary(series: str, request: Request):
+        require_admin(request)
         return {"series": series, "terms": store.glossary(series)}
 
     @app.put("/api/glossary/{series}")
-    def put_glossary(series: str, terms: list[dict] = Body(..., embed=True)):
+    def put_glossary(series: str, request: Request, terms: list[dict] = Body(..., embed=True)):
+        require_admin(request)
         store.replace_glossary(series, terms)
         return {"ok": True}
 
     @app.get("/api/mag/{mag_id}/export.md", response_class=PlainTextResponse)
-    def export_md(mag_id: str):
+    def export_md(mag_id: str, request: Request):
+        require_admin(request)
         m = mag_or_404(mag_id)
         out = [f"# {m['title']}\n"]
         for row in store.all_pages(mag_id):
             out.append(f"\n## 第 {row['page'] + 1} 页\n")
-            for b in row["data"]["blocks"]:
+            for b in (row["data"] or {}).get("blocks", []):
                 if b["type"] == "meta":
                     continue
                 prefix = "### " if b["type"] in ("title", "heading") else ""
@@ -1135,6 +1225,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             raise HTTPException(400, "请写下你的意见")
         if len(text) > FEEDBACK_MAX_CHARS:
             raise HTTPException(400, f"最多 {FEEDBACK_MAX_CHARS} 字")
+        _check_utf8(text, "反馈内容里有不能用的字符")
         name, now, ip = request.state.user["name"], time.monotonic(), guard.client_key(client_ip(request))
         key = (name, ip)
         guest = bool(request.state.user.get("guest"))
@@ -1148,7 +1239,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             ip_check = [("feedback_guests_ip", (ip,))]  # all guests on this IP together
             if guest and app.state.limiter.hit(ip_check, record=False):
                 raise HTTPException(429, "反馈太频繁了，请过一会儿再发")
-            feedback_file.append(entry)
+            try:
+                feedback_file.append(entry)
+            except OSError as e:
+                print(f"feedback.jsonl write failed: {e}", file=sys.stderr)
+                raise HTTPException(503, "暂时保存不了反馈，请稍后再试")
             if guest:  # counted only once it is saved
                 app.state.limiter.hit(ip_check)
             feedback_posts[key] = recent + [now]
@@ -1159,7 +1254,8 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/feedback")
-    def feedback_list(limit: int = FEEDBACK_LIST_DEFAULT):
+    def feedback_list(request: Request, limit: int = FEEDBACK_LIST_DEFAULT):
+        require_admin(request)
         limit = max(1, min(limit, FEEDBACK_LIST_MAX))
         return {"feedback": feedback_file.entries(newest=limit)}
 
@@ -1181,8 +1277,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             return {"last": None, "pages": {}}
         # only issues this account can open now (same rule as mag_or_404): a scope narrowed since, or an
         # issue taken down, is left out
-        mags = {m["id"]: m for m in store.magazines()
-                if is_admin(request) or (available(m) and can_see(request, m["id"]))}
+        all_mags = store.magazines()
+        mags = {m["id"]: m for m in all_mags
+                if is_admin(request) or (available(m) and can_see(request, m["id"], all_mags))}
         try:  # best effort, like the access log: the frontend falls back to localStorage
             saved = reading_for(request).get(request.state.user["name"])  # newest first
         except OSError as e:
@@ -1235,10 +1332,17 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         sid, batch = (body.get("sid"), body.get("events")) if isinstance(body, dict) else (None, None)
         if not (isinstance(sid, str) and 0 < len(sid) <= 40 and isinstance(batch, list)):
             raise HTTPException(400, "bad batch")
+        _check_utf8(sid, "bad batch")
         # who to count as one person: the account, or for a shared account (the public trial, a limited one:
-        # many strangers) the account plus this browser's random id; guests are one browser each already
-        vid = body.get("vid") if isinstance(body.get("vid"), str) and 0 < len(body["vid"]) <= 40 else sid
-        who = f"{user['name']}·{vid}" if handed_around(user) else user["name"]
+        # many strangers) the account plus this browser's random id; guests are one browser each already.
+        # Use '#' instead of '·' so a shared account named 「游客」 never collides with GUEST_PREFIX (「游客·」).
+        raw_vid = body.get("vid")
+        if isinstance(raw_vid, str) and 0 < len(raw_vid) <= 40:
+            _check_utf8(raw_vid, "bad batch")
+            vid = raw_vid
+        else:
+            vid = sid
+        who = f"{user['name']}#{vid}" if handed_around(user) else user["name"]
         cleaned = [(raw, ev) for raw in batch[:analytics.BATCH_MAX] if (ev := analytics.clean(raw))]
         named = {ev[1]["mag"] for _, ev in cleaned if "mag" in ev[1]}
         allowed: dict[str, int] = {}  # issue -> its page count
@@ -1261,9 +1365,10 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return {"ok": True, "kept": len(rows)}
 
     @app.get("/api/analytics")
-    def analytics_summary(hours: int = 24 * 7):
+    def analytics_summary(request: Request, hours: int = 24 * 7):
+        require_admin(request)
         hours = max(1, min(hours, 24 * 90))
-        s = analytics.summarize(events_log.entries(include_old=True), hours)
+        s = analytics.summarize(events_log.newest_first(include_old=True), hours, ordered_desc=True)
         mags = {m["id"]: m for m in store.magazines()}
         for mag_id in [k for k in s["mags"] if k not in mags]:  # taken down since: nothing to show or open
             del s["mags"][mag_id]
@@ -1276,9 +1381,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     # ------------------------------------------------------------------ access log (admin only)
     # <data_dir>/access.jsonl: one line per reader page view and per 429. Server-only, like feedback.
     @app.get("/api/access/summary")
-    def access_summary(hours: int = guard.SUMMARY_DEFAULT_HOURS):
+    def access_summary(request: Request, hours: int = guard.SUMMARY_DEFAULT_HOURS):
+        require_admin(request)
         hours = max(1, min(hours, guard.SUMMARY_MAX_HOURS))
-        s = guard.summarize(access_log.entries(include_old=True), hours)
+        s = guard.summarize(access_log.newest_first(include_old=True), hours,
+                            ordered_desc=True, oldest_time=access_log.oldest_time(include_old=True))
         mags = store.magazines()
         titles = {m["id"]: (m["title"], m["series"]) for m in mags + store.catalog({m["id"] for m in mags})}
         openable = {m["id"] for m in mags}
@@ -1350,19 +1457,27 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         return hashlib.sha256((web / name).read_bytes()).hexdigest()[:8]
 
     css_v, app_v, login_v = _v("style.css"), _v("app.js"), _v("login.js")
+    admin_css_v, admin_js_v = _v("admin.css"), _v("admin.js")
     index_html = (web / "index.html").read_text(encoding="utf-8") \
         .replace('href="style.css"', f'href="style.css?v={css_v}"', 1) \
         .replace('src="app.js"', f'src="app.js?v={app_v}"', 1).encode("utf-8")
     login_html = (web / "login.html").read_text(encoding="utf-8") \
         .replace('href="style.css"', f'href="style.css?v={css_v}"', 1) \
         .replace('src="login.js"', f'src="login.js?v={login_v}"', 1).encode("utf-8")
+    admin_html = (web / "admin.html").read_text(encoding="utf-8") \
+        .replace('href="style.css"', f'href="style.css?v={css_v}"', 1) \
+        .replace('href="admin.css"', f'href="admin.css?v={admin_css_v}"', 1) \
+        .replace('src="admin.js"', f'src="admin.js?v={admin_js_v}"', 1).encode("utf-8")
+    about_html = (web / "about.html").read_text(encoding="utf-8") \
+        .replace('href="style.css"', f'href="style.css?v={css_v}"', 1).encode("utf-8")
 
-    index_etag = f'"{hashlib.sha256(index_html).hexdigest()[:16]}"'
-    login_etag = f'"{hashlib.sha256(login_html).hexdigest()[:16]}"'
+    _etag = lambda b: f'"{hashlib.sha256(b).hexdigest()[:16]}"'
+    index_etag, login_etag, admin_etag, about_etag = (
+        _etag(index_html), _etag(login_html), _etag(admin_html), _etag(about_html))
 
     def _html(body: bytes, etag: str, request: Request) -> Response:
         inm = request.headers.get("if-none-match", "")
-        if any(t.strip().removeprefix("W/") == etag for t in inm.split(",")):
+        if any(t.strip() == "*" or t.strip().removeprefix("W/") == etag for t in inm.split(",")):
             return Response(status_code=304, headers={"ETag": etag})
         return Response(content=b"" if request.method == "HEAD" else body,
                         media_type="text/html; charset=utf-8",
@@ -1370,12 +1485,25 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/index.html/", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_index(request: Request):
         return _html(index_html, index_etag, request)
 
     @app.api_route("/login.html", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/login.html/", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_login(request: Request):
         return _html(login_html, login_etag, request)
+
+    @app.api_route("/admin.html", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/admin.html/", methods=["GET", "HEAD"], include_in_schema=False)
+    def serve_admin(request: Request):
+        require_admin(request)
+        return _html(admin_html, admin_etag, request)
+
+    @app.api_route("/about.html", methods=["GET", "HEAD"], include_in_schema=False)
+    @app.api_route("/about.html/", methods=["GET", "HEAD"], include_in_schema=False)
+    def serve_about(request: Request):
+        return _html(about_html, about_etag, request)
 
     app.mount("/", StaticFiles(directory=web, html=True), name="web")
     return app

@@ -80,19 +80,23 @@ def _main(argv=None):
     cfg = load_config(data_dir=args.data_dir)
     auth = Auth(cfg.data_dir / "auth.json")
     if args.cmd == "add":
-        old = auth.users.get(args.name, {})
-        reader = args.role == "reader"  # re-adding keeps an issue limit
-        mags, trial = (old.get("mags"), old.get("trial", False)) if reader else (None, False)
         if args.name not in auth.users and not name_ok(args.name):  # before asking for a password
             sys.exit(BAD_NAME)
-        auth.set_user(args.name, _ask_password(), args.role, mags, trial)
+        try:
+            auth.set_user(args.name, _ask_password(), args.role, keep_scope=True)
+        except ValueError as e:
+            sys.exit(str(e))
+        u = auth.users[args.name]
+        mags, trial = u.get("mags"), bool(u.get("trial", False))
         print(f"已保存 {args.name}（{args.role}） → {auth.path}" + ("，仍然是试读账号" if trial else
               "" if mags is None else f"，仍然只能看：{' '.join(mags) or '（无）'}"))
     elif args.cmd == "passwd":
         if args.name not in auth.users:
             sys.exit(f"没有这个账号：{args.name}")
-        u = auth.users[args.name]
-        auth.set_user(args.name, _ask_password(), u["role"], u.get("mags"), u.get("trial", False))
+        try:
+            auth.set_user(args.name, _ask_password(), auth.users[args.name]["role"], keep_scope=True, keep_role=True)
+        except KeyError:
+            sys.exit(f"没有这个账号：{args.name}")
         print("密码已更新")
     elif args.cmd == "remove":
         if auth.remove_user(args.name):
@@ -128,7 +132,7 @@ def _main(argv=None):
             sys.exit("--trial 和杂志 id 只能二选一")
         if args.mags:
             from .store import Store, available
-            known = ({m["id"] for m in Store(cfg.db_path, pages_dir=cfg.data_dir / "pages").magazines()
+            known = ({m["id"] for m in Store(cfg.db_path, pages_dir=cfg.data_dir / "pages", recover=False).magazines()
                       if available(m)} if cfg.db_path.exists() else set())
             bad = [x for x in args.mags if x not in known]
             if bad:
@@ -150,7 +154,7 @@ def _main(argv=None):
         if cfg.db_path.exists():
             from .store import Store
             print("\n杂志 id：")
-            for m in Store(cfg.db_path, pages_dir=cfg.data_dir / "pages").magazines():
+            for m in Store(cfg.db_path, pages_dir=cfg.data_dir / "pages", recover=False).magazines():
                 print(f"  {m['id']}\t{m['title']}")
 
 

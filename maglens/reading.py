@@ -94,6 +94,8 @@ class ReadingState:
 
     def put_all(self, user: str, pages: dict[str, dict]):
         """Several places at once ({mag_id: {page, at}}, newest first, as get() gives them): one write."""
+        if not pages:
+            return
         with self._locked():
             data = self._load()
             mine = self._pages(data.get(user))
@@ -179,23 +181,61 @@ class GuestReading:
                 raise
             if new:
                 self._count += 1
-        self._sweep()
+        self._maybe_sweep()
 
-    def _sweep(self):
-        """Now and then, outside the write lock and one at a time: drop files (and stray temp files from a
-        killed write) nobody touched for max_age_days."""
+    def _maybe_sweep(self):
+        """Schedule a background sweep when due (never stalls a guest's PUT /api/reading).
+        When sweep_every <= 0 (tests), runs synchronously for deterministic behaviour."""
         now = time.time()
         if now - self._swept < self.sweep_every or not self.sweeping.acquire(blocking=False):
             return
+        self._swept = now
+        if self.sweep_every <= 0:
+            self._sweep_run(now)
+            return
         try:
-            self._swept = now
-            for old in list(self.folder.glob("*.json")) + list(self.folder.glob("*.tmp")):
-                try:
-                    if now - old.stat().st_mtime > self.max_age:
-                        old.unlink()
-                except OSError:
-                    pass
-            with self.lock:  # count what is really there (a save may have rewritten a file just swept)
-                self._count = sum(1 for _ in self.folder.glob("*.json"))
+            threading.Thread(target=self._sweep_run, args=(now,), daemon=True).start()
+        except RuntimeError:
+            self.sweeping.release()
+
+    def _sweep(self):
+        """Synchronous sweep (used directly by tests)."""
+        now = time.time()
+        if now - self._swept < self.sweep_every or not self.sweeping.acquire(blocking=False):
+            return
+        self._swept = now
+        self._sweep_run(now)
+
+    def _sweep_run(self, now: float):
+        """Drop files (and stray temp files from a killed write) nobody touched for max_age_days.
+        Re-checks mtime under self.lock before unlinking so a returning guest's fresh write is never deleted."""
+        try:
+            stale: list[Path] = []
+            try:
+                with os.scandir(self.folder) as it:
+                    for ent in it:
+                        if not (ent.name.endswith(".json") or ent.name.endswith(".tmp")):
+                            continue
+                        try:
+                            if now - ent.stat().st_mtime > self.max_age:
+                                stale.append(Path(ent.path))
+                        except OSError:
+                            pass
+            except OSError:
+                return
+            for old in stale:
+                with self.lock:
+                    try:
+                        if now - old.stat().st_mtime > self.max_age:
+                            old.unlink()
+                    except OSError:
+                        pass
+            try:
+                with os.scandir(self.folder) as it:
+                    count = sum(1 for ent in it if ent.name.endswith(".json"))
+            except OSError:
+                return
+            with self.lock:
+                self._count = count
         finally:
             self.sweeping.release()
