@@ -379,6 +379,48 @@ def test_trouble_that_is_not_the_pages_is_not_written_down_as_the_pages(tmp_path
     assert boxfix.cached_lines(other) == {}
 
 
+def test_a_picture_the_machine_will_not_open_is_not_a_page_without_vertical_text(tmp_path, monkeypatch):
+    """A page picture that makes no sense (a damaged file, one that was cut off) is that page's doing: it is
+    written down as not read to the end, and tried again by boxfix --redo only. No memory for the picture, or
+    a machine that will not open it (too many files open): so it would be with every page. Written down, such
+    a page would pass for one that holds no vertical text, and never be read: nothing is written down about
+    it, and three such pages in a row stop the reading."""
+    (tmp_path / "pages" / "x").mkdir(parents=True)
+    at = lambda n: tmp_path / "pages" / "x" / f"{n:04d}_{vertical.WIDTH}.webp"     # noqa: E731
+    for n in range(6):
+        page().save(at(n))
+    at(1).write_bytes(b"not a picture")
+    at(2).write_bytes(at(2).read_bytes()[:120])         # cut off
+    known = boxfix._known([{"ja": "ひとりで読めた縦書きの行"}])
+    monkeypatch.setattr(vertical, "_recognise", stand_in(["ひとりで読めた縦書きの行"] * 3))
+    todo = {n: ([], known, 5.0) for n in range(6)}
+    opens = Image.open
+    fails = {3: MemoryError(), 5: OSError(24, "Too many open files")}
+
+    def open_(f, *a, **k):
+        n = int(Path(f).name[:4]) if Path(f).name[:4].isdigit() else None
+        if n in fails:
+            raise fails[n]
+        return opens(f, *a, **k)
+    monkeypatch.setattr(Image, "open", open_)
+    cache, partly = boxfix.lines_file(tmp_path, "x", tall=True), set()
+    got = vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, todo, tmp_path / "pages", cache, partly)
+    assert sorted(got) == [0, 1, 2, 4] and got[1] == got[2] == [] and len(got[0]) == len(got[4]) == 3
+    assert partly == {1, 2} == boxfix.skipped(cache, {n: 5.0 for n in todo})
+    assert sorted(boxfix.cached_lines(cache)) == [0, 1, 2, 4]           # pages 3 and 5 are for the next run
+
+    fails.update({n: MemoryError() for n in (0, 1, 2)})
+    other = tmp_path / "ocr" / "vert_y.jsonl"
+    with pytest.raises(vertical.Stuck) as e:
+        vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, todo, tmp_path / "pages", other, partly)
+    assert e.value.lines == {} and boxfix.cached_lines(other) == {} and partly == {1, 2}
+    fails.clear()
+    fails.update({n: OSError(5, "Input/output error") for n in (2, 3, 4)})
+    with pytest.raises(vertical.Stuck) as e:            # the pages read before it are written down, and given
+        vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, todo, tmp_path / "pages", other, partly)
+    assert sorted(e.value.lines) == [0, 1] == sorted(boxfix.cached_lines(other))
+
+
 WORDS = "縦書きの本文がここに入ります"
 FAR, AT = [0.2, 0.2, 0.3, 0.6], [0.696, 0.197, 0.724, 0.603]       # where the model put the block, and where it is
 

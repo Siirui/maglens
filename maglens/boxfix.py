@@ -59,9 +59,10 @@ def grams(s: str) -> set[str]:
 
 def match(blocks: list[dict], lines: list[dict]) -> dict[str, list[dict]]:
     """Recognised lines given to the block they are part of, by their text -> {block id: [{"bbox", "text",
-    "sure", "v"}]}. `sure`: the line reads like that block and like nothing else on the page; `v`: it is a
-    column of vertical text (one that maglens.vertical read, or one standing by itself, which the helper
-    reads with the rest of the page: three letters or more in a box that is taller than it is wide)."""
+    "sure", "v", "far"}]}. `sure`: the line reads like that block and like nothing else on the page; `v`: it
+    is a column of vertical text (one that maglens.vertical read, or one standing by itself, which the
+    helper reads with the rest of the page: three letters or more in a box that is taller than it is wide);
+    `far`: it lies far from the block's box, and is the block's on its words alone."""
     nb = [(b, norm(b.get("ja", ""))) for b in blocks]
     nb = [(b, jb, grams(jb)) for b, jb in nb if jb]
     texts = [norm(ln.get("text", "")) for ln in lines]
@@ -267,6 +268,49 @@ def _turned(blocks: list[dict], lines: list[dict]) -> set:
     return {b["id"] for b in cand if more[b["id"]] > 0 and fits(b)}         # some of its blocks
 
 
+# Lines that reach further than this are not one block the size of a box that wide and that tall: far bigger
+# taken together (3. of fix_boxes puts no box there), or far wider, or far taller (4. moves none there).
+def _far_bigger(u: list[float], w: float, h: float) -> bool:
+    return (u[2] - u[0]) * (u[3] - u[1]) > 2.5 * w * h + 0.0005
+
+
+def _far_longer(u: list[float], w: float, h: float) -> bool:
+    return u[2] - u[0] > 1.6 * w + 0.02 or u[3] - u[1] > 1.6 * h + 0.02
+
+
+def _one_place(blocks: list[dict], found: dict[str, list[dict]]) -> None:
+    """Take out of `found` the lines of a block that are not where the block is, when the lines that are
+    surely its own lie too far apart to be one block the size of its box: words are printed twice (a
+    sentence of the text again under a picture, or in big letters across the page), and a paragraph runs on
+    in another part of the page. A long line that reads like one block only is that block's wherever it
+    lies (see match), and 3. and 4. of fix_boxes go by all the lines of a block: with one such line far
+    away, a box that is a few lines off its text would stay there.
+
+    The lines far from the box, and the others. The block is where its box is when the lines there hold as
+    much of its text as those far away, or more: the lines far away are nobody's. It is far from its box
+    when the lines there hold more of it, and lie where 4. or 3. can put the box (no wider and no taller
+    than it by much; or not much bigger, and holding enough of the text to go by): the others are nobody's.
+    Else there is no telling, and nothing is taken out.
+
+    By the box as it was given: how far the page is stretched is not known yet (that is worked out from
+    where the blocks are found)."""
+    for b in blocks:
+        fs = found.get(b["id"], [])
+        mine = [f for f in fs if f["sure"]]
+        here, away = [f for f in mine if not f["far"]], [f for f in mine if f["far"]]
+        w, h = b["bbox"][2] - b["bbox"][0], b["bbox"][3] - b["bbox"][1]
+        if not (here and away and _far_bigger(_union(mine), w, h)):
+            continue
+        there = _union(away)
+        if _cover(here, b) >= _cover(away, b):
+            far = False
+        elif not _far_longer(there, w, h) or (_cover(away, b) >= 0.8 and not _far_bigger(there, w, h)):
+            far = True
+        else:
+            continue
+        found[b["id"]] = [f for f in fs if f["far"] == far]
+
+
 def _towards(box: list[float], near: list[dict], mine: list[dict], whole: list[dict] = (),
              others: list[dict] = ()) -> list[float] | None:
     """4. (see fix_boxes): `box` changed the least that takes these lines in. `near`: the block's lines at
@@ -285,7 +329,7 @@ def _towards(box: list[float], near: list[dict], mine: list[dict], whole: list[d
         if not lines:
             return None
         u = _union(lines)
-        if u[2] - u[0] > 1.6 * (box[2] - box[0]) + 0.02 or u[3] - u[1] > 1.6 * (box[3] - box[1]) + 0.02:
+        if _far_longer(u, box[2] - box[0], box[3] - box[1]):
             return None
         new = list(box)
         for lo, hi, air in ((0, 2, 0.004), (1, 3, 0.003)):
@@ -331,7 +375,8 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
     2. lines of the block lie where the box (after 1) is: the box is drawn around them (drawn in only when
        nearly all of its text was read; otherwise it may grow, not shrink);
     3. the block was found for sure somewhere else: lines that read like it and like nothing else on the
-       page, when the lines at the box hold less of its text than they do, or too little to go by;
+       page, when the lines at the box hold less of its text than they do, or too little to go by (the
+       same words in two places: see _one_place);
     4. too little of the block was read for 2 and 3, but lines of its own reach out of the box or lie
        beside it: the box is moved the least that takes them in (see _towards), and 2 is tried there."""
     twice = Counter(str(b.get("id")) for b in blocks)       # two blocks with one id: no telling them apart later
@@ -340,6 +385,7 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
     turned = _turned(blocks, lines)                             # 0.
     blocks = [dict(b, bbox=_turn(b["bbox"])) if b["id"] in turned else b for b in blocks]
     found = match(blocks, lines)
+    _one_place(blocks, found)
     spare = _spare(lines, found)
     drawn, whole = _drawn, _whole
     sure = {}                   # where a block is, by lines that can be nothing else: (box, share of its text,
@@ -420,7 +466,7 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
         def placed():           # 3. (not if it would come out far bigger)
             u, _, whole, _ = sure[blk["id"]]
             w, h = x1 - x0, (y1 - y0) * sa
-            if (u[2] - u[0]) * (u[3] - u[1]) > 2.5 * w * h + 0.0005:
+            if _far_bigger(u, w, h):
                 return None
             if whole:
                 return u
@@ -815,7 +861,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
             except vertical.Stuck as e:     # the rest is corrected by the lines there are, and read another time
                 fresh, weary = e.lines, True
                 if say:
-                    say("读竖排文字时文字识别没有反应（或者放不下临时图），这一次不再读竖排，各页先按已有的行校正")
+                    say("读竖排文字时文字识别没有反应（或者内存、磁盘出了问题），这一次不再读竖排，各页先按已有的行校正")
             upright.update(fresh)
         checked = moved = boxes = stretched = odd = unread = later = 0
         for r in rows:

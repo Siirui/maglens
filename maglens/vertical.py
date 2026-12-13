@@ -410,13 +410,14 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]
     are left out and tried again next time.
 
     A page that could not be read to the end is written down with what was read of it and not tried again
-    (until boxfix --redo) when that is the page's doing: its picture cannot be opened or made sense of, or
-    holds more than can be looked through; or the helper gave nothing back for its columns, or twice did
-    not come back, and is seen to work all the same (it still reads the page as it is). Such pages are
-    added to `partly`. When it does not read the
-    page as it is either, or there is no room or no memory for the pictures the columns are shown in,
-    nothing is written down about the page (it is tried again next time), and three such pages in a row
-    raise Stuck (what was read so far in .lines): so it would be with every page.
+    (until boxfix --redo) when that is the page's doing: its picture makes no sense (a damaged file, a page
+    that cannot be rendered), or holds more than can be looked through; or the helper gave nothing back for
+    its columns, or twice did not come back, and is seen to work all the same (it still reads the page as
+    it is). Such pages are added to `partly`. When it does not read the page as it is either, or there is
+    no room or no memory for the pictures (the page's, or those its columns are shown in), or the machine
+    will not open the page's picture (too many files open, a disk that gives no answer), nothing is written
+    down about the page (it is tried again next time), and three such pages in a row raise Stuck (what was
+    read so far in .lines): so it would be with every page.
 
     `had`: {page: lines}: what is written down of pages that were not read to the end and are tried again
     (boxfix --redo). Where less of such a page is read this time (fewer letters: a column that was seen
@@ -437,10 +438,15 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]
             if not f.exists() and not (pdf and pdf.exists()):
                 continue
             lines, done, ours = [], False, False        # ours: what went wrong is not this page's doing
+            page = None
             try:
                 page = (Image.open(f) if f.exists() else Image.open(io.BytesIO(render.render_png(pdf, n, WIDTH)))).convert("RGB")
-            except Exception:   # noqa: BLE001 - a picture that cannot be opened, a damaged page: that page only
-                page = None
+            except MemoryError:         # no memory for the picture: nothing to do with the page
+                ours = True
+            except OSError as e:        # the machine would not open it (too many files open, a disk that gives no
+                ours = e.errno is not None      # answer) and says which it was; a picture that makes no sense has no such number
+            except Exception:   # noqa: BLE001 - a picture that makes no sense, a damaged page: that page only
+                pass
             try:
                 if page is not None:
                     lines, done = read_columns(exe, page, taken, known) or ([], False)

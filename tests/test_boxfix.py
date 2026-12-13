@@ -690,10 +690,93 @@ def test_one_short_line_away_from_the_box_moves_nothing():
     data = {"blocks": [copy.deepcopy(blk)]}
     boxfix.apply(data, [{**rows[0], "text": words[:5], "bbox": [0.1, 0.5, 0.25, 0.51]}])
     assert data["blocks"][0]["bbox"] == blk["bbox"]
-    # nor do the block's words in two places far apart (a pull quote): no one box of that size holds both
+    # nor do the block's words in places far apart, when there is no telling which of them the block is (more
+    # of it far from its box than by it, here and there on the page): no one box of that size holds them
     data = {"blocks": [copy.deepcopy(blk)]}
-    boxfix.apply(data, [rows[0], {**rows[1], "bbox": [0.1, 0.9, 0.4, 0.91]}])
+    boxfix.apply(data, [rows[0], {**rows[1], "bbox": [0.1, 0.9, 0.4, 0.91]}, {**rows[2], "bbox": [0.1, 0.2, 0.4, 0.21]}])
     assert data["blocks"][0]["bbox"] == blk["bbox"]
+
+
+PARA = ["下北沢の小さな映画館では毎週", "金曜の夜に古い日本映画を上映", "していて学生や近所の人たちが", "仕事帰りにふらりと立ち寄って",
+        "一本だけ観て帰っていくという", "そんな場所が街に残っているの", "は奇跡のようなことだと館主は", "笑いながら話してくれたのです"]
+AGAIN = "古い日本映画を上映していて学生や近所"      # a sentence of it: the end of its second line, the beginning of its third
+
+
+def _paragraph(box, n=5, x=0.1, y=0.2):
+    """A paragraph of the first `n` lines of PARA, set from (x, y), and the box the model gave it.
+    -> (the block, its lines as they are read)"""
+    rows = [{"text": t, "conf": 1.0, "bbox": [x, round(y + 0.024 * i, 3), x + 0.4, round(y + 0.018 + 0.024 * i, 3)]}
+            for i, t in enumerate(PARA[:n])]
+    return {"id": "b0", "type": "body", "ja": "".join(PARA[:n]), "zh": "译文", "bbox": box}, rows
+
+
+def test_the_same_words_in_two_places_do_not_keep_a_box_from_its_lines():
+    """A sentence of a paragraph is printed a second time (under a picture, in big letters across the page) and
+    has no block of its own. A long line that reads like one block only is that block's wherever it lies, so
+    the block's lines lie too far apart to be one block the size of its box, and there would be no moving the
+    box to them. The block is where most of its text is: the other lines are nobody's."""
+    def fixed(block, rows):
+        return boxfix.fix_boxes([copy.deepcopy(block)], rows)[0].get("b0", block["bbox"])
+    again = lambda bb: {"text": AGAIN, "conf": 1.0, "bbox": bb}                 # noqa: E731
+    block, rows = _paragraph([0.1, 0.128, 0.5, 0.246])                          # the box, three lines too high
+    assert fixed(block, rows) == [0.096, 0.197, 0.504, 0.317]
+    far = again([0.55, 0.8, 0.95, 0.818])
+    found = boxfix.match([block], rows + [far])["b0"]
+    assert [(f["sure"], f["far"]) for f in found] == [(True, False)] * 5 + [(True, True)]
+    assert fixed(block, rows + [far]) == [0.096, 0.197, 0.504, 0.317]
+    # ... though one of its lines was not read (the box takes in those that were: it may grow, not shrink),
+    # and whatever else of it is printed down there: lines that are not surely the block's (the same words,
+    # twice) are no more where it is than the one that is
+    assert fixed(block, rows[:2] + rows[3:] + [far]) == [0.1, 0.128, 0.5, 0.317]
+    more = [{"text": "人たちが仕事帰りにふらりと", "conf": 1.0, "bbox": [0.55, y, 0.95, y + 0.018]} for y in (0.86, 0.9)]
+    found = boxfix.match([block], rows[:2] + rows[3:] + [far] + more)["b0"]
+    assert [(f["sure"], f["far"]) for f in found] == [(True, False)] * 4 + [(True, True)] + [(False, True)] * 2
+    assert fixed(block, rows[:2] + rows[3:] + [far] + more) == [0.1, 0.128, 0.5, 0.317]
+    # as much of it by the box as far away: it is where its box is
+    words, four = _four_lines()
+    low = {"id": "b0", "type": "body", "ja": words, "zh": "译文", "bbox": [0.1, 0.56, 0.4, 0.62]}
+    assert fixed(low, four[:1]) == [0.1, 0.497, 0.4, 0.62]
+    assert fixed(low, [four[0], {**four[1], "bbox": [0.1, 0.9, 0.4, 0.91]}]) == [0.1, 0.497, 0.4, 0.62]
+
+    # The other way round: the paragraph is far from its box, and the sentence is there again by the box.
+    block, rows = _paragraph([0.1, 0.128, 0.5, 0.246], y=0.6)
+    assert fixed(block, rows) == [0.096, 0.597, 0.504, 0.717]
+    assert fixed(block, rows + [again([0.55, 0.3, 0.95, 0.318])]) == [0.096, 0.597, 0.504, 0.717]
+    # Not when the lines far from the box are all over the page: that is no place for a block to be. The box
+    # still grows to the line that reaches out of it.
+    block, rows = _paragraph([0.1, 0.18, 0.5, 0.21], n=8)
+    assert fixed(block, rows[:1]) == [0.1, 0.18, 0.5, 0.221]
+    spots = [(0.55, 0.45), (0.05, 0.6), (0.55, 0.75), (0.05, 0.4), (0.55, 0.9), (0.05, 0.85), (0.55, 0.6)]
+    about = [{**r, "bbox": [x, y, x + 0.4, y + 0.018]} for r, (x, y) in zip(rows[1:], spots)]
+    assert boxfix._cover(about, block) >= 0.8 and all(f["far"] for f in boxfix.match([block], about)["b0"])
+    assert fixed(block, rows[:1] + about) == [0.1, 0.18, 0.5, 0.221]
+    # Less of it than would be enough to go by, but more than there is by the box, and no taller than the
+    # box by much: the box is moved there, as it would be without the lines by the box.
+    block, rows = _paragraph([0.1, 0.2, 0.5, 0.23], n=8)
+    assert fixed(block, rows[:2]) == [0.1, 0.197, 0.5, 0.245]
+    there = lambda some, x1=0.95: [{**r, "bbox": [0.55, r["bbox"][1] + 0.5, x1, r["bbox"][3] + 0.5]} for r in some]     # noqa: E731
+    assert boxfix._cover(rows[:2], block) < boxfix._cover(there(rows[2:5]), block) < 0.8
+    assert fixed(block, there(rows[2:5])) == fixed(block, rows[:2] + there(rows[2:5])) == [0.546, 0.745, 0.954, 0.817]
+    # ... and far taller than it is (though not much bigger, set in a narrower column): no telling, and the
+    # lines by the box are still its own
+    tall = there(rows[2:6], x1=0.85)
+    assert boxfix._cover(tall, block) < 0.8 and not boxfix._far_bigger(boxfix._union(tall), 0.4, 0.03)
+    assert fixed(block, rows[:2] + tall) == [0.1, 0.197, 0.5, 0.245]
+    # Enough of it to go by, far taller than the box and not much bigger: found there, as 3. finds it.
+    block, rows = _paragraph([0.1, 0.128, 0.5, 0.183], y=0.6)
+    assert fixed(block, rows) == fixed(block, rows + [again([0.55, 0.22, 0.95, 0.238])]) == [0.096, 0.597, 0.504, 0.717]
+
+    # Only lines that are surely the block's say that it is in two places. A paragraph in two columns side
+    # by side, its box given at the right, tall and narrow: found by both columns. A line that reads like it
+    # and is on the page twice, high up at the left, is given to it and says nothing.
+    block = {"id": "b0", "type": "body", "ja": "".join(PARA), "zh": "译文", "bbox": [0.6, 0.2, 0.95, 0.8]}
+    rows = [{"text": t, "conf": 1.0, "bbox": [0.1 + 0.5 * (i // 4), 0.7 + 0.024 * (i % 4), 0.42 + 0.5 * (i // 4), 0.718 + 0.024 * (i % 4)]}
+            for i, t in enumerate(PARA)]
+    assert fixed(block, rows) == [0.096, 0.697, 0.924, 0.793]
+    twice = [{"text": AGAIN[:15], "conf": 1.0, "bbox": [0.05, y, 0.45, y + 0.018]} for y in (0.05, 0.08)]
+    found = boxfix.match([block], rows + twice)["b0"]
+    assert [f["sure"] for f in found] == [True] * 8 + [False] * 2
+    assert fixed(block, rows + twice) == [0.096, 0.697, 0.924, 0.793]
 
 
 def test_an_id_that_is_a_number_comes_back_from_the_store():
