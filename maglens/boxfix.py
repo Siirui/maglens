@@ -721,7 +721,11 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
     the first time, and it goes on where it stopped); "", none. Vertical lines read before are used
     whichever it is: a page checked without them is checked again once they are there (meta[TALL] says
     which it was), so a run that was stopped between reading a page and correcting it loses nothing.
-    A page whose vertical text was to be read now and could not be is left as it is, for the next run."""
+    A page whose vertical text was to be read now and could not be is left as it is, for the next run.
+
+    `redo`: pages that were checked are checked again, and those the helper could not read are tried
+    again. The ones whose vertical text was not read to the end only where it is read again now ("all",
+    and numpy is there): elsewhere what was read of them is kept, and used."""
     exe = helper(data_dir, build)
     if exe is None:
         return None
@@ -735,12 +739,13 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
     total = 0
     for m in mags:
         cache, vcache = lines_file(data_dir, m["id"]), lines_file(data_dir, m["id"], tall=True)
+        reads = bool(vertical) and tall == "all"
         if redo:
             forget_unread(cache)
-            forget_unread(vcache)
+            if reads:
+                forget_unread(vcache)
         pages = [r for r in store.all_pages(m["id"]) if isinstance(r["data"], dict)]
         upright = cached_lines(vcache, {r["page"]: r["updated"] for r in pages})
-        reads = bool(vertical) and tall == "all"
         rows = [r for r in pages if redo or _mark(r["data"]) not in (VERSION, OFF)
                 or (_mark(r["data"]) == VERSION and (not _tall(r["data"]) if r["page"] in upright else reads))]
         if not rows:

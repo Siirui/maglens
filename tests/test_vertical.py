@@ -520,6 +520,30 @@ def test_pages_that_were_not_read_to_the_end_are_said(tmp_path, monkeypatch):
     assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, say=said.append) == 0 and said == []
 
 
+def test_redo_keeps_what_was_read_of_a_page_where_it_cannot_be_read_again(tmp_path, monkeypatch):
+    """--redo tries the pages again that were not read to the end. Where vertical text is not read (not
+    asked for, or no numpy), what was read of such a page stays, and is used."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    tall = lambda n: boxfix.TALL in store.page("x", n)["data"]["meta"]      # noqa: E731
+    assert run() == 2 and asked == [[0, 1]]
+    cache = boxfix.lines_file(tmp_path, "x", tall=True)
+    rows = [boxfix.json.loads(ln) for ln in cache.read_text().splitlines()]
+    cache.write_text("".join(boxfix.json.dumps(r | ({"skip": True} if r["page"] == 1 else {})) + "\n" for r in rows))
+
+    for how in ("", "new"):                                                  # not asked for, or for new pages only
+        assert run(tall=how, redo=True) == 2 and asked == [[0, 1]]
+        assert box(1) == AT and tall(1) and '"skip": true' in cache.read_text()
+    import maglens
+    with monkeypatch.context() as m:                                         # no numpy
+        m.delattr(maglens, "vertical")
+        m.setitem(sys.modules, "maglens.vertical", None)
+        assert run(tall="all", redo=True) == 2 and asked == [[0, 1]]
+        assert box(1) == AT and tall(1) and '"skip": true' in cache.read_text()
+    assert run(tall="all", redo=True) == 2 and asked == [[0, 1], [1]]        # where it can be read: again
+    assert box(1) == AT and tall(1) and '"skip": true' not in cache.read_text()
+
+
 def test_on_a_machine_without_numpy_what_was_read_is_still_used(tmp_path, monkeypatch):
     store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
     run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
