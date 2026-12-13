@@ -13,7 +13,7 @@ umask 077
 trap 'rm -f "${OUT}.part"' EXIT          # never leave a half-written copy of auth.json behind
 ssh "$HOST" 'sudo -n true' 2>/dev/null || { echo "✗ ${HOST}: sudo needs a password"; exit 1; }
 # GNU tar exits 1 when live logs or guest files change while reading; only >=2 is a real tar error.
-ssh "$HOST" 'sudo -n sh -c "cd /opt/maglens/data && files=\$(ls -d auth.json feedback.jsonl access.jsonl access.jsonl.1 events.jsonl events.jsonl.1 reading.json reading.json.guests 2>/dev/null) && [ -n \"\$files\" ] && { tar --warning=no-file-changed --warning=no-file-removed -czf - \$files; rc=\$?; [ \$rc -eq 0 ] || [ \$rc -eq 1 ]; }"' > "${OUT}.part"
+ssh "$HOST" 'sudo -n sh -c "cd /opt/maglens/data && files=\$(ls -d auth.json feedback.jsonl access.jsonl access.jsonl.1 events.jsonl events.jsonl.1 reading.json reading.json.guests 2>/dev/null || true) && [ -n \"\$files\" ] && { tar --warning=no-file-changed --warning=no-file-removed -czf - \$files; rc=\$?; [ \$rc -eq 0 ] || [ \$rc -eq 1 ]; }"' > "${OUT}.part"
 # Check auth.json without piping tar -tzf into grep -q (which triggers SIGPIPE/141 under pipefail on big archives).
 tar -tzf "${OUT}.part" auth.json >/dev/null 2>&1 || { echo "✗ auth.json missing from the backup, giving up"; exit 1; }
 mv "${OUT}.part" "$OUT"

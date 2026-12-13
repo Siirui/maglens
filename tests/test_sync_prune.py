@@ -506,6 +506,7 @@ def test_sync_code_rsync_allowlist_and_two_stage_data_upload(tmp_path):
 def test_backup_handles_live_tar_rc1_many_guests_and_spaces_in_dir(tmp_path):
     """backup.sh accepts GNU tar rc=1 (live writes), avoids SIGPIPE on large guest archives, summarizes
     guest files instead of dumping thousands of paths on one line, and handles spaces in DEST."""
+    import re
     import tarfile
     dest = tmp_path / "my backups"
     sample_tgz = tmp_path / "sample.tgz"
@@ -549,3 +550,25 @@ def test_backup_handles_live_tar_rc1_many_guests_and_spaces_in_dir(tmp_path):
     assert "reading.json.guests(1800)" in r.stdout and "000000000001.json" not in r.stdout
     kept = sorted(p.name for p in dest.glob("maglens-*.tgz"))
     assert len(kept) == 2 and "maglens-20260101-000000.tgz" not in kept
+
+    # Execute backup.sh's actual remote sh snippet in a dir that has ONLY auth.json (optional files absent)
+    backup_src = (ROOT / "deploy" / "backup.sh").read_text(encoding="utf-8")
+    m = re.search(r"sudo -n sh -c \"(.+)\"' >", backup_src)
+    assert m, "remote sh -c snippet not found in backup.sh"
+    remote_cmd = m.group(1).replace("\\$", "$").replace('\\"', '"')
+    only_auth = tmp_path / "only_auth"
+    only_auth.mkdir()
+    (only_auth / "auth.json").write_text('{"secret":"00","users":[]}', encoding="utf-8")
+    local_cmd = remote_cmd.replace("/opt/maglens/data", str(only_auth))
+    local_cmd = local_cmd.replace("--warning=no-file-changed --warning=no-file-removed ", "")
+    out_tgz = tmp_path / "only_auth.tgz"
+    r2 = subprocess.run(["sh", "-c", local_cmd], capture_output=True,
+                        env=dict(os.environ, COPYFILE_DISABLE="1"))
+    assert r2.returncode == 0, r2.stderr.decode("utf-8", "replace")
+    out_tgz.write_bytes(r2.stdout)
+    with tarfile.open(out_tgz, "r:gz") as tf:
+        assert "auth.json" in tf.getnames()
+
+    # sync.sh runs remote pip install + compileall under `set -e` so pip failures are not masked
+    sync_src = (ROOT / "deploy" / "sync.sh").read_text(encoding="utf-8")
+    assert "sudo -u maglens sh -c 'set -e" in sync_src

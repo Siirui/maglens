@@ -28,9 +28,10 @@ rsync -az --delete --rsync-path "sudo -u maglens rsync" \
   --exclude='*' \
   ./ "$HOST:$APP/"
 REQ_SHA=$(shasum -a 256 requirements.txt | awk '{print $1}')
-ssh "$HOST" "sudo -u maglens sh -c '
-  if [ \"\$(cat $APP/.venv/.req-sha 2>/dev/null)\" != \"$REQ_SHA\" ]; then
-    $APP/.venv/bin/pip install -q -r $APP/requirements.txt && printf \"%s\n\" \"$REQ_SHA\" > $APP/.venv/.req-sha
+ssh "$HOST" "sudo -u maglens sh -c 'set -e
+  if [ \"\$(cat $APP/.venv/.req-sha 2>/dev/null || true)\" != \"$REQ_SHA\" ]; then
+    $APP/.venv/bin/pip install -q -r $APP/requirements.txt
+    printf \"%s\n\" \"$REQ_SHA\" > $APP/.venv/.req-sha
   fi
   $APP/.venv/bin/python -m compileall -q $APP/maglens $APP/run.py
 '"

@@ -269,7 +269,11 @@ def sync_news(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
         # Write clean sanitized issue.json atomically only when changed (preserves mtime for rsync)
         meta_text = json.dumps(issue, ensure_ascii=False, indent=2)
         meta_path = d_dir / "issue.json"
-        if not meta_path.is_file() or meta_path.read_text(encoding="utf-8") != meta_text:
+        try:
+            old_meta = meta_path.read_text(encoding="utf-8") if meta_path.is_file() else None
+        except (OSError, UnicodeDecodeError):
+            old_meta = None
+        if old_meta != meta_text:
             tmp_meta = d_dir / "issue.json.tmp"
             tmp_meta.write_text(meta_text, encoding="utf-8")
             tmp_meta.replace(meta_path)

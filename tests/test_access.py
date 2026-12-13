@@ -3347,3 +3347,13 @@ def test_security_audit_fixes(libdir, tmp_path):
     assert sh.post("/api/events", json={"sid": "s9", "vid": "v9", "events": [{"e": "shelf", "p": {}}]}).status_code == 200
     an = boss.get("/api/analytics?hours=24").json()
     assert an["funnel"]["people"] == 1 and an["funnel"]["guests"] == 0
+
+    # 10. Oversized password rejected before scrypt; trailing-slash HTML redirects cleanly; //api/users returns 403 JSON
+    assert anon.post("/api/login", json={"name": "amy", "password": "x" * 10000}).status_code == 401
+    assert amy.get("/index.html/", follow_redirects=False).status_code == 302
+    assert anon.get("/login.html/", follow_redirects=False).status_code == 302
+    assert anon.get("/about.html/", follow_redirects=False).status_code == 302
+    assert amy.get("/admin.html/", follow_redirects=False).status_code == 303
+    assert boss.get("/admin.html/", follow_redirects=False).status_code == 302
+    r_double = amy.get("http://testserver//api/users", follow_redirects=False)
+    assert r_double.status_code == 403 and r_double.json()["detail"] == "admin only"

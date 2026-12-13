@@ -957,4 +957,20 @@ console.log(JSON.stringify({ alicePos, sharedSeesAlice, bobSeesShared, bobSeesAl
     assert out["bobSeesAlice"] is None
     assert out["bars"] == 8 and out["hasOldest"] and out["hasNewest"]
 
+    # 7. login.html keeps viewport vertical centering; app.js & admin.js issueKey/issueNo match library.py;
+    #    openReader() triggers pollProgress() when P.last is not seeded yet
+    login_html = (WEB / "login.html").read_text(encoding="utf-8")
+    assert "min-height: 100vh;" in login_html and "min-height: 100dvh;" in login_html
+    assert "if (!P.last && !P.failed) pollProgress();" in app
+    issue_js = r"""
+const fs = require("fs");
+const app = fs.readFileSync(process.argv[1], "utf8");
+eval(app.match(/const issueKey = .*\n/)[0].replace("const", "var"));
+eval(app.match(/const issueNo = .*\n/)[0].replace("const", "var"));
+const titles = ["POPEYE 2026.12", "BRUTUS 2026No.99", "POPEYE 2026 (2)", "BRUTUS_No.1061", "POPEYE 2026 Vol.15"];
+console.log(JSON.stringify(titles.map(t => [issueKey(t), issueNo(t)])));
+"""
+    got_issues = json.loads(subprocess.run(["node", "-e", issue_js, str(APP)], capture_output=True, text=True, check=True).stdout)
+    assert got_issues == [[202612, 0], [0, 99], [0, 0], [0, 1061], [0, 0]]
+
 

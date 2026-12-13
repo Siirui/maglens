@@ -51,12 +51,12 @@ SECURITY_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
 }
 HSTS = "max-age=31536000"  # HTTPS only for a year; only sent over HTTPS (Caddy passes the scheme through)
-PUBLIC = {"/login.html", "/login.js", "/style.css", "/robots.txt", "/api/login", "/api/me", "/favicon.ico", "/favicon.svg",
+PUBLIC = {"/login.html", "/login.html/", "/login.js", "/style.css", "/robots.txt", "/api/login", "/api/me", "/favicon.ico", "/favicon.svg",
           "/api/guest",  # GET: is guest mode on; POST: come in as a guest (only while it is on)
           "/api/register",  # sign up with an invite code
           "/api/setup", "/api/setup/check"}  # set a password with a one-time link (new account, or a reset)
 # the one page search engines may index (an introduction to the tool, no magazine content) and its files
-PUBLIC |= {"/about.html", "/sitemap.xml"}
+PUBLIC |= {"/about.html", "/about.html/", "/sitemap.xml"}
 INDEXABLE = {"/about.html", "/sitemap.xml", "/robots.txt"}  # plus /about/*: everything else stays noindex
 
 
@@ -287,7 +287,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         bare = "/" + "/".join(seg for seg in path.split("/") if seg)
         if user and user["role"] != "admin" and any(
                 request.method == m and re.fullmatch(p, bare) for m, p in ADMIN_ONLY):
-            if not path.startswith("/api/"):  # a reader who followed a link to an admin page: the shelf
+            if not bare.startswith("/api/"):  # a reader who followed a link to an admin page: the shelf
                 return finish(RedirectResponse("/", status_code=303))
             return finish(JSONResponse({"detail": "admin only"}, status_code=403))
         # account changes (some take no body, so a plain form could send them): only from the admin page itself,
@@ -1053,16 +1053,17 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             skip_cache.clear()
             toc_cache.clear()
             issue_cache_ver[0] = ver
+        return ver
 
     def cached_skip(mag_id: str) -> list[int]:
         with issue_cache_lock:
-            _issue_cache_sync()
+            ver = _issue_cache_sync()
             if mag_id in skip_cache:
                 return list(skip_cache[mag_id])
         skip = inserted_pages(store, mag_id)
         with issue_cache_lock:
-            _issue_cache_sync()
-            skip_cache[mag_id] = skip
+            if _issue_cache_sync() == ver:
+                skip_cache[mag_id] = skip
         return list(skip)
 
     @app.get("/api/mag/{mag_id}/toc")
@@ -1072,7 +1073,7 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
         throttle(request, mag_id, -1, "data")
         mag_or_404(mag_id, request)
         with issue_cache_lock:
-            _issue_cache_sync()
+            ver = _issue_cache_sync()
             if mag_id in toc_cache:
                 return {"toc": toc_cache[mag_id]}
         rows = store.all_pages(mag_id)
@@ -1089,9 +1090,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             out.append({"page": row["page"], "title": t if len(t) <= 60 else t[:59] + "…"})
             last = t
         with issue_cache_lock:
-            _issue_cache_sync()
-            skip_cache[mag_id] = skip_list
-            toc_cache[mag_id] = out
+            if _issue_cache_sync() == ver:
+                skip_cache[mag_id] = skip_list
+                toc_cache[mag_id] = out
         return {"toc": out}
 
     @app.get("/api/mag/{mag_id}")
@@ -1485,25 +1486,39 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
 
     @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
     @app.api_route("/index.html", methods=["GET", "HEAD"], include_in_schema=False)
-    @app.api_route("/index.html/", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_index(request: Request):
         return _html(index_html, index_etag, request)
 
     @app.api_route("/login.html", methods=["GET", "HEAD"], include_in_schema=False)
-    @app.api_route("/login.html/", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_login(request: Request):
         return _html(login_html, login_etag, request)
 
     @app.api_route("/admin.html", methods=["GET", "HEAD"], include_in_schema=False)
-    @app.api_route("/admin.html/", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_admin(request: Request):
         require_admin(request)
         return _html(admin_html, admin_etag, request)
 
     @app.api_route("/about.html", methods=["GET", "HEAD"], include_in_schema=False)
-    @app.api_route("/about.html/", methods=["GET", "HEAD"], include_in_schema=False)
     def serve_about(request: Request):
         return _html(about_html, about_etag, request)
+
+    # Trailing-slash HTML paths break relative asset URLs (style.css, app.js); redirect to canonical path.
+    @app.api_route("/index.html/", methods=["GET", "HEAD"], include_in_schema=False)
+    def redirect_index():
+        return RedirectResponse("/", status_code=302)
+
+    @app.api_route("/login.html/", methods=["GET", "HEAD"], include_in_schema=False)
+    def redirect_login():
+        return RedirectResponse("/login.html", status_code=302)
+
+    @app.api_route("/admin.html/", methods=["GET", "HEAD"], include_in_schema=False)
+    def redirect_admin(request: Request):
+        require_admin(request)
+        return RedirectResponse("/admin.html", status_code=302)
+
+    @app.api_route("/about.html/", methods=["GET", "HEAD"], include_in_schema=False)
+    def redirect_about():
+        return RedirectResponse("/about.html", status_code=302)
 
     app.mount("/", StaticFiles(directory=web, html=True), name="web")
     return app

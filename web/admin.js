@@ -18,9 +18,9 @@ async function api(p, method = "GET", body) {
 }
 function say(el, text, err = false) { el.textContent = text; el.classList.toggle("err", err); }
 
-// issue names, as on the shelf (same rules as web/app.js)
-const issueKey = t => { const m = t.match(/(20\d\d)\D{0,3}?(\d{1,2})(?!\d)/); return m ? +m[1] * 100 + +m[2] : 0; };
-const issueNo = t => { const m = t.match(/\bNo\.?\s*(\d+)/i); return m ? +m[1] : 0; };
+// issue names, as on the shelf (same rules as web/app.js and maglens/library.py; no lookbehind: Safari < 16.4)
+const issueKey = t => { const m = t.match(/(20\d\d)(?:年\s*|[-._/\s])?(0?[1-9]|1[0-2])(?!\d)/); return m ? +m[1] * 100 + +m[2] : 0; };
+const issueNo = t => { const m = t.match(/(?:^|[^A-Za-z])No\.?\s*(\d+)/i); return m ? +m[1] : 0; };
 const byIssue = (a, b) => issueKey(b.title) - issueKey(a.title) || issueNo(b.title) - issueNo(a.title)
   || a.title.localeCompare(b.title);
 const seriesName = m => (/^\d/.test(m.series || "") ? m.series : (m.series || "").toUpperCase()) || "杂志";

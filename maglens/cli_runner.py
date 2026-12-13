@@ -430,8 +430,12 @@ class Runner:
             if probing:
                 self._probe_lock.acquire()
             try:
-                if probing and (time.time() < self.pause_until or self.stop):
-                    continue
+                if probing:
+                    if time.time() < self.pause_until or self.stop:
+                        continue
+                    if self.pause_reason is None:  # another worker already proved quota/login is back
+                        self._probe_lock.release()
+                        probing = False
                 (work or self.do_page)(mag, n)
             except LimitError as e:
                 login = isinstance(e, LoginError)

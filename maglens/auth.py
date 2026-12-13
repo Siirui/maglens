@@ -151,6 +151,8 @@ def _dummy_hash() -> str:
 def verify_password(password: str, stored: str) -> bool:
     """Every call costs one scrypt, also for an unknown account or one without a password yet: how long a
     failed login takes says nothing about whether the name exists."""
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD:
+        return False
     try:
         algo, n, r, p, salt, want = stored.split("$")
         if algo != "scrypt":
