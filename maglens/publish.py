@@ -161,7 +161,7 @@ def main(argv=None):
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
         if not mags:
-            raise SystemExit(f"没有匹配 --only {' '.join(a.only)!r} 的已完成杂志，请检查关键字。")
+            print(f"提示：--only {' '.join(a.only)!r} 没有匹配任何已完成杂志，本次不渲染新页面图。")
     now = {m["id"] for m in mags}
     ship = [m for m in everything if m["id"] in now or (a.only and available(m))]
     shipped = {m["id"] for m in ship}

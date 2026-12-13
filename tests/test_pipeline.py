@@ -511,8 +511,9 @@ def test_pipeline_audit_fixes(tmp_path, pdf):
     out_dir = tmp_path / "dist"
     publish.main(["--out", str(out_dir), "--dir", str(lib_dir), "--data-dir", str(data_dir)])
     assert Store(data_dir / "maglens.sqlite3", recover=False).page_statuses(mid)[2] == "running"
-    with pytest.raises(SystemExit):
-        publish.main(["--out", str(out_dir), "--dir", str(lib_dir), "--data-dir", str(data_dir), "--only", "NO_MATCH"])
+    # publish.main with non-matching --only still succeeds if existing dist is complete (rebuilds DB only)
+    publish.main(["--out", str(out_dir), "--dir", str(lib_dir), "--data-dir", str(data_dir), "--only", "NO_MATCH"])
+    assert (out_dir / "maglens.sqlite3").exists()
 
     # 6. news: transparent palette PNG composites onto white, bracketed headline parses, empty re-import raises
     pal = Image.new("P", (20, 20), 0)
