@@ -197,23 +197,37 @@ def _turned(blocks: list[dict], lines: list[dict]) -> set:
     and falls back into for a whole page now and then). Only when the page's lines say so: at least three
     blocks hold lines of their own with the two axes exchanged and not as given, three times as many as the
     other way round, and that brings more than twice as many lines into their boxes. Then every block is
-    turned but those whose lines are in the box as it was given (answers put together from two passes)."""
+    turned but those that hold more of their lines as they were given (answers put together from two
+    passes). One that holds as many either way lies across the page's diagonal, where a box and the same
+    box turned have a corner in common: it goes with the page, as a block without lines does (of the 74
+    such blocks in the library none was given another way than its page, as far as their lines tell).
+    Unless those lines are of a size with the box as given and twice as wide, or as tall, as the box
+    turned: that one was given the right way round. How wide and how tall, not where: a box that is a
+    line off its text, turned, lies beside the line, and the same box as it was given, the wrong way
+    round, across it."""
     cand = [b for b in blocks if not _drawn(b) and not _whole(b)]
     if len(cand) < 3:
         return set()
 
-    def held(bs):               # {block id: how many of its lines lie in its box}
+    def held(bs):               # {block id: the boxes of its lines that lie in its box}
         found = match(bs, lines)
-        return {b["id"]: sum(b["bbox"][0] - 0.01 <= (f["bbox"][0] + f["bbox"][2]) / 2 <= b["bbox"][2] + 0.01
-                             and b["bbox"][1] - 0.01 <= (f["bbox"][1] + f["bbox"][3]) / 2 <= b["bbox"][3] + 0.01
-                             for f in found.get(b["id"], [])) for b in bs}
+        return {b["id"]: [f["bbox"] for f in found.get(b["id"], [])
+                          if b["bbox"][0] - 0.01 <= (f["bbox"][0] + f["bbox"][2]) / 2 <= b["bbox"][2] + 0.01
+                          and b["bbox"][1] - 0.01 <= (f["bbox"][1] + f["bbox"][3]) / 2 <= b["bbox"][3] + 0.01]
+                for b in bs}
     given = held(cand)
     other = held([dict(b, bbox=_turn(b["bbox"])) for b in cand])
-    yes = sum(other[i] > given[i] for i in given)
-    no = sum(given[i] > other[i] for i in given)
-    if yes >= 3 and yes >= 3 * no and sum(other.values()) >= 2 * sum(given.values()) + 3:
-        return {i for i in given if other[i] >= given[i]}
-    return set()
+    more = {i: len(other[i]) - len(given[i]) for i in given}        # lines in the box turned than as given
+    yes, no = sum(n > 0 for n in more.values()), sum(n < 0 for n in more.values())
+    if not (yes >= 3 and yes >= 3 * no and sum(map(len, other.values())) >= 2 * sum(map(len, given.values())) + 3):
+        return set()
+
+    def right(b) -> bool:       # as many either way, and they are of the size of the box as given
+        x0, y0, x1, y1 = zip(*(given[b["id"]] + other[b["id"]]))
+        w, h = max(x1) - min(x0), max(y1) - min(y0)
+        bw, bh = b["bbox"][2] - b["bbox"][0], b["bbox"][3] - b["bbox"][1]
+        return w <= 1.2 * bw and h <= 1.2 * bh and (w > 2 * bh or h > 2 * bw)
+    return {b["id"] for b in cand if more[b["id"]] > 0 or (more[b["id"]] == 0 and not (given[b["id"]] and right(b)))}
 
 
 def _towards(box: list[float], near: list[dict], mine: list[dict], whole: list[dict] = (),
@@ -269,9 +283,8 @@ def _towards(box: list[float], near: list[dict], mine: list[dict], whole: list[d
     return (far and moved(near + far)) or moved(near)
 
 
-def fix_boxes(blocks: list[dict], lines: list[dict], tall: bool = False) -> tuple[dict[str, list[float]], dict]:
+def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[float]], dict]:
     """-> ({block id: corrected box} for the boxes that move, what was found out about the page)
-    `tall`: the page's vertical lines are among `lines` (see apply).
 
     Five things move a box, each only on evidence that is hard to get by accident:
     0. the boxes of the page were given with the two axes exchanged: see _turned;
@@ -321,11 +334,16 @@ def fix_boxes(blocks: list[dict], lines: list[dict], tall: bool = False) -> tupl
     close = [(k, m) for (m, _), k, v in zip(pts, kinds, left) if v < 0.006]
     apart = any(max(ms) - min(ms) >= 0.2 for ms in ([m for k, m in close if k == kind] for kind in set(kinds)) if ms)
     agree = apart and sum(v < 0.012 for v in left) >= 0.6 * len(left)
-    # Pages come out stretched by as much as a quarter (beyond 0.7 and 1.3 it is something else). That
-    # much is believed once the page's vertical text has been read: a few blocks that are far out and a
-    # few that are in place fit a page squeezed by a quarter as well, and what that does to the text nobody
-    # has read yet (boxes that were right, moved off their columns) is seen only when it has been.
-    lo, hi = (0.7, 1.3) if tall else (0.8, 1.2)
+    # Pages come out stretched by as much as a quarter (beyond 0.7 and 1.3 it is something else). More
+    # than a fifth is believed when the blocks that lines were found for hold seven tenths of the page's
+    # text: a few blocks that are far out and a few that are in place fit a page squeezed by a quarter as
+    # well, and the blocks nobody has read a line of go where the others say, unseen (columns of body text
+    # before the page's vertical text is read, or that could not be read: boxes that were right, moved off
+    # their text). On the two pages of the library where that happened they held about half of the text
+    # and more; on six of the seven that are squeezed, a quarter of it at most.
+    text = lambda bs: sum(len(norm(b.get("ja", ""))) for b in bs if not drawn(b) and not whole(b))    # noqa: E731
+    heard = text(b for b in blocks if found.get(b["id"])) >= 0.7 * text(blocks)
+    lo, hi = (0.7, 1.3) if heard else (0.8, 1.2)
     ok = bool(agree and before > 0.01 and after < 0.5 * before and lo < a < hi)
 
     def borne_out(a, c):        # by all the lines given to blocks: (how many lie in their block's box, how
@@ -423,7 +441,8 @@ def restore(data: dict) -> bool:
 
 def apply(data: dict, lines: list[dict], tall: bool = False) -> dict:
     """Correct the boxes of one page in place, from the model's own boxes whatever was done to them before.
-    `tall`: the page's vertical lines are among `lines` (it has been read for them, whether it has any).
+    `tall`: the page's vertical lines are among `lines` (it has been read for them, whether it has any, and
+    whether it was read to the end): written down with the page, which is then not checked again for them.
     -> what was found out about the page (see fix_boxes)"""
     restore(data)
     blocks = [b for b in data.get("blocks") or [] if isinstance(b, dict)]
@@ -437,7 +456,7 @@ def apply(data: dict, lines: list[dict], tall: bool = False) -> dict:
     ids = sorted({str(b.get("id")) for b in cut}, key=len, reverse=True)
     of = {str(b.get("id")): next((i for i in ids if str(b.get("id")) == i or str(b.get("id")).startswith(i + ".")), None)
           for b in blocks} if cut else {}
-    fixed, stats = fix_boxes(cut + [b for b in blocks if of[str(b.get("id"))] is None] if cut else blocks, lines, tall)
+    fixed, stats = fix_boxes(cut + [b for b in blocks if of[str(b.get("id"))] is None] if cut else blocks, lines)
     fixed = {str(k): v for k, v in fixed.items()}                                       # (as JSON keeps keys)
     meta["boxfix"] = VERSION
     if tall:

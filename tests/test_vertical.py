@@ -229,6 +229,44 @@ def test_a_helper_that_is_slow_once_is_asked_again(monkeypatch):
     assert asked == ["r0.png", "a20_1.png", "a20_1.png"]                # and it is not asked a third time
 
 
+def test_a_helper_that_goes_down_over_a_picture_is_shown_the_rest_again(monkeypatch):
+    """Of several pictures it gives back those before the one it went down over, and nothing says that it
+    did: the columns after that one were never looked at, which is not a page read to the end. Those it
+    left out are shown to it one at a time."""
+    known = boxfix._known([{"ja": "ひとりで読めた縦書きの行"}])
+    im = page()
+    for x in (480, 440, 400, 360):                      # seven columns
+        column(ImageDraw.Draw(im), x, 200, 12)
+    reads = stand_in(["よめないもじ"] * 7)
+    asked = []
+
+    def down_over(*bad):
+        def recognise(exe, images, wait=120):
+            names = [Path(f).name for f in images]
+            asked.append(names)
+            return reads(exe, images[:next((i for i, n in enumerate(names) if n in bad), len(names))])
+        return recognise
+    monkeypatch.setattr(vertical, "_recognise", down_over("a20_1.png", "a20_3.png", "a20_5.png"))
+    got, whole = vertical.read_columns(Path("ocr"), im.convert("RGB"), [], known)
+    assert whole and len(got) == 7 and all(ln["text"] for ln in got)
+    assert asked == [["r0.png"], [f"a20_{n}.png" for n in range(7)]] + [[f"a20_{n}.png"] for n in range(1, 7)] \
+        + [["a15_1.png", "a15_3.png", "a15_5.png"]]     # (those three give nothing by themselves either, at that size)
+
+    # ... not for ever: nothing back for three in a row, each by itself, and it is not these pictures.
+    # What was read is kept; the page is one that was not read to the end
+    laid_out = stand_in(["ひとりで読めた縦書きの行"] + ["よめないもじ"] * 6)
+
+    def one_and_no_more(exe, images, wait=120):         # of the columns by themselves, the first and no other
+        asked.append([Path(f).name for f in images])
+        return laid_out(exe, images) if Path(images[0]).name.startswith("r") else \
+            reads(exe, [f for f in images if Path(f).name == "a20_1.png"])
+    asked.clear()
+    monkeypatch.setattr(vertical, "_recognise", one_and_no_more)
+    got, whole = vertical.read_columns(Path("ocr"), im.convert("RGB"), [], known)
+    assert not whole and [round(ln["bbox"][0] * W) for ln in got if ln["text"]] == [600, 560]
+    assert asked == [["r0.png"], [f"a20_{n}.png" for n in range(1, 7)], ["a20_2.png"], ["a20_3.png"], ["a20_4.png"]]
+
+
 def test_pages_are_read_once_and_written_down(tmp_path, monkeypatch):
     (tmp_path / "pages" / "x").mkdir(parents=True)
     for n in (0, 1, 3):

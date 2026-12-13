@@ -45,17 +45,36 @@ def test_a_stretched_page_is_put_back():
     assert off(data) < 0.006                    # the vertical block too, which no line was found for
     assert data["meta"]["boxfix"] == boxfix.VERSION and len(data["meta"]["bbox_model"]) == 6
     data = page(0.8)                            # a quarter too far up: pages are off by as much as that
-    st = boxfix.apply(data, lines(), tall=True)
+    st = boxfix.apply(data, lines())
     assert st["y"]["applied"] and abs(st["y"]["a"] - 1.25) < 0.01 and off(data) < 0.006
-    assert not boxfix.apply(page(0.6), lines(), tall=True)["y"]["applied"]      # ... and not by more
-    # A quarter is taken on the word of all the page's text: before its vertical text has been read, a few
-    # blocks that are far out say the same, and the columns nobody has looked at would go where they say.
-    # The blocks that were read go to their lines, each for itself; the one that was not stays.
+    assert not boxfix.apply(page(0.6), lines())["y"]["applied"]     # ... and not by more
+    # More than a fifth is taken on the word of most of the page's text. Where the blocks nobody has read
+    # a line of hold a third of it (columns of body text), a few small blocks that are far out say the
+    # same, and the columns would go where they say: the blocks that were read go to their lines, each
+    # for itself, and the one that was not stays.
     data = page(0.8)
+    data["blocks"][-1]["ja"] *= 3               # the vertical block: 42 letters of the page's 110
     assert not boxfix.apply(data, lines())["y"]["applied"]
     now = {b["id"]: b["bbox"] for b in data["blocks"]}
     assert now["v1"] == [0.7, 0.16, 0.8, 0.496]
     assert all(abs(a - b) < 0.006 for i in TRUE if i != "v1" for a, b in zip(now[i], TRUE[i]))
+    data = page(1 / 0.9)                        # (a tenth is believed of that page as of any other)
+    data["blocks"][-1]["ja"] *= 3
+    assert boxfix.apply(data, lines())["y"]["applied"] and off(data) < 0.006
+    # ... the blocks that have a line count, however little of them was read: with a line of its own a
+    # block goes by that (see test_a_block_that_was_right_on_a_stretched_page_stays)
+    words = "右下の囲み記事の一行目です二行目もここにあります三行目は読めませんでした"
+    part = [{"text": words[:13], "conf": 1.0, "bbox": [0.56, 0.805, 0.94, 0.82]}]
+    for more, applied in (([], False), (part, True)):
+        data = page(0.8)
+        data["blocks"][-1]["ja"] *= 2
+        data["blocks"].append({"id": "b9", "type": "sidebar", "ja": words, "zh": "译文", "bbox": [0.55, 0.64, 0.95, 0.688]})
+        assert boxfix.apply(data, lines() + more)["y"]["applied"] is applied
+    # ... and not a block that stands for the whole page, or one drawn by hand: those are not moved
+    data = page(0.8)
+    data["blocks"] += [{"id": "b9", "type": "body", "ja": words, "zh": "译文", "bbox": [0, 0, 1, 1]},
+                       {"id": "r1", "type": "body", "ja": words, "zh": "译文", "bbox": [0.55, 0.64, 0.95, 0.688]}]
+    assert boxfix.apply(data, lines())["y"]["applied"]
 
 
 def test_a_page_that_is_right_keeps_its_boxes():
@@ -255,6 +274,38 @@ def test_a_block_given_the_right_way_round_on_a_turned_page_stays():
     assert max(abs(a - b) for a, b in zip(now["b4"], TRUE["b4"])) < 0.006
     assert all(max(abs(a - b) for a, b in zip(now[f"c{i}"], where[i])) < 0.006 for i in range(3))
     assert now["v1"] == TRUE["v1"]
+
+    # A box that lies across the page's diagonal holds a line of its own either way round (as b1 does
+    # above, which went with the page).
+    words = "対角線の上にある囲み記事の一行目です二行目は読めませんでした"
+    more += ["高円寺の純喫茶で過ごす日曜日の昼下がり", "井の頭公園のボート乗り場と売店のこと"]
+    where += [[0.55, 0.7 + 0.1 * i, 0.95, 0.73 + 0.1 * i] for i in range(2)]
+
+    def made(box, ja, line):                    # -> (how many blocks were turned, where the block is in the end)
+        data = page()
+        data["blocks"] += [{"id": f"c{i}", "type": "body", "ja": t, "zh": "译文", "bbox": bb}
+                           for i, (t, bb) in enumerate(zip(more, where))]
+        for b in data["blocks"]:
+            if b["id"] != "b4":
+                b["bbox"] = turn(b["bbox"])
+        data["blocks"].append({"id": "d0", "type": "body", "ja": ja, "zh": "译文", "bbox": box})
+        st = boxfix.apply(data, lines() + [{"text": t, "conf": 1.0, "bbox": bb} for t, bb in zip(more, where)] + [line])
+        return st["turned"], data["blocks"][-1]["bbox"]
+    first = {"text": words[:18], "conf": 1.0, "bbox": [0.4, 0.43, 0.6, 0.455]}      # one of its two lines was read
+    # given the right way round: it holds the line whole, and turned not half of it. It stays as it is
+    # (turned, it would be made as wide as the line, and stay as tall as it was wide)
+    assert made([0.4, 0.42, 0.6, 0.5], words, first) == (10, [0.4, 0.42, 0.6, 0.5])
+    # given as the page was: turned with it
+    assert made([0.42, 0.4, 0.5, 0.6], words, first) == (11, [0.4, 0.42, 0.6, 0.5])
+    # not much wider than it is tall: the line is too wide for the box turned, but by less than half, and
+    # a box that much too small for its text is nothing unusual. Not enough to go against the page
+    assert made([0.4, 0.43, 0.6, 0.57], words, dict(first, bbox=[0.4, 0.45, 0.6, 0.475]))[0] == 11
+    # far smaller than its line either way round: nothing to tell by
+    assert made([0.47, 0.48, 0.53, 0.51], words, dict(first, bbox=[0.4, 0.485, 0.6, 0.51]))[0] == 11
+    # a page number whose box is a line off, given as the page was: the box as given lies across the
+    # number and the box turned beside it, which makes the wrong one look the nearer. It goes with the page
+    n, box = made([0.962, 0.954, 0.974, 0.977], "028", {"text": "028", "conf": 1.0, "bbox": [0.952, 0.974, 0.98, 0.984]})
+    assert n == 11 and max(abs(a - b) for a, b in zip(box, [0.952, 0.974, 0.98, 0.984])) < 0.006
 
 
 def test_a_block_far_from_its_box_is_known_by_two_lines_or_by_its_size():

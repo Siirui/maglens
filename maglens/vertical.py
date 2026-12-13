@@ -293,7 +293,7 @@ def _recognise(exe: Path, images: list[Path], wait: float = 120) -> dict[str, li
 
 def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict], bool] | None:
     """The vertical lines of a page picture -> ([{"bbox" (shares of the page), "text", "conf", "v": 1}],
-    whether every column was tried: all there are, see find_columns, and the helper came back for each);
+    whether every column was tried: all there are, see find_columns, and the helper was heard for each);
     None when the helper gave nothing back for any picture of this page.
     `taken`: the boxes of the lines read already. `known(text)`: whether these are words of the page as
     the model read it: a column that does not come out as such is tried the other way, and has no text if
@@ -302,7 +302,10 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict]
     The columns without text ("text": "", and "n": about how many letters they hold) are those that stand
     beside one that was read, and what stands right after one and is too short to be read at all.
     The helper not coming back once is the machine being busy, or asleep: it is asked again. Twice, and
-    the rest of the page is left (what was read is kept, and the page is one to try again)."""
+    the rest of the page is left (what was read is kept, and the page is one to try again). Pictures it
+    leaves out of what it gives back for several (it went down on the way, and never saw those after the
+    one it went down over) are shown to it again one at a time; three of those in a row that give nothing
+    either, and the rest of the page is left as well."""
     small = page.convert("L").resize((max(1, page.width // HALF), max(1, page.height // HALF)), Image.BOX)
     gray = np.asarray(small, dtype=np.float32)
     found, whole = find_columns(gray, taken)
@@ -312,15 +315,15 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict]
     ink, _ = ink_mask(gray)
     got: dict[int, tuple[str, float]] = {}
     heard = False               # the helper read a picture of this page (whatever it made of it)
-    hung = False                # ... and did not come back for another, twice
+    left = False                # ... and the rest of the page was left (see above)
 
-    def ask(files: list[Path]) -> dict[str, list[dict]] | None:
-        nonlocal hung
+    def ask(files: list[Path]) -> dict[str, list[dict]]:
+        nonlocal left
         res = _recognise(exe, files)
         if res is None:
             res = _recognise(exe, files)
-        hung = res is None
-        return res
+        left = left or res is None
+        return res or {}
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(0, len(cols), PER_PICTURE):      # 1. as lines from left to right
             pic, where = reflow(page, ink, cols[i:i + PER_PICTURE])
@@ -329,7 +332,7 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict]
             f = Path(tmp) / f"r{i}.png"
             pic.save(f)
             res = ask([f])
-            if hung:
+            if left:
                 break
             if str(f) not in res:
                 continue        # a picture it makes nothing of: its columns are tried by themselves
@@ -346,21 +349,31 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict]
                     got[n] = (text, min(float(ln.get("conf") or 0) for ln in lns))
         for letter in (20, 15):                         # 2. by itself, at the sizes it is read best
             files = {}
-            for n in range(len(cols)) if not hung else ():
+            for n in range(len(cols)) if not left else ():
                 if n not in got:
                     f = Path(tmp) / f"a{letter}_{n}.png"
                     alone(page, ink, cols[n], letter).save(f)
                     files[str(f)] = n
             for j in range(0, len(files), 40):
-                res = ask([Path(p) for p in list(files)[j:j + 40]])
-                if hung:
-                    break
+                part = list(files)[j:j + 40]
+                res = ask([Path(f) for f in part])
+                gone = 0        # pictures in a row that give nothing back even by themselves
+                for f in part:  # those it left out of what it gave back: each by itself
+                    if left:
+                        break
+                    if f not in res:
+                        one = ask([Path(f)])
+                        res.update(one)
+                        gone = 0 if one else gone + 1
+                        left = left or gone >= 3
                 heard = heard or bool(res)
                 for f, lns in res.items():
                     tall = [ln for ln in lns if ln["bbox"][3] - ln["bbox"][1] > 2 * (ln["bbox"][2] - ln["bbox"][0])]
                     text = "".join(ln["text"] for ln in sorted(tall, key=lambda ln: ln["bbox"][1]))
                     if f in files and text and known(text):
                         got[files[f]] = (text, min(float(ln.get("conf") or 0) for ln in tall))
+                if left:
+                    break
     if not heard:
         return None
 
@@ -380,7 +393,7 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict]
         x0, y0, x1, y1 = col["box"]
         if col.get("short") and any(_after(col["box"], b) for b in read):
             out.append(line(col["box"], "", 0.0, n=max(1, round((y1 - y0) / (1.1 * (x1 - x0))))))
-    return out, whole and not hung
+    return out, whole and not left
 
 
 def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]], pages_dir: Path, cache: Path,
