@@ -657,7 +657,7 @@ deploy/sync.sh ubuntu@服务器IP
 
 **2026-12-12：全库深度审计与三轮 review 修复已上线（第 82 条，`c569466`）**
 - 上线前已运行 `deploy/backup.sh admin@<服务器IP>` 将线上 `auth.json`、`feedback.jsonl`、`access.jsonl`、`events.jsonl`、`reading.json` 与 44 份游客进度备份到本机 `~/.maglens/server-backup/maglens-20261212-195916.tgz`；随后经用户同意执行 `deploy/sync.sh` 同步上线（81 期、速报 4 期、电影衣橱 3 期，无清理项），服务 `active`，日志零报错，线上代码与精简数据库 SHA256 与本机完全一致，`auth.json`（`0600`）未动、`maglens.sqlite3`（`0644`）。未登录在线实测：`/api/me` 200（`auth=true, model=false`）、`/api/users` 与 `//api/users` 均 401 JSON、`/admin.html` 及 `/admin.html/` 均 303 到 `/login.html#next=admin`、`/login.html/` 302、`/login.html` 与 `/about.html` 已带 `?v=` 缓存参数、`nosniff`/`HSTS`/`CSP`/`X-Robots-Tag: noindex` 正常。
-- 仍需单独确认的 3 项服务器一次性运维（未在本次同步中改动）：同步 `deploy/Caddyfile` → `/etc/caddy/Caddyfile`（`caddy reload`）消除重复 `X-Robots-Tag`，同步 `deploy/maglens.service` → `/etc/systemd/system/maglens.service`（`systemctl daemon-reload && systemctl restart maglens`）启用 systemd 沙箱，以及手动删除线上历史遗留目录 `/opt/maglens/app/docs` 与 `/opt/maglens/app/.claude`（`tests` 已不存在）。
+- 经用户确认，3 项服务器一次性运维也已全部完成（旧配置备份在 `/root/*.bak-20261212`）：`/etc/caddy/Caddyfile` 已切到 `>X-Robots-Tag` 并 `caddy reload`（在线复测 `/api/me`、`/api/users`、`/login.html` 均仅返回 1 条 `x-robots-tag`，`/about.html` 与 `/robots.txt` 不带）；`/etc/systemd/system/maglens.service` 已启用 `ProtectSystem=strict` / `ReadWritePaths=/opt/maglens/data` / `PrivateTmp=yes` / `PrivateDevices=yes` / `UMask=0077` 并重启健康（`active`，日志无报错）；已删除线上历史残留目录 `/opt/maglens/app/docs`（含旧传的 `PRIVATE.md` / `ROADMAP.md` / `DEVLOG.md`）与 `/opt/maglens/app/.claude`。
 
 **2026-12-07：电影衣橱三期都已上线（第 70 条）；第二轮设计 review 改完 12 条（第 71 条），等用户看过对照再上线**
 - 用户还没点名的内容上的几条（副标题里的人名、第一期两个可能暗示结局的标签、暗剧照的小图、平板人物卡、衣橱大图翻页）见第 71 条「没改的和原因」。
