@@ -75,12 +75,17 @@ SYSTEM = ("你在给一本日本杂志的某一期写书架上的简介。读者
 
 
 def material(store, mag: dict) -> dict:
-    """What the model is shown: the summaries of the first pages (the cover, usually, which names the special)
-    and the issue's headlines, all already translated."""
+    """What the model is shown: the summaries of the first non-promo pages (the cover, usually, which names
+    the special) and the issue's headlines, all already translated."""
+    from .server import inserted_pages
+    rows = store.all_pages(mag["id"])
+    skip = set(inserted_pages(store, mag["id"], rows))
     covers, heads = [], []
-    for row in store.all_pages(mag["id"]):
+    for row in rows:
+        if row["page"] in skip:
+            continue
         data = row["data"] or {}
-        if row["page"] < 3 and data.get("page_summary"):
+        if len(covers) < 3 and data.get("page_summary"):
             covers.append(data["page_summary"].strip()[:300])
         for b in data.get("blocks", []):
             z = re.sub(r"\s+", " ", b.get("zh") or "").strip()
@@ -130,10 +135,11 @@ def main(argv=None):
     from .store import Store
     ap = argparse.ArgumentParser(description="每期的主题和标签（书架左边按标签找杂志）")
     ap.add_argument("--data-dir")
-    ap.add_argument("--set", metavar="ID", help="手动设一期（以后不再问模型）")
+    act = ap.add_mutually_exclusive_group()
+    act.add_argument("--set", metavar="ID", help="手动设一期（以后不再问模型）")
+    act.add_argument("--clear", metavar="ID", help="删掉一期的主题和标签（下次 cli_runner --tags 重新问）")
     ap.add_argument("--theme", help="和 --set 一起：主题")
     ap.add_argument("--tags", help="和 --set 一起：标签，逗号分隔，只能用固定的那几个词")
-    ap.add_argument("--clear", metavar="ID", help="删掉一期的主题和标签（下次 cli_runner --tags 重新问）")
     a = ap.parse_args(argv)
     cfg = load_config(data_dir=a.data_dir)
     store = Store(cfg.db_path, recover=False)

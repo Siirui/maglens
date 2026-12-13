@@ -123,10 +123,15 @@ REFLOW_SYSTEM = """你是一位资深的日本杂志中文版编辑。下面是�
 """
 
 
-def glossary_text(terms: list[dict]) -> str:
+def glossary_text(terms: list[dict], text_layer: str | None = None) -> str:
     if not terms:
         return "（暂无）"
-    return "\n".join(f"- {t['ja']} → {t['zh']}" for t in terms[:400])
+    # Always keep user-locked terms first; when a text layer is available, promote terms appearing on this page.
+    ordered = sorted(terms, key=lambda t: (
+        not bool(t.get("locked")),
+        not (bool(text_layer) and bool(t.get("ja")) and t["ja"] in text_layer),
+    ))
+    return "\n".join(f"- {t['ja']} → {t['zh']}" for t in ordered[:400])
 
 
 def main_user_text(*, text_layer: str | None, glossary: list[dict], prev_summary: str | None,
@@ -134,7 +139,7 @@ def main_user_text(*, text_layer: str | None, glossary: list[dict], prev_summary
     parts = [f"杂志：{title}　第 {page_no} / {total} 页"]
     if prev_summary:
         parts.append(f"上一页内容概要（仅作上下文）：{prev_summary}")
-    parts.append("术语表（必须遵守）：\n" + glossary_text(glossary))
+    parts.append("术语表（必须遵守）：\n" + glossary_text(glossary, text_layer))
     if text_layer:
         parts.append("PDF 文字层（仅供校对参考，可能乱序或不全）：\n<text_layer>\n"
                      + text_layer + "\n</text_layer>")

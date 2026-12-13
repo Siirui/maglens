@@ -179,7 +179,8 @@ def _rebuild(blocks: list[dict], found: list[list[int]], answer: dict) -> list[d
         raise Unusable
     at = 1
     for p in paras:             # every sentence once, in order
-        if not isinstance(p, dict) or p.get("from") != at or not isinstance(p.get("to"), int) or p["to"] < at:
+        if (not isinstance(p, dict) or isinstance(p.get("from"), bool) or p.get("from") != at
+                or isinstance(p.get("to"), bool) or not isinstance(p.get("to"), int) or p["to"] < at):
             raise Unusable
         at = p["to"] + 1
     if at != len(sents) + 1:
@@ -279,7 +280,7 @@ def answers(cache: Path) -> dict[int, dict]:
     have been to that same question."""
     out: dict[int, dict] = {}
     if cache.exists():
-        for line in cache.read_text(encoding="utf-8").split("\n"):
+        for line in cache.read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 r = json.loads(line)
                 n, was = int(r["page"]), out.get(int(r["page"]))
@@ -332,7 +333,8 @@ def given_up(data: dict, had: dict | None) -> bool:
         return False
     blocks = data.get("blocks") or []
     found = chains(blocks)
-    return bool(found) and had.get("key") == key(blocks, found) and not usable(blocks, found, had.get("answer"))
+    return (bool(found) and had.get("key") == key(blocks, found)
+            and had.get("tries", 1) >= TRIES and not usable(blocks, found, had.get("answer")))
 
 
 def run(data_dir: Path, store: Store, mags: list[dict], say=None, cny: float | None = None) -> int:

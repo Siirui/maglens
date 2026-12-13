@@ -21,6 +21,7 @@ import functools
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -157,12 +158,15 @@ def _source_label(url: str, explicit: Any = "") -> str:
 def _clean_anchor(raw: Any) -> list[float] | None:
     if not isinstance(raw, (list, tuple)) or len(raw) != 2:
         return None
+    if any(isinstance(v, bool) for v in raw):
+        return None
     try:
-        x = round(min(0.96, max(0.04, float(raw[0]))), 4)
-        y = round(min(0.96, max(0.04, float(raw[1]))), 4)
+        fx, fy = float(raw[0]), float(raw[1])
     except (TypeError, ValueError):
         return None
-    return [x, y]
+    if not (math.isfinite(fx) and math.isfinite(fy)):
+        return None
+    return [round(min(0.96, max(0.04, fx)), 4), round(min(0.96, max(0.04, fy)), 4)]
 
 
 def _clean_palette(raw: Any) -> list[str]:
@@ -629,9 +633,12 @@ def sync_wardrobe(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
         for f in list(d_dir.iterdir()):
             if f.is_file() and f.name != "episode.json" and f.name not in refs:
                 f.unlink(missing_ok=True)
-        tmp_meta = d_dir / "episode.json.tmp"
-        tmp_meta.write_text(json.dumps(ep, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_meta.replace(d_dir / "episode.json")
+        meta_text = json.dumps(ep, ensure_ascii=False, indent=2)
+        meta_path = d_dir / "episode.json"
+        if not meta_path.is_file() or meta_path.read_text(encoding="utf-8") != meta_text:
+            tmp_meta = d_dir / "episode.json.tmp"
+            tmp_meta.write_text(meta_text, encoding="utf-8")
+            tmp_meta.replace(meta_path)
     return len(valid_slugs), copied_imgs
 
 
@@ -686,8 +693,9 @@ def _region_anchor(fig_path: Path, region: str, side: str = "center") -> list[fl
         return None
     try:
         with Image.open(fig_path) as im:
+            im = ImageOps.exif_transpose(im)
             alpha = im.convert("RGBA").getchannel("A")
-    except OSError:
+    except DECODE_ERRORS:
         return None
     w, h = alpha.size
     row = list(alpha.crop((0, int(h * y_frac), w, int(h * y_frac) + 1)).tobytes())
@@ -758,11 +766,13 @@ def _import_posters(raw_posters: Any, project_root: Path, slug: str, characters:
         pins: list[dict[str, Any]] = []
         for pin in raw.get("pins") or []:
             item = str(pin.get("item") or "").strip() if isinstance(pin, dict) else ""
-            # the look worn on this poster first, then the character's other looks (glasses worn with both)
+            # Check every cast member's worn look on this poster first, then fall back to their other looks
+            # (so an earlier cast member's unworn look never steals a pin from a later cast member's worn look).
             hit = next(((c["character"], lk["id"], i)
+                        for worn in (True, False)
                         for c in cast
                         for ch in characters if ch["id"] == c["character"]
-                        for lk in sorted(ch["looks"], key=lambda lk: lk["id"] != c["look"])
+                        for lk in ch["looks"] if (lk["id"] == c["look"]) is worn
                         for i, a in enumerate(lk["annotations"]) if item and a.get("id") == item), None)
             raw_at = pin.get("at") if isinstance(pin, dict) else None
             on_picture = (isinstance(raw_at, (list, tuple)) and len(raw_at) == 2   # off it is a typo: say so

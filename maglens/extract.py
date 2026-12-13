@@ -120,7 +120,7 @@ def _clamp_bbox(b) -> list[float]:
     except Exception:
         return [0, 0, 1, 1]
     hi = max(x0, y0, x1, y1)
-    if hi > 105:  # model answered in 0..1000 normalized coordinates (e.g. Gemini)
+    if hi > 150:  # model answered in 0..1000 normalized coordinates (e.g. Gemini)
         x0, y0, x1, y1 = (v / 1000 for v in (x0, y0, x1, y1))
     elif hi > 1.5:  # model answered in percent
         x0, y0, x1, y1 = (v / 100 for v in (x0, y0, x1, y1))

@@ -1,6 +1,8 @@
 """PDF rendering and text-layer extraction (PyMuPDF)."""
 from __future__ import annotations
 
+import os
+import tempfile
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -11,8 +13,13 @@ _lock = threading.Lock()  # MuPDF documents are not thread-safe
 
 
 @lru_cache(maxsize=16)
-def _open(path: str) -> pymupdf.Document:
+def _open_keyed(path: str, mtime_ns: int, size: int) -> pymupdf.Document:
     return pymupdf.open(path)
+
+
+def _open(path: str) -> pymupdf.Document:
+    st = os.stat(path)
+    return _open_keyed(path, st.st_mtime_ns, st.st_size)
 
 
 def page_count(path: Path) -> int:
@@ -26,12 +33,8 @@ def page_size(path: Path, index: int) -> tuple[float, float]:
         return r.width, r.height
 
 
-def render_png(path: Path, index: int, long_edge: int,
-               clip: tuple[float, float, float, float] | None = None) -> bytes:
-    """Render page `index` (0-based) so its long edge is `long_edge` px.
-
-    `clip` is a normalized (x0, y0, x1, y1) box in 0..1 page coordinates.
-    """
+def _pixmap(path: Path, index: int, long_edge: int,
+            clip: tuple[float, float, float, float] | None = None) -> pymupdf.Pixmap:
     with _lock:
         page = _open(str(path))[index]
         rect = page.rect
@@ -40,18 +43,41 @@ def render_png(path: Path, index: int, long_edge: int,
             x0, y0, x1, y1 = clip
             area = pymupdf.Rect(rect.x0 + x0 * rect.width, rect.y0 + y0 * rect.height,
                                 rect.x0 + x1 * rect.width, rect.y0 + y1 * rect.height)
-        zoom = long_edge / max(area.width, area.height)
-        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=area, alpha=False)
-        return pix.tobytes("png")
+            if area.width <= 0 or area.height <= 0:
+                area = rect
+        edge = max(area.width, area.height)
+        zoom = long_edge / edge if edge > 0 else 1.0
+        return page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=area, alpha=False)
+
+
+def render_png(path: Path, index: int, long_edge: int,
+               clip: tuple[float, float, float, float] | None = None) -> bytes:
+    """Render page `index` (0-based) so its long edge is `long_edge` px.
+
+    `clip` is a normalized (x0, y0, x1, y1) box in 0..1 page coordinates.
+    """
+    return _pixmap(path, index, long_edge, clip=clip).tobytes("png")
+
+
+def render_rgb(path: Path, index: int, long_edge: int) -> tuple[int, int, bytes]:
+    """Render page `index` directly into raw RGB bytes (skips PNG encode/decode during publish)."""
+    pix = _pixmap(path, index, long_edge)
+    return pix.width, pix.height, pix.samples
 
 
 def cached_png(cache_dir: Path, mag_id: str, path: Path, index: int, long_edge: int) -> Path:
     out = cache_dir / mag_id / f"p{index:04d}_{long_edge}.png"
     if not out.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = out.with_suffix(".tmp")
-        tmp.write_bytes(render_png(path, index, long_edge))
-        tmp.replace(out)
+        data = render_png(path, index, long_edge)
+        fd, tmp = tempfile.mkstemp(prefix=out.name + ".", suffix=".tmp", dir=out.parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.replace(tmp, out)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
     return out
 
 
@@ -64,7 +90,7 @@ def text_spans(path: Path, index: int) -> list[dict]:
     out = []
     for block in d.get("blocks", []):
         for line in block.get("lines", []):
-            text = "".join(s.get("text", "") for s in line.get("spans", [])).strip()
+            text = "".join(s.get("text", "") for s in line.get("spans", [])).replace("\x00", "").strip()
             if not text:
                 continue
             x0, y0, x1, y1 = line["bbox"]

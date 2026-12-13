@@ -266,10 +266,13 @@ def sync_news(src_dir: Path, dst_dir: Path) -> tuple[int, int]:
         for f in list(d_dir.iterdir()):
             if f.is_file() and f.name != "issue.json" and f.name not in referenced:
                 f.unlink(missing_ok=True)
-        # Write clean sanitized issue.json atomically
-        tmp_meta = d_dir / "issue.json.tmp"
-        tmp_meta.write_text(json.dumps(issue, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp_meta.replace(d_dir / "issue.json")
+        # Write clean sanitized issue.json atomically only when changed (preserves mtime for rsync)
+        meta_text = json.dumps(issue, ensure_ascii=False, indent=2)
+        meta_path = d_dir / "issue.json"
+        if not meta_path.is_file() or meta_path.read_text(encoding="utf-8") != meta_text:
+            tmp_meta = d_dir / "issue.json.tmp"
+            tmp_meta.write_text(meta_text, encoding="utf-8")
+            tmp_meta.replace(meta_path)
     return len(valid_ids), copied_imgs
 
 
@@ -307,12 +310,14 @@ def _convert_to_webp(src: Path, dst: Path) -> bool:
                 im = ImageOps.exif_transpose(im)   # a photo stored on its side with a note to turn it: turn it
             except Exception:
                 pass                               # the note cannot be read: keep the picture as stored
-            if im.mode not in ("RGB", "RGBA"):
-                im = im.convert("RGB")
-            elif im.mode == "RGBA":
-                bg = Image.new("RGB", im.size, (255, 255, 255))
-                bg.paste(im, mask=im.split()[3])
+            has_alpha = im.mode in ("RGBA", "LA", "PA") or (im.mode == "P" and "transparency" in im.info)
+            if has_alpha:
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                bg.paste(rgba, mask=rgba.split()[3])
                 im = bg
+            elif im.mode != "RGB":
+                im = im.convert("RGB")
             w, h = im.size
             long_edge = max(w, h)
             if long_edge > WEBP_MAX_EDGE:
@@ -327,11 +332,30 @@ def _convert_to_webp(src: Path, dst: Path) -> bool:
         return False
 
 
+def _split_inline_body(rest: str) -> tuple[str, str]:
+    """Split `Source / [S2](url)：inline_body` on the first Chinese/ASCII colon outside Markdown links."""
+    depth_sq = 0
+    depth_pa = 0
+    for idx, ch in enumerate(rest):
+        if ch == "[":
+            depth_sq += 1
+        elif ch == "]" and depth_sq > 0:
+            depth_sq -= 1
+        elif ch == "(" and depth_sq == 0:
+            depth_pa += 1
+        elif ch == ")" and depth_pa > 0:
+            depth_pa -= 1
+        elif depth_sq == 0 and depth_pa == 0:
+            if ch == "：" or (ch == ":" and rest[idx:idx + 3] != "://"):
+                return rest[:idx].strip(), rest[idx + 1:].strip()
+    return rest.strip(), ""
+
+
 def _parse_headline(headline: str) -> tuple[str, str, list[dict[str, str]], str]:
     """Parse `- **[Title](url)** — Source / [Source2](url2)：inline_body`."""
-    m = re.match(r"^\*\*\[([^\]]+)\]\((https?://[^)\s]+)\)\*\*(.*)$", headline.strip())
+    m = re.match(r"^\*\*\[(.+?)\]\((https?://[^)\s]+)\)\*\*(.*)$", headline.strip())
     if not m:
-        m = re.match(r"^\[([^\]]+)\]\((https?://[^)\s]+)\)(.*)$", headline.strip())
+        m = re.match(r"^\[(.+?)\]\((https?://[^)\s]+)\)(.*)$", headline.strip())
     if not m:
         return re.sub(r"\*\*?", "", headline).strip(), "", [], ""
 
@@ -341,17 +365,13 @@ def _parse_headline(headline: str) -> tuple[str, str, list[dict[str, str]], str]
     rest = re.sub(r"^[—–\-·\s]+", "", rest).strip()
     sources: list[dict[str, str]] = []
     if rest:
-        # Split optional inline summary on Chinese colon "：" or ASCII ":" not part of "http(s)://"
-        parts = re.split(r"(?:：|(?<!https)(?<!http):(?!//))\s*", rest, maxsplit=1)
-        src_part = parts[0].strip()
-        if len(parts) > 1:
-            inline_body = parts[1].strip()
+        src_part, inline_body = _split_inline_body(rest)
         # Split multiple sources separated by " / " (never splitting URL slashes)
         for chunk in re.split(r"\s+/\s+", src_part):
             chunk = chunk.strip().strip("*").strip()
             if not chunk:
                 continue
-            lm = re.match(r"^\[([^\]]+)\]\((https?://[^)\s]+)\)$", chunk)
+            lm = re.match(r"^\[(.+?)\]\((https?://[^)\s]+)\)$", chunk)
             if lm:
                 sources.append({"name": lm.group(1).strip(), "url": lm.group(2).strip()})
             else:
@@ -482,6 +502,8 @@ def import_markdown_digest(md_path: Path, news_dir: Path, issue_id: str | None =
 
     # Remove empty sections and clean up stale webp files
     sections = [s for s in sections if s["items"]]
+    if not sections:
+        raise ValueError(f"{md_path.name} 没有解析出任何有效条目，放弃覆盖已有数据")
     referenced = {img for s in sections for it in s["items"] for img in it["images"]}
     cover = next((it["images"][0] for s in sections for it in s["items"] if it["images"]), None)
 
@@ -498,7 +520,7 @@ def import_markdown_digest(md_path: Path, news_dir: Path, issue_id: str | None =
     tmp.replace(issue_dir / "issue.json")
     # pictures of an earlier import that this one no longer uses (after the new issue.json is in place)
     for f in list(issue_dir.iterdir()):
-        if f.is_file() and f.name.endswith(".webp") and f.name not in referenced:
+        if f.is_file() and ((f.name.endswith(".webp") and f.name not in referenced) or f.name.endswith(".tmp")):
             f.unlink(missing_ok=True)
     return load_issue(news_dir, issue_id) or payload
 

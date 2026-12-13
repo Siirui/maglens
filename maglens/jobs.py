@@ -46,8 +46,13 @@ class Jobs:
                     return "waiting"
                 return row["status"]
             self._inflight.add(key)
-        self.store.set_status(mag_id, page, "queued")
-        self.pool.submit(self._run, mag, page)
+        try:
+            self.store.set_status(mag_id, page, "queued")
+            self.pool.submit(self._run, mag, page)
+        except BaseException:
+            with self._lock:
+                self._inflight.discard(key)
+            raise
         return "queued"
 
     def prefetch(self, mag_id: str, page: int):

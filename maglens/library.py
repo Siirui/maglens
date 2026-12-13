@@ -29,7 +29,11 @@ def guess_series(title: str) -> str:
     m = re.match(r"\s*(\d+(?:st|nd|rd|th))(?![A-Za-z])", title, re.I)  # names that start with a number
     if m:
         return m.group(1).lower()
-    m = re.match(r"\s*([A-Za-z&][A-Za-z&'. -]*?)(?:[\s_\-]*(?:\d|No|vol|Vol|第|$))", title)
+    m = re.match(
+        r"\s*([A-Za-z&][A-Za-z&'. -]*?)"
+        r"(?:[\s_]+(?:(?:No|vol)\.?\s*\d|第)|[\s_\-]*(?:\d|[^\x00-\x7f]|[（(]|$))",
+        title, re.I,
+    )
     if m and m.group(1).strip():
         return m.group(1).strip().lower()
     return re.split(r"[\s_\-\d（(]", title.strip(), maxsplit=1)[0].lower() or title.lower()
@@ -39,10 +43,10 @@ def issue_key(title: str) -> tuple[int, int, int]:
     """'popeye2026.11' / 'POPEYE 2026.08' / '2026年 06月号' -> (2026, 11, 0); 'BRUTUS No.1061' -> (0, 0, 1061).
     Neither (specials) -> (0, 0, 0). Sorting descending puts the newest issue first. Keep in step with
     issueKey/issueNo in web/app.js."""
-    m = re.search(r"(20\d\d)\D{0,3}?(\d{1,2})(?!\d)", title)
+    m = re.search(r"(20\d\d)(?:年\s*|[-._/\s])?(0?[1-9]|1[0-2])(?!\d)", title)
     if m:
         return int(m.group(1)), int(m.group(2)), 0
-    n = re.search(r"\bNo\.?\s*(\d+)", title, re.I)
+    n = re.search(r"(?<![A-Za-z])No\.?\s*(\d+)", title, re.I)
     return 0, 0, int(n.group(1)) if n else 0
 
 
@@ -55,6 +59,10 @@ def newest_first(mags: list[dict]) -> list[dict]:
 IMAGE_EXT = {".jpg", ".jpeg", ".png"}
 
 
+def _nat_key(p: Path):
+    return [int(s) if s.isdigit() else s for s in re.split(r"(\d+)", p.name.lower())]
+
+
 def convert_image_folders(directory: Path, out_dir: Path) -> list[Path]:
     """Turn folders of page images (e.g. a scanned issue as IMG_0001.JPG...) into PDFs in out_dir.
 
@@ -64,23 +72,28 @@ def convert_image_folders(directory: Path, out_dir: Path) -> list[Path]:
     if not directory.exists():
         return made
     for d in sorted(p for p in directory.iterdir() if p.is_dir() and not p.name.startswith(".")):
-        imgs = sorted(f for f in d.iterdir() if f.suffix.lower() in IMAGE_EXT and not f.name.startswith("."))
+        imgs = sorted((f for f in d.iterdir() if f.suffix.lower() in IMAGE_EXT and not f.name.startswith(".")),
+                      key=_nat_key)
         if len(imgs) < 4:
             continue
         out = out_dir / f"{d.name}.pdf"
         if out.exists() and out.stat().st_mtime >= max(f.stat().st_mtime for f in imgs):
             continue
         out_dir.mkdir(parents=True, exist_ok=True)
-        doc = pymupdf.open()
-        for f in imgs:
-            with pymupdf.open(f) as im:
-                rect = im[0].rect
-            page = doc.new_page(width=rect.width, height=rect.height)
-            page.insert_image(page.rect, filename=str(f))
-        tmp = out.with_suffix(".tmp.pdf")
-        doc.save(tmp, garbage=3, deflate=True)
-        tmp.replace(out)
-        made.append(out)
+        tmp = out.with_suffix(".pdf.tmp")  # does not end in .pdf, so an interrupted run is never scanned
+        try:
+            with pymupdf.open() as doc:
+                for f in imgs:
+                    with pymupdf.open(f) as im:
+                        rect = im[0].rect
+                    page = doc.new_page(width=rect.width, height=rect.height)
+                    page.insert_image(page.rect, filename=str(f))
+                doc.save(tmp, garbage=3, deflate=True)
+            tmp.replace(out)
+            made.append(out)
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            print(f"[library] image folder {d} failed: {e}")
     return made
 
 
@@ -97,19 +110,24 @@ def scan_all(cfg, store: Store) -> list[dict]:
 
 def scan(directory: Path, store: Store) -> list[dict]:
     if directory.exists():
+        by_path = {m["path"]: m["mtime"] for m in store.magazines() if m.get("path")}
         for p in sorted(directory.rglob("*.pdf")):
             if p.name.startswith("."):
                 continue
             try:
+                sp = str(p)
+                mtime = p.stat().st_mtime
+                if sp in by_path and by_path[sp] == mtime:
+                    continue  # unchanged PDF at same path: skip 2 MB head/tail read
                 mid = file_id(p)
                 known = store.magazine(mid)
-                if known and known["path"] == str(p):
+                if known and known["path"] == sp:
                     continue
                 n = render.page_count(p)
                 w, h = render.page_size(p, 0)
                 store.upsert_magazine({
-                    "id": mid, "path": str(p), "title": p.stem, "series": guess_series(p.stem),
-                    "pages": n, "aspect": round(w / h, 4), "mtime": p.stat().st_mtime,
+                    "id": mid, "path": sp, "title": p.stem, "series": guess_series(p.stem),
+                    "pages": n, "aspect": round(w / h, 4), "mtime": mtime,
                 })
             except Exception as e:  # corrupt/encrypted PDFs shouldn't kill the scan
                 print(f"[library] skip {p}: {e}")

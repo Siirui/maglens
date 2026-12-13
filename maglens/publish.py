@@ -16,7 +16,9 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import sqlite3
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -36,10 +38,42 @@ def render_webp(pdf: Path, n: int, w: int, out: Path):
         return False
     png = render.render_png(pdf, n, w)
     im = Image.open(io.BytesIO(png)).convert("RGB")
-    tmp = out.with_suffix(".tmp")
-    im.save(tmp, "WEBP", quality=WEBP_QUALITY[w], method=4)
-    tmp.replace(out)
+    fd, tmp = tempfile.mkstemp(prefix=out.name + ".", suffix=".tmp", dir=out.parent)
+    os.close(fd)
+    try:
+        im.save(tmp, "WEBP", quality=WEBP_QUALITY[w], method=4)
+        os.replace(tmp, out)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
     return True
+
+
+def render_page_webps(pdf: Path, n: int, out_dir: Path) -> int:
+    """Render all missing widths for one page from a single MuPDF RGB rasterization (3-5x faster)."""
+    missing = [(w, out_dir / f"{n:04d}_{w}.webp") for w in WIDTHS if not (out_dir / f"{n:04d}_{w}.webp").exists()]
+    if not missing:
+        return 0
+    max_w = max(w for w, _ in missing)
+    pw, ph, samples = render.render_rgb(pdf, n, max_w)
+    base = Image.frombytes("RGB", (pw, ph), samples)
+    made = 0
+    for w, out in sorted(missing, reverse=True):
+        if w == max_w:
+            im = base
+        else:
+            scale = w / float(max(pw, ph))
+            im = base.resize((max(1, round(pw * scale)), max(1, round(ph * scale))), Image.Resampling.LANCZOS)
+        fd, tmp = tempfile.mkstemp(prefix=out.name + ".", suffix=".tmp", dir=out.parent)
+        os.close(fd)
+        try:
+            im.save(tmp, "WEBP", quality=WEBP_QUALITY[w], method=4)
+            os.replace(tmp, out)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        made += 1
+    return made
 
 
 def rendered(d: Path, pages: int) -> bool:
@@ -50,53 +84,56 @@ def rendered(d: Path, pages: int) -> bool:
 def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ()):
     """`catalog`: issues not exported (not translated, or not rendered yet). Only their names go in, so the
     shelf can list them as "即将上线"."""
-    tmp = dest.with_suffix(".tmp")
-    tmp.unlink(missing_ok=True)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=dest.name + ".", suffix=".tmp", dir=dest.parent)
+    os.close(fd)
+    tmp = Path(tmp_name)
     db = sqlite3.connect(tmp)
-    db.executescript(SCHEMA)
-    for m in mags:
-        db.execute("INSERT INTO magazines (id,path,title,series,pages,aspect,mtime) VALUES (?,?,?,?,?,?,?)",
-                   (m["id"], "", m["title"].strip(), m["series"], m["pages"], m["aspect"], m["mtime"]))
-        for row in src.all_pages(m["id"]):
-            data = row["data"] or {}
-            meta = data.get("meta") or {}
-            meta.pop("usage", None)
-            meta.pop("bbox_model", None)    # the boxes before maglens.boxfix: only needed to redo it
-            meta.pop("boxfix", None)
-            meta.pop("blocks_cut", None)    # the blocks before maglens.reflow: only needed to undo it
-            meta.pop("reflow", None)
-            data["meta"] = meta
-            data.pop("new_terms", None)
-            db.execute("INSERT INTO pages (mag_id,page,status,data,error,cost,model,prompt_ver,updated) "
-                       "VALUES (?,?,?,?,?,?,?,?,?)",
-                       (m["id"], row["page"], "done", json.dumps(data, ensure_ascii=False), None, 0, "",
-                        row["prompt_ver"], row["updated"]))
-        for p, s in src.page_statuses(m["id"]).items():
-            if s == "error":
-                db.execute("INSERT INTO pages (mag_id,page,status,error,cost,updated) VALUES (?,?,?,?,0,?)",
-                           (m["id"], p, "error", "no translation", time.time()))
-        sp = src.spreads(m["id"])
-        if sp:
-            db.execute("INSERT INTO spreads (mag_id,data) VALUES (?,?)", (m["id"], json.dumps(sp)))
-    tagged = src.issue_tags()  # the shelf's theme line and tags (maglens.tags), for the issues that go online
-    untagged = [m["title"].strip() for m in mags if m["id"] not in tagged]
-    if untagged:
-        print(f"提醒：{len(untagged)} 期还没有主题和标签（书架上只显示期号）：{'、'.join(untagged[:5])}"
-              + ("……" if len(untagged) > 5 else "") + "。运行 python -m maglens.cli_runner --tags 补上")
-    for m in mags:
-        if m["id"] in tagged:
-            t = tagged[m["id"]]
-            db.execute("INSERT INTO issue_tags (mag_id,theme,tags,source,version,updated) VALUES (?,?,?,?,?,?)",
-                       (m["id"], t["theme"], json.dumps(t["tags"], ensure_ascii=False), t["source"], t["version"],
-                        time.time()))
-    for m in catalog:
-        db.execute("INSERT OR REPLACE INTO catalog (id,title,series,pages) VALUES (?,?,?,?)",
-                   (m["id"], m["title"].strip(), m["series"], m["pages"]))
-    for series in {m["series"] for m in mags}:
-        for t in src.glossary(series):
-            db.execute("INSERT OR REPLACE INTO glossary VALUES (?,?,?,?,?,?)",
-                       (series, t["ja"], t["zh"], t["kind"], t["locked"], time.time()))
-    db.commit()
+    try:
+        db.executescript(SCHEMA)
+        for m in mags:
+            db.execute("INSERT INTO magazines (id,path,title,series,pages,aspect,mtime) VALUES (?,?,?,?,?,?,?)",
+                       (m["id"], "", m["title"].strip(), m["series"], m["pages"], m["aspect"], m["mtime"]))
+            for row in src.all_pages(m["id"]):
+                data = row["data"] or {}
+                meta = dict(data.get("meta") or {})
+                for k in ("usage", "bbox_model", "boxfix", "blocks_cut", "reflow", "engine", "seconds"):
+                    meta.pop(k, None)
+                data = {**data, "meta": meta}
+                data.pop("new_terms", None)
+                db.execute("INSERT INTO pages (mag_id,page,status,data,error,cost,model,prompt_ver,updated) "
+                           "VALUES (?,?,?,?,?,?,?,?,?)",
+                           (m["id"], row["page"], "done", json.dumps(data, ensure_ascii=False), None, 0, "",
+                            row["prompt_ver"], row["updated"]))
+            for p, s in src.page_statuses(m["id"]).items():
+                if s == "error":
+                    db.execute("INSERT INTO pages (mag_id,page,status,error,cost,updated) VALUES (?,?,?,?,0,?)",
+                               (m["id"], p, "error", "no translation", 0))
+            sp = src.spreads(m["id"])
+            if sp:
+                db.execute("INSERT INTO spreads (mag_id,data) VALUES (?,?)", (m["id"], json.dumps(sp)))
+        tagged = src.issue_tags()  # the shelf's theme line and tags (maglens.tags), for the issues that go online
+        untagged = [m["title"].strip() for m in mags if m["id"] not in tagged]
+        if untagged:
+            print(f"提醒：{len(untagged)} 期还没有主题和标签（书架上只显示期号）：{'、'.join(untagged[:5])}"
+                  + ("……" if len(untagged) > 5 else "") + "。运行 python -m maglens.cli_runner --tags 补上")
+        for m in mags:
+            if m["id"] in tagged:
+                t = tagged[m["id"]]
+                db.execute("INSERT INTO issue_tags (mag_id,theme,tags,source,version,updated) VALUES (?,?,?,?,?,?)",
+                           (m["id"], t["theme"], json.dumps(t["tags"], ensure_ascii=False), t["source"], t["version"], 0))
+        for m in catalog:
+            db.execute("INSERT OR REPLACE INTO catalog (id,title,series,pages) VALUES (?,?,?,?)",
+                       (m["id"], m["title"].strip(), m["series"], m["pages"]))
+        for series in sorted({m["series"] for m in mags}):
+            for t in src.glossary(series):
+                db.execute("INSERT OR REPLACE INTO glossary VALUES (?,?,?,?,?,?)",
+                           (series, t["ja"], t["zh"], t["kind"], t["locked"], 0))
+        db.commit()
+    except BaseException:
+        db.close()
+        tmp.unlink(missing_ok=True)
+        raise
     db.close()
     tmp.replace(dest)
 
@@ -112,7 +149,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     cfg = load_config(library_dir=a.dir, data_dir=a.data_dir)
-    src = Store(cfg.db_path)
+    # Never flip in-flight cli_runner pages to 'error' while exporting finished issues.
+    src = Store(cfg.db_path, recover=False)
     everything = library.scan_all(cfg, src)
     # The deploy database is rebuilt whole every time: it holds every finished issue (plus, with
     # --include-unfinished, the unfinished ones being rendered now) and names the rest in `catalog`.
@@ -122,6 +160,8 @@ def main(argv=None):
     mags = [m for m in everything if keep(m)]
     if a.only:
         mags = [m for m in mags if any(s.lower() in m["title"].lower() for s in a.only)]
+        if not mags:
+            raise SystemExit(f"没有匹配 --only {' '.join(a.only)!r} 的已完成杂志，请检查关键字。")
     now = {m["id"] for m in mags}
     ship = [m for m in everything if m["id"] in now or (a.only and available(m))]
     shipped = {m["id"] for m in ship}
@@ -141,9 +181,8 @@ def main(argv=None):
         pdf, d = Path(m["path"]), out / "pages" / m["id"]
         d.mkdir(exist_ok=True)
         t0 = time.time()
-        jobs = [(n, w) for n in range(m["pages"]) for w in WIDTHS]
-        with ThreadPoolExecutor(a.workers) as pool:  # render.render_png serialises MuPDF itself
-            made = sum(pool.map(lambda j: render_webp(pdf, j[0], j[1], d / f"{j[0]:04d}_{j[1]}.webp"), jobs))
+        with ThreadPoolExecutor(a.workers) as pool:  # render_rgb serialises MuPDF; Pillow resize+WebP runs in parallel
+            made = sum(pool.map(lambda n: render_page_webps(pdf, n, d), range(m["pages"])))
         size = sum(f.stat().st_size for f in d.iterdir()) / 1e6
         print(f"{m['title'].strip()}: {m['pages']} 页，新渲染 {made} 张，{size:.0f} MB，{time.time() - t0:.0f}s")
     # Pages translated since the last time get their text boxes corrected (only where the helper has been

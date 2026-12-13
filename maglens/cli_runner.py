@@ -36,7 +36,7 @@ import sys
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import library, prompts, reflow, render, tags
@@ -47,7 +47,7 @@ from .store import Store
 CLI_PASS = "cli"
 CALL_TIMEOUT = 600  # seconds of wall-clock time per CLI call
 LIMIT_PAT = re.compile(
-    r"usage limit|rate.?limit|hit your limit|limit reached|spend limit|(?<!\d)429(?!\d)|overloaded"
+    r"usage limit|rate.?limit|hit your limit|limit reached|spend limit|(?:http|status|code|error)\D{0,10}429(?!\d)|overloaded"
     r"|quota.{0,40}(?:exceeded|exhausted|limit|reached)|(?:exceeded|exhausted|reached|out of).{0,20}quota"
     r"|resource.?exhausted|too many requests",
     re.I,
@@ -79,15 +79,14 @@ class PageError(RuntimeError):
 def failure(text: str, status=None, own: bool = True) -> RuntimeError:
     """The exception for a failed CLI call (`claude -p` or `agy -p`). `own` is False when the words are a
     reply the model wrote (a result without structured output), which may quote anything on the page:
-    those are never read as a login or limit error unless an HTTP status says so. CLI notices are looked
-    for at both ends of the output (they may appear after long warnings); the message kept is the first
+    those are never read as a login or limit error unless an HTTP status says so. When `own` is True,
+    CLI notices are searched across the full text (no middle blind spot); the message kept is the first
     300 characters."""
     seen = " ".join(text.split())
     msg = seen[:300]
-    tail = seen[-600:]
-    if status == 401 or (own and (AUTH_PAT.search(msg) or AUTH_PAT.search(tail))):
+    if status == 401 or (own and AUTH_PAT.search(seen)):
         return LoginError(msg)
-    if status in (429, 529) or (own and (LIMIT_PAT.search(msg) or LIMIT_PAT.search(tail))):
+    if status in (429, 529) or (own and LIMIT_PAT.search(seen)):
         return LimitError(msg)
     return PageError(msg)
 
@@ -129,6 +128,9 @@ class Runner:
         self.status_file = cfg.data_dir / "runner.json"
         self.lock = threading.RLock()   # write_status takes it too, also from inside a locked section
         self.clean_lock = threading.Lock()
+        self._clean_queue: list[str] = []
+        self._batch_clean = False
+        self._probe_lock = threading.Lock()
         self.pause_until = 0.0
         self.limit_pause = 15 * 60  # seconds to wait after hitting a plan limit
         self.pause_reason = None    # "limit" / "login" from the first pause until a page succeeds after it
@@ -157,9 +159,15 @@ class Runner:
             remaining = self.state.get("remaining_pages")
             if self.run_done >= 3 and remaining is not None:
                 self.state["eta_sec"] = round(elapsed / self.run_done * remaining)
-            tmp = self.status_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state, ensure_ascii=False), encoding="utf-8")
-            tmp.replace(self.status_file)
+            self.status_file.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=self.status_file.name + ".", suffix=".tmp", dir=self.status_file.parent)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    json.dump(self.state, f, ensure_ascii=False)
+                os.replace(tmp, self.status_file)
+            except BaseException:
+                Path(tmp).unlink(missing_ok=True)
+                raise
 
     def remaining(self, order: list[dict]) -> int:
         n = 0
@@ -171,31 +179,59 @@ class Runner:
     # ------------------------------------------------------------------ one page
     def _run_cmd(self, cmd: list[str], workdir: Path) -> tuple[int, str, str]:
         # Wall-clock timeout: subprocess's own timeout uses a monotonic clock that stops while the
-        # Mac sleeps, so a connection that died during sleep could hang forever.
-        with tempfile.TemporaryFile("w+") as fo, tempfile.TemporaryFile("w+") as fe:
+        # Mac sleeps, so a connection that died during sleep could hang forever. start_new_session lets us
+        # kill the entire process group (sandboxed child processes too) without leaving orphans.
+        with (tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fo,
+              tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace") as fe):
             proc = subprocess.Popen(cmd, cwd=workdir, stdin=subprocess.DEVNULL, stdout=fo, stderr=fe,
-                                    text=True)
+                                    text=True, encoding="utf-8", errors="replace", start_new_session=True)
             deadline = time.time() + CALL_TIMEOUT
-            while proc.poll() is None:
-                if time.time() > deadline or self.stop:
-                    proc.kill()
-                    proc.wait()
-                    raise PageError(f"{self.cli} -p timed out after {CALL_TIMEOUT // 60} min"
-                                    if not self.stop else "stopped")
-                time.sleep(1)
+            while True:
+                try:
+                    proc.wait(timeout=1)
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.time() > deadline or self.stop:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except OSError:
+                            proc.kill()
+                        proc.wait()
+                        raise PageError(f"{self.cli} -p timed out after {CALL_TIMEOUT // 60} min"
+                                        if not self.stop else "stopped")
             fo.seek(0); fe.seek(0)
             return proc.returncode, fo.read(), fe.read()
+
+    def _run_agy_clean(self, ids: list[str]):
+        if not ids:
+            return
+        try:
+            subprocess.run([self.claude, "conversations", "clean", "-y", *ids],
+                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=30)
+        except Exception:  # noqa: BLE001 - best-effort disk cleanup, never worth failing a page
+            pass
+
+    def _flush_agy_clean(self):
+        with self.clean_lock:
+            batch = self._clean_queue[:]
+            self._clean_queue.clear()
+        if batch:
+            self._run_agy_clean(batch)
 
     def _clean_agy_conversation(self, conv_id: str | None):
         if not isinstance(conv_id, str) or not CONV_ID_PAT.match(conv_id):
             return
-        try:
-            with self.clean_lock:
-                subprocess.run([self.claude, "conversations", "clean", "-y", conv_id],
-                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL, timeout=15)
-        except Exception:  # noqa: BLE001 - best-effort disk cleanup, never worth failing a page
-            pass
+        with self.clean_lock:
+            if not self._batch_clean:
+                self._run_agy_clean([conv_id])
+                return
+            self._clean_queue.append(conv_id)
+            if len(self._clean_queue) < 20:
+                return
+            batch = self._clean_queue[:]
+            self._clean_queue.clear()
+        self._run_agy_clean(batch)
 
     def call_agy(self, workdir: Path, prompt: str, system: str = prompts.SYSTEM, schema: str | None = None) -> dict:
         full_prompt = f"{system}\n\n---\n\n{prompt}" if system else prompt
@@ -221,6 +257,10 @@ class Runner:
                 plain = "\n".join(ln for ln in out_lines if ln and not ln.startswith("{"))
                 err_plain = "\n".join(ln for ln in err_lines if ln)
                 said = "\n".join(t for t in (err_plain, plain) if t)
+                if not said:
+                    # Fallback if CLI emitted a non-standard JSON error object (e.g. {"code": 429, "message": ...})
+                    raw_out = "\n".join(ln for ln in out_lines if ln)
+                    said = raw_out[:600]
                 raise failure(said or f"exit {rc}")
             status = res.get("status")
             so = res.get("structured_output")
@@ -273,9 +313,11 @@ class Runner:
                 res = {}            # some other event (session info, …): not what the call came to
         if not res:
             # No result at all: go by what it printed. Lines of JSON on stdout (a result cut off half-way)
-            # hold the page's text, not a message from the CLI, so those are left out.
+            # hold the page's text, not a message from the CLI, so those are left out unless nothing else exists.
             plain = "\n".join(ln for ln in out.split("\n") if not ln.lstrip().startswith("{"))
             said = "\n".join(t for t in (proc_err.strip(), plain.strip()) if t)    # a warning on stderr
+            if not said and out and not any(k in out for k in ('"blocks"', '"structured_output"')):
+                said = out[:600]
             raise failure(said or f"exit {rc}")                                    # must not hide stdout
         if res.get("is_error") or not res.get("structured_output"):
             if res["type"] == "error":      # an API error object instead of a result: its kind and message
@@ -383,7 +425,13 @@ class Runner:
                 time.sleep(5)
             if self.stop:
                 return
+            # After a pause expires, probe with one worker first so all workers don't stampede an exhausted quota.
+            probing = self.pause_reason is not None and time.time() >= self.pause_until
+            if probing:
+                self._probe_lock.acquire()
             try:
+                if probing and (time.time() < self.pause_until or self.stop):
+                    continue
                 (work or self.do_page)(mag, n)
             except LimitError as e:
                 login = isinstance(e, LoginError)
@@ -418,6 +466,9 @@ class Runner:
             else:                   # done; outside the try, so a failed status write is not the page's failure
                 self.resumed()
                 return
+            finally:
+                if probing:
+                    self._probe_lock.release()
 
     def resumed(self):
         """A call got past the limit or the login check: a pause that has run out is over. (A page that was
@@ -432,39 +483,46 @@ class Runner:
 
     # ------------------------------------------------------------------ run
     def run(self, order: list[dict]):
+        rem_start = self.remaining(order)
         self.write_status(state="running", order=[{"id": m["id"], "title": m["title"]} for m in order],
-                          remaining_pages=self.remaining(order))
-        for mag in order:
-            if self.stop:
-                break
-            st = self.store.page_statuses(mag["id"])
-            todo = [p for p in range(mag["pages"]) if st.get(p) != "done"]
-            if not todo:
-                continue
-            t0, cost0, errors = time.time(), self.run_cost, []
-            self.emit(f"MAG_START {mag['title']} | todo={len(todo)}")
-            with self.lock:     # a pause the last issue ended in is reported again if it is still on
-                self.pause_reason = None
-                self.write_status(state="running", resume_at=None, pause_reason=None,
-                                  current={"id": mag["id"], "title": mag["title"], "pages": mag["pages"]})
-            with ThreadPoolExecutor(self.concurrency) as pool:
-                futs = [pool.submit(self.page_worker, mag, n, errors) for n in todo]
-                for f in futs:
-                    f.result()
-                    remaining = self.remaining(order)
-                    with self.lock:     # still paused until a page gets through (page_worker says when)
-                        waiting = time.time() < self.pause_until or self.pause_reason is not None
-                        self.write_status(state="paused" if waiting else "running", remaining_pages=remaining)
-            done = sum(1 for s in self.store.page_statuses(mag["id"]).values() if s == "done")
-            mins, secs = divmod(int(time.time() - t0), 60)
-            self.emit(f"MAG_DONE  {mag['title']} | done={done}/{mag['pages']} errors={len(errors)} "
-                      f"cost=${self.run_cost - cost0:.2f} time={mins}:{secs:02d}")
-            self.tag_if_finished(mag)
-        total = sum(1 for m in order for s in self.store.page_statuses(m["id"]).values() if s == "done")
-        pages = sum(m["pages"] for m in order)
-        self.write_status(state="stopped" if self.stop else "done", current=None, resume_at=None,
-                          pause_reason=None, remaining_pages=self.remaining(order))
-        self.emit(f"ALL_DONE  done={total}/{pages} cost=${self.run_cost:.2f}")
+                          remaining_pages=rem_start)
+        self._batch_clean = True
+        try:
+            for mag in order:
+                if self.stop:
+                    break
+                st = self.store.page_statuses(mag["id"])
+                todo = [p for p in range(mag["pages"]) if st.get(p) != "done"]
+                if not todo:
+                    continue
+                t0, cost0, errors = time.time(), self.run_cost, []
+                self.emit(f"MAG_START {mag['title']} | todo={len(todo)}")
+                with self.lock:     # a pause the last issue ended in is reported again if it is still on
+                    self.pause_reason = None
+                    self.write_status(state="running", resume_at=None, pause_reason=None,
+                                      current={"id": mag["id"], "title": mag["title"], "pages": mag["pages"]})
+                with ThreadPoolExecutor(self.concurrency) as pool:
+                    futs = [pool.submit(self.page_worker, mag, n, errors) for n in todo]
+                    for f in as_completed(futs):
+                        f.result()
+                        with self.lock:     # still paused until a page gets through (page_worker says when)
+                            waiting = time.time() < self.pause_until or self.pause_reason is not None
+                            remaining = max(0, rem_start - self.run_done)
+                            self.write_status(state="paused" if waiting else "running", remaining_pages=remaining)
+                done = sum(1 for s in self.store.page_statuses(mag["id"]).values() if s == "done")
+                mins, secs = divmod(int(time.time() - t0), 60)
+                self.emit(f"MAG_DONE  {mag['title']} | done={done}/{mag['pages']} errors={len(errors)} "
+                          f"cost=${self.run_cost - cost0:.2f} time={mins}:{secs:02d}")
+                self.tag_if_finished(mag)
+                self._flush_agy_clean()
+            total = sum(1 for m in order for s in self.store.page_statuses(m["id"]).values() if s == "done")
+            pages = sum(m["pages"] for m in order)
+            self.write_status(state="stopped" if self.stop else "done", current=None, resume_at=None,
+                              pause_reason=None, remaining_pages=self.remaining(order))
+            self.emit(f"ALL_DONE  done={total}/{pages} cost=${self.run_cost:.2f}")
+        finally:
+            self._batch_clean = False
+            self._flush_agy_clean()
 
 
     def tag_if_finished(self, mag: dict):
@@ -512,11 +570,17 @@ class Runner:
         errors: list = []
         self.write_status(state="running", remaining_pages=len(todo))
         self.emit(f"TAGS_START issues={len(todo)}")
-        with ThreadPoolExecutor(self.concurrency) as pool:
-            for f in [pool.submit(self.page_worker, m, 0, errors, lambda m, _n: self.tag_issue(m)) for m in todo]:
-                f.result()
-        self.write_status(state="stopped" if self.stop else "done", remaining_pages=len(todo) - self.tagged)
-        self.emit(f"ALL_DONE  tagged={self.tagged}/{len(todo)} errors={len(errors)} cost=${self.run_cost:.2f}")
+        self._batch_clean = True
+        try:
+            with ThreadPoolExecutor(self.concurrency) as pool:
+                futs = [pool.submit(self.page_worker, m, 0, errors, lambda m, _n: self.tag_issue(m)) for m in todo]
+                for f in as_completed(futs):
+                    f.result()
+            self.write_status(state="stopped" if self.stop else "done", remaining_pages=len(todo) - self.tagged)
+            self.emit(f"ALL_DONE  tagged={self.tagged}/{len(todo)} errors={len(errors)} cost=${self.run_cost:.2f}")
+        finally:
+            self._batch_clean = False
+            self._flush_agy_clean()
 
     def rejoin_all(self, order: list[dict]):
         """`--reflow`: ask about every finished page whose running text may have been cut."""
@@ -532,30 +596,36 @@ class Runner:
         failed = 0
         left = lambda: todo - len(self.gone)    # noqa: E731
         self.write_status(state="running", remaining_pages=todo)
-        for mag, pages, had in jobs:
-            if self.stop:
-                break
-            t0, cost0, done0, errors = time.time(), self.run_cost, self.run_done, []
-            self.emit(f"REFLOW_START {mag['title']} | todo={len(pages)}")
-            with self.lock:
-                self.pause_reason = None
-                self.write_status(state="running", resume_at=None, pause_reason=None,
-                                  current={"id": mag["id"], "title": mag["title"], "pages": mag["pages"]})
-            with ThreadPoolExecutor(self.concurrency) as pool:
-                futs = [pool.submit(self.page_worker, mag, n, errors,
-                                    lambda m, n: self.ask_page(m, n, had.get(n))) for n in pages]
-                for f in futs:
-                    f.result()
-                    with self.lock:
-                        waiting = time.time() < self.pause_until or self.pause_reason is not None
-                        self.write_status(state="paused" if waiting else "running", remaining_pages=left())
-            mins, secs = divmod(int(time.time() - t0), 60)
-            failed += len(errors)
-            self.emit(f"REFLOW_DONE  {mag['title']} | asked={self.run_done - done0}/{len(pages)} "
-                      f"errors={len(errors)} cost=${self.run_cost - cost0:.2f} time={mins}:{secs:02d}")
-        self.write_status(state="stopped" if self.stop else "done", current=None, resume_at=None,
-                          pause_reason=None, remaining_pages=left())
-        self.emit(f"ALL_DONE  asked={self.run_done} errors={failed} cost=${self.run_cost:.2f}")
+        self._batch_clean = True
+        try:
+            for mag, pages, had in jobs:
+                if self.stop:
+                    break
+                t0, cost0, done0, errors = time.time(), self.run_cost, self.run_done, []
+                self.emit(f"REFLOW_START {mag['title']} | todo={len(pages)}")
+                with self.lock:
+                    self.pause_reason = None
+                    self.write_status(state="running", resume_at=None, pause_reason=None,
+                                      current={"id": mag["id"], "title": mag["title"], "pages": mag["pages"]})
+                with ThreadPoolExecutor(self.concurrency) as pool:
+                    futs = [pool.submit(self.page_worker, mag, n, errors,
+                                        lambda m, n: self.ask_page(m, n, had.get(n))) for n in pages]
+                    for f in as_completed(futs):
+                        f.result()
+                        with self.lock:
+                            waiting = time.time() < self.pause_until or self.pause_reason is not None
+                            self.write_status(state="paused" if waiting else "running", remaining_pages=left())
+                mins, secs = divmod(int(time.time() - t0), 60)
+                failed += len(errors)
+                self.emit(f"REFLOW_DONE  {mag['title']} | asked={self.run_done - done0}/{len(pages)} "
+                          f"errors={len(errors)} cost=${self.run_cost - cost0:.2f} time={mins}:{secs:02d}")
+                self._flush_agy_clean()
+            self.write_status(state="stopped" if self.stop else "done", current=None, resume_at=None,
+                              pause_reason=None, remaining_pages=left())
+            self.emit(f"ALL_DONE  asked={self.run_done} errors={failed} cost=${self.run_cost:.2f}")
+        finally:
+            self._batch_clean = False
+            self._flush_agy_clean()
 
 
 def main(argv=None):
@@ -593,8 +663,7 @@ def main(argv=None):
     runner = Runner(cfg, store, model, a.concurrency, cli_bin, cli=a.cli)
 
     def on_signal(*_):
-        runner.stop = True
-        runner.emit("STOPPING  (finishing pages in flight)")
+        runner.stop = True  # signal-safe: never print() inside a signal handler (reentrant io.BufferedWriter)
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 

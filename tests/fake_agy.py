@@ -9,7 +9,8 @@ if len(sys.argv) >= 5 and sys.argv[1:4] == ["conversations", "clean", "-y"]:
     log = os.environ.get("FAKE_AGY_CLEAN_LOG")
     if log:
         with open(log, "a", encoding="utf-8") as f:
-            f.write(sys.argv[4] + "\n")
+            for cid in sys.argv[4:]:
+                f.write(cid + "\n")
     sys.exit(0)
 
 mode = os.environ.get("FAKE_AGY_MODE", "ok")

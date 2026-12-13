@@ -365,3 +365,27 @@ def test_an_untitled_item_does_not_move_the_pins(tmp_path):
     stored = json.loads((w_dir / "film1" / "episode.json").read_text(encoding="utf-8"))
     num = next(a for a in stored["characters"][0]["looks"][0]["annotations"] if a["id"] == "num")
     assert num["title"] == "123"                                  # stored as text, as the page reads it
+
+
+def test_wardrobe_pin_prefers_worn_look_and_rejects_bad_anchors(tmp_path):
+    """A poster pin matches any cast member's worn look before another cast member's unworn look,
+    and _clean_anchor rejects bool / NaN."""
+    assert wardrobe._clean_anchor([True, 0.5]) is None
+    assert wardrobe._clean_anchor([float("nan"), 0.5]) is None
+    assert wardrobe._clean_anchor([0.5, 0.5]) == [0.5, 0.5]
+    # Give ann an unworn 'night' look with id=shared_item and bob's worn 'suit' look with id=shared_item
+    text = YAML.replace(
+        "      - id: day\n        annotations:\n          - {title: 外套, sticker: ann_coat}\n          - {title: 裙子, id: dress}\n",
+        "      - id: day\n        annotations:\n          - {title: 外套, sticker: ann_coat}\n          - {title: 裙子, id: dress}\n"
+        "      - id: night\n        annotations:\n          - {title: 墨镜(安), id: shared_item}\n",
+    ).replace(
+        "      - id: suit\n        annotations: [{title: 西装, id: suit}]\n",
+        "      - id: suit\n        annotations: [{title: 西装, id: suit}, {title: 墨镜(鲍勃), id: shared_item}]\n",
+    ).replace(
+        "      - {item: suit, at: [0.7, 0.5]}\n",
+        "      - {item: suit, at: [0.7, 0.5]}\n      - {item: shared_item, at: [0.65, 0.25]}\n",
+    )
+    _, w_dir, _ = _import(tmp_path, text)
+    ep = wardrobe.load_episode(w_dir, "film1")
+    pin = ep["posters"][0]["pins"][-1]
+    assert pin["character"] == "bob" and pin["look"] == "suit"

@@ -463,3 +463,78 @@ def test_agy_runner_reflow(tmp_path, pdf, monkeypatch):
     p = store.page("x", 0)
     assert p["data"]["meta"].get("reflow") is not None
     assert "\n" in p["data"]["blocks"][0]["zh"] and "\\n" not in p["data"]["blocks"][0]["zh"]
+
+
+def test_pipeline_audit_fixes(tmp_path, pdf):
+    """Covers guess_series/issue_key/failure/extract/publish/news/reflow audit fixes."""
+    import shutil
+    from PIL import Image
+    from maglens import cli_runner, extract, library, news, prompts, publish, reflow
+    from maglens.store import Store
+
+    # 1. guess_series & issue_key edge cases
+    assert library.guess_series("Men's Non-No 2026.01") == "men's non-no"
+    assert library.guess_series("Revolution 2026.01") == "revolution"
+    assert library.guess_series("BRUTUS no.1061") == "brutus"
+    assert library.issue_key("BRUTUS 2026No.99") == (0, 0, 99)
+    assert library.issue_key("POPEYE 2026 (2)") == (0, 0, 0)
+    assert library.issue_key("POPEYE 2026.12") == (2026, 12, 0)
+
+    # 2. failure(): no middle blind spot, no false positive on '429ms' or 'line 429'
+    assert type(cli_runner.failure("w" * 400 + " RESOURCE_EXHAUSTED " + "t" * 700)) is cli_runner.LimitError
+    assert type(cli_runner.failure("took 429ms at line 429")) is cli_runner.PageError
+    assert type(cli_runner.failure("HTTP status 429 from upstream")) is cli_runner.LimitError
+
+    # 3. extract: _clamp_bbox handles 0..1000 Gemini scale; add_cny skips decimals like '10.5日元'
+    assert extract._clamp_bbox([100, 200, 500, 800]) == [0.1, 0.2, 0.5, 0.8]
+    assert extract.add_cny("汇率 10.5日元，售价 1000日元", 0.05) == "汇率 10.5日元，售价 1000日元（约50元人民币）"
+
+    # 4. prompts.glossary_text prioritizes locked & text-layer matching terms
+    terms = [{"ja": f"B{i}", "zh": f"牌{i}", "locked": 0} for i in range(450)]
+    terms.append({"ja": "高円寺", "zh": "高圆寺", "locked": 1})
+    terms.append({"ja": "下北沢", "zh": "下北泽", "locked": 0})
+    gt = prompts.glossary_text(terms, text_layer="今日は下北沢へ行く")
+    assert "高円寺 → 高圆寺" in gt and "下北沢 → 下北泽" in gt
+
+    # 5. publish.main uses recover=False (does not turn running pages into errors) and rejects empty --only
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    shutil.copy2(pdf, lib_dir / "POPEYE 2026.12.pdf")
+    st = Store(data_dir / "maglens.sqlite3")
+    mags = library.scan_all(load_config(library_dir=lib_dir, data_dir=data_dir), st)
+    mid = mags[0]["id"]
+    st.save_page(mid, 0, {"blocks": [], "meta": {"engine": "agy", "seconds": 9.1}}, 0.0, "m", "v1")
+    st.save_page(mid, 1, {"blocks": [], "meta": {}}, 0.0, "m", "v1")
+    st.set_status(mid, 2, "running")
+    out_dir = tmp_path / "dist"
+    publish.main(["--out", str(out_dir), "--dir", str(lib_dir), "--data-dir", str(data_dir)])
+    assert Store(data_dir / "maglens.sqlite3", recover=False).page_statuses(mid)[2] == "running"
+    with pytest.raises(SystemExit):
+        publish.main(["--out", str(out_dir), "--dir", str(lib_dir), "--data-dir", str(data_dir), "--only", "NO_MATCH"])
+
+    # 6. news: transparent palette PNG composites onto white, bracketed headline parses, empty re-import raises
+    pal = Image.new("P", (20, 20), 0)
+    pal.putpalette([0, 0, 0, 255, 0, 0] + [0] * (254 * 3))
+    pal.info["transparency"] = 0
+    src_png = tmp_path / "logo.png"
+    pal.save(src_png, transparency=0)
+    dst_webp = tmp_path / "logo.webp"
+    assert news._convert_to_webp(src_png, dst_webp)
+    with Image.open(dst_webp) as wim:
+        assert wim.getpixel((10, 10))[0] > 240  # white background, not black
+    title, url, sources, body = news._parse_headline("**[BEAMS [2026SS] 发售](https://ex.com/a)** — [WWD: Tokyo](https://ex.com/b)：正文")
+    assert title == "BEAMS [2026SS] 发售" and url == "https://ex.com/a" and sources == [{"name": "WWD: Tokyo", "url": "https://ex.com/b"}] and body == "正文"
+    bad_md = tmp_path / "2026-12-12.md"
+    bad_md.write_text("# 2026-12-12\n\nempty\n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        news.import_markdown_digest(bad_md, tmp_path / "news")
+
+    # 7. reflow: answers() tolerates truncated UTF-8, given_up requires TRIES attempts
+    rc = tmp_path / "reflow_x.jsonl"
+    rc.write_bytes(b'{"page":0,"key":"k","answer":{"paragraphs":[]}}\n{"page":1,"bad":"\xe4\xb8')
+    assert 0 in reflow.answers(rc)
+    assert not reflow.given_up({"blocks": [{"id": "b0", "type": "body", "bbox": [0, 0, 0.4, 0.5], "ja": "今日は友達と駅前の喫茶店に行って長い話をしていた", "zh": "今天"},
+                                           {"id": "b1", "type": "body", "bbox": [0.5, 0, 0.9, 0.5], "ja": "それから本屋にも寄った。", "zh": "然后"}]},
+                               {"key": "any", "answer": {}, "tries": 1})

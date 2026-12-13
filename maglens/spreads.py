@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import math
 import re
@@ -48,17 +49,15 @@ AGREE = 3                       # pages that have to show a numbering for it to 
 
 def _strips(image: Path, trim=(0.0, 0.0)):
     """-> the mean colour of each row at the page's left edge and at its right edge: (rows, 3) each.
-    `trim`: the grey band above and below the page is left out. It is the same on every page, so it would
-    pass for something that runs across the gutter, and its grey next to a page's flat background colour
-    for a picture."""
+    `trim`: the grey band above and below the page is left out. Crops the two narrow 12 px strips before
+    converting to RGB so full-page RGB conversion is avoided."""
     import numpy as np
     from PIL import Image
     with Image.open(image) as im:
-        im = im.convert("RGB")
         w, h = im.size
         y0, y1 = math.ceil(h * trim[0]) + 4, h - math.ceil(h * trim[1]) - 4
-        left = np.asarray(im.crop((SKIP, y0, SKIP + K, y1)), dtype=np.float32).mean(axis=1)
-        right = np.asarray(im.crop((w - SKIP - K, y0, w - SKIP, y1)), dtype=np.float32).mean(axis=1)
+        left = np.asarray(im.crop((SKIP, y0, SKIP + K, y1)).convert("RGB"), dtype=np.float32).mean(axis=1)
+        right = np.asarray(im.crop((w - SKIP - K, y0, w - SKIP, y1)).convert("RGB"), dtype=np.float32).mean(axis=1)
     return left, right
 
 
@@ -264,7 +263,8 @@ def scores(pages_dir: Path, order: list[int]) -> dict | None:
     if not order or not all(f.exists() for f in images.values()):
         return None
     trim = _trim(list(images.values()))
-    st = {n: _strips(images[n], trim) for n in order}
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        st = dict(zip(order, pool.map(lambda n: _strips(images[n], trim), order)))
     rb, lb = [], []
     for a, b in zip(order, order[1:]):
         rb.append(gutter(st[b][1], st[a][0]))
