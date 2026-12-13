@@ -397,7 +397,7 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict]
 
 
 def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]], pages_dir: Path, cache: Path,
-               partly: set | None = None) -> dict[int, list[dict]]:
+               partly: set | None = None, had: dict[int, list[dict]] | None = None) -> dict[int, list[dict]]:
     """Read the vertical lines of these pages and write them down -> {page: lines} for the pages read now.
     `todo`: {page: (taken, known, at)}: the first two as read_columns takes them; `at` says which
     translation of the page `known` is from (when it was made) and is written down with the lines, which
@@ -411,7 +411,11 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]
     added to `partly`. When it does not read the
     page as it is either, or there is no room or no memory for the pictures the columns are shown in,
     nothing is written down about the page (it is tried again next time), and three such pages in a row
-    raise Stuck (what was read so far in .lines): so it would be with every page."""
+    raise Stuck (what was read so far in .lines): so it would be with every page.
+
+    `had`: {page: lines}: what is written down of pages that were not read to the end and are tried again
+    (boxfix --redo). Where less of such a page is read this time, and again not to the end, what was read
+    of it before stands: nothing is written down, and those lines are given back."""
     out: dict[int, list[dict]] = {}
     if not todo:
         return out
@@ -451,9 +455,12 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]
                     raise e
                 continue
             silent = 0
-            out[n] = lines
             if not done and partly is not None:
                 partly.add(n)
+            if not done and len(lines) < len((had or {}).get(n, ())):
+                out[n] = had[n]         # less of it than was read before: that stands, as it is written down
+                continue
+            out[n] = lines
             fh.write(json.dumps({"page": n, "lines": lines, "at": at, **({} if done else {"skip": True})},
                                 ensure_ascii=False) + "\n")
             fh.flush()

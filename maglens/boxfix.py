@@ -561,16 +561,32 @@ def cached_lines(cache: Path, at: dict | None = None) -> dict[int, list[dict]]:
     """The lines written down for each page. `at`: {page: when it was translated}, for lines that are good
     for one translation of a page only (the vertical ones: maglens.vertical keeps a column where it reads
     as words of the page, as the model read it then): those written down for another are left out."""
-    out: dict[int, list[dict]] = {}
-    if cache.exists():      # (errors: a record cut off in the middle of a character is one bad line, not a bad file)
-        for line in cache.read_text(encoding="utf-8", errors="replace").split("\n"):
-            try:
-                r = json.loads(line)
-                page = int(r["page"]) if "page" in r else int(Path(r["path"]).name[:4])
-                if at is None or (page in at and r.get("at") == at[page]):
-                    out[page] = r["lines"]
-            except (ValueError, KeyError, TypeError, AttributeError):
-                continue        # a line cut off by an interrupted run
+    return {page: r["lines"] for page, r in _records(cache, at)}
+
+
+def _records(cache: Path, at: dict | None):
+    """What is written down in a lines file, in the order it was written: (page, record). Of a page written
+    down more than once the last counts. `at`: as cached_lines takes it."""
+    if not cache.exists():
+        return
+    # (errors: a record cut off in the middle of a character is one bad line, not a bad file)
+    for line in cache.read_text(encoding="utf-8", errors="replace").split("\n"):
+        try:
+            r = json.loads(line)
+            page = int(r["page"]) if "page" in r else int(Path(r["path"]).name[:4])
+            good = isinstance(r["lines"], list) and (at is None or (page in at and r.get("at") == at[page]))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue            # a line cut off by an interrupted run
+        if good:
+            yield page, r
+
+
+def partly_read(cache: Path, at: dict) -> set[int]:
+    """The pages whose vertical lines (cached_lines, with the same `at`) are written down as not read to the
+    end: what was read of them is used, and boxfix --redo has them tried again."""
+    out: set[int] = set()
+    for page, r in _records(cache, at):
+        (out.add if r.get("skip") else out.discard)(page)
     return out
 
 
@@ -738,7 +754,8 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
 
     `redo`: pages that were checked are checked again, and those the helper could not read are tried
     again. The ones whose vertical text was not read to the end only where it is read again now ("all",
-    and numpy is there): elsewhere what was read of them is kept, and used."""
+    and numpy is there), and what was read of them before is kept: it stands, and is used, where they are
+    not read again, when they cannot be read this time, and when less of them is (vertical.read_pages)."""
     exe = helper(data_dir, build)
     if exe is None:
         return None
@@ -755,10 +772,10 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         reads = bool(vertical) and tall == "all"
         if redo:
             forget_unread(cache)
-            if reads:
-                forget_unread(vcache)
         pages = [r for r in store.all_pages(m["id"]) if isinstance(r["data"], dict)]
-        upright = cached_lines(vcache, {r["page"]: r["updated"] for r in pages})
+        at = {r["page"]: r["updated"] for r in pages}
+        upright = cached_lines(vcache, at)
+        again = partly_read(vcache, at) if redo and reads else set()        # not read to the end: tried again
         rows = [r for r in pages if redo or _mark(r["data"]) not in (VERSION, OFF)
                 or (_mark(r["data"]) == VERSION and (_tall(r["data"]) != _stamp(upright[r["page"]])
                                                      if r["page"] in upright else reads))]
@@ -772,7 +789,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         todo = {}               # the pages whose vertical text is to be read now
         for r in rows if vertical else []:
             n = r["page"]
-            if n in upright or n not in lines or not (reads or _mark(r["data"]) is None):
+            if (n in upright and n not in again) or n not in lines or not (reads or _mark(r["data"]) is None):
                 continue
             known = _known(r["data"].get("blocks"))
             todo[n] = ([ln["bbox"] for ln in lines[n] if isinstance(ln, dict) and _is_box(ln.get("bbox"))
@@ -782,7 +799,8 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
             if say and len(todo) >= 20:
                 say(f"{m['title'].strip()}：读 {len(todo)} 页的竖排文字，每页一两秒……")
             try:
-                fresh = vertical.read_pages(exe, m, todo, pages_dir, vcache, partly=partly)
+                fresh = vertical.read_pages(exe, m, todo, pages_dir, vcache, partly=partly,
+                                            had={n: upright[n] for n in again & todo.keys()})
             except vertical.Stuck as e:
                 fresh, stuck = e.lines, True
             upright.update(fresh)
