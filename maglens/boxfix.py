@@ -194,40 +194,70 @@ def _turn(bb) -> list[float]:
 
 def _turned(blocks: list[dict], lines: list[dict]) -> set:
     """The ids of the blocks whose box was given as [y0, x0, y1, x1] (the order one of the models is used to,
-    and falls back into for a whole page now and then). Only when the page's lines say so: at least three
-    blocks hold lines of their own with the two axes exchanged and not as given, three times as many as the
-    other way round, and that brings more than twice as many lines into their boxes. Then every block is
-    turned but those that hold more of their lines as they were given (answers put together from two
-    passes). One that holds as many either way lies across the page's diagonal, where a box and the same
-    box turned have a corner in common: it goes with the page, as a block without lines does (of the 74
-    such blocks in the library none was given another way than its page, as far as their lines tell).
-    Unless those lines are of a size with the box as given and twice as wide, or as tall, as the box
-    turned: that one was given the right way round. How wide and how tall, not where: a box that is a
-    line off its text, turned, lies beside the line, and the same box as it was given, the wrong way
-    round, across it."""
+    and falls back into now and then: for a whole page, or for some of its blocks). Only when the page's
+    lines say so.
+
+    The page: at least three blocks hold lines of their own with the two axes exchanged and none as given,
+    three times as many blocks hold more of their lines that way as hold fewer, and those gain more than
+    twice the lines the others lose. Gained and lost block by block: a block that holds as many either
+    way says nothing (body text nearly as wide as it is tall lies over most of itself when it is turned,
+    and counted line by line it would outweigh every caption of the page). Then every block is turned but
+    those that hold more of their lines as they were given (answers put together from two passes). One
+    that holds as many either way lies across the page's diagonal, where a box and the same box turned
+    have a corner in common: it goes with the page, as a block without lines does (of the 74 such blocks
+    in the library none was given another way than its page, as far as their lines tell). Unless those
+    lines are of a size with the box as given and twice as wide, or as tall, as the box turned: that one
+    was given the right way round. How wide and how tall, not where: a box that is a line off its text,
+    turned, lies beside the line, and the same box as it was given, the wrong way round, across it.
+
+    Some of its blocks, on a page that does not pass as a whole (as many blocks given one way as the
+    other): at least five blocks hold lines of their own that way and none as given, and the box turned is
+    the size of those lines: none of them wider or taller than it, and one as long as it is, the way a
+    line runs. Then the blocks that hold more of their lines that way, none wider or taller than the box
+    turned, are turned and the others stay as they were given, those nobody read a line of too: there is
+    no telling which way round they are. The size, because a box that is in the wrong place altogether
+    holds lines of its block by accident when it is turned (paragraphs given one and the same band across
+    the page: turned, it is a strip down the page that catches a few of their columns). Of the ten
+    thousand pages of the model that never exchanges the axes, read by their horizontal lines, two have
+    two such blocks and none has three; the pages that are partly turned have six and more."""
     cand = [b for b in blocks if not _drawn(b) and not _whole(b)]
     if len(cand) < 3:
         return set()
 
-    def held(bs):               # {block id: the boxes of its lines that lie in its box}
+    def held(bs):               # {block id: its lines that lie in its box}
         found = match(bs, lines)
-        return {b["id"]: [f["bbox"] for f in found.get(b["id"], [])
+        return {b["id"]: [f for f in found.get(b["id"], [])
                           if b["bbox"][0] - 0.01 <= (f["bbox"][0] + f["bbox"][2]) / 2 <= b["bbox"][2] + 0.01
                           and b["bbox"][1] - 0.01 <= (f["bbox"][1] + f["bbox"][3]) / 2 <= b["bbox"][3] + 0.01]
                 for b in bs}
+
+    def size(fs):               # how wide and how tall these lines are, taken together
+        x0, y0, x1, y1 = zip(*(f["bbox"] for f in fs))
+        return max(x1) - min(x0), max(y1) - min(y0)
     given = held(cand)
     other = held([dict(b, bbox=_turn(b["bbox"])) for b in cand])
     more = {i: len(other[i]) - len(given[i]) for i in given}        # lines in the box turned than as given
     yes, no = sum(n > 0 for n in more.values()), sum(n < 0 for n in more.values())
-    if not (yes >= 3 and yes >= 3 * no and sum(map(len, other.values())) >= 2 * sum(map(len, given.values())) + 3):
-        return set()
+    gain, loss = sum(n for n in more.values() if n > 0), -sum(n for n in more.values() if n < 0)
+    only = [b for b in cand if other[b["id"]] and not given[b["id"]]]       # lines that way and none as given
+    if len(only) >= 3 and yes >= 3 * no and gain >= 2 * loss + 3:           # the page
+        def right(b) -> bool:   # as many either way, and they are of the size of the box as given
+            w, h = size(given[b["id"]] + other[b["id"]])
+            bw, bh = b["bbox"][2] - b["bbox"][0], b["bbox"][3] - b["bbox"][1]
+            return w <= 1.2 * bw and h <= 1.2 * bh and (w > 2 * bh or h > 2 * bw)
+        return {b["id"] for b in cand
+                if more[b["id"]] > 0 or (more[b["id"]] == 0 and not (given[b["id"]] and right(b)))}
 
-    def right(b) -> bool:       # as many either way, and they are of the size of the box as given
-        x0, y0, x1, y1 = zip(*(given[b["id"]] + other[b["id"]]))
-        w, h = max(x1) - min(x0), max(y1) - min(y0)
-        bw, bh = b["bbox"][2] - b["bbox"][0], b["bbox"][3] - b["bbox"][1]
-        return w <= 1.2 * bw and h <= 1.2 * bh and (w > 2 * bh or h > 2 * bw)
-    return {b["id"] for b in cand if more[b["id"]] > 0 or (more[b["id"]] == 0 and not (given[b["id"]] and right(b)))}
+    def fits(b) -> bool:        # the lines its box holds turned are no wider and no taller than it is then
+        w, h = size(other[b["id"]])
+        return w <= 1.2 * (b["bbox"][3] - b["bbox"][1]) + 0.01 and h <= 1.2 * (b["bbox"][2] - b["bbox"][0]) + 0.01
+
+    def long(b) -> bool:        # ... and one of them is as long as it is then, the way the line runs
+        return any(f["bbox"][3] - f["bbox"][1] >= 0.6 * (b["bbox"][2] - b["bbox"][0]) if f["v"]
+                   else f["bbox"][2] - f["bbox"][0] >= 0.6 * (b["bbox"][3] - b["bbox"][1]) for f in other[b["id"]])
+    if sum(fits(b) and long(b) for b in only) < 5:
+        return set()
+    return {b["id"] for b in cand if more[b["id"]] > 0 and fits(b)}         # some of its blocks
 
 
 def _towards(box: list[float], near: list[dict], mine: list[dict], whole: list[dict] = (),
@@ -287,7 +317,8 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
     """-> ({block id: corrected box} for the boxes that move, what was found out about the page)
 
     Five things move a box, each only on evidence that is hard to get by accident:
-    0. the boxes of the page were given with the two axes exchanged: see _turned;
+    0. the boxes of the page, or of some of its blocks, were given with the two axes exchanged: see
+       _turned;
     1. the whole page is stretched from top to bottom: blocks found for sure say so, and say the same, and
        it brings the lines into the boxes (a block whose own lines are where its box was stays there);
     2. lines of the block lie where the box (after 1) is: the box is drawn around them (drawn in only when

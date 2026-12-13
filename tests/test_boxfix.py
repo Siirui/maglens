@@ -256,6 +256,13 @@ def test_a_page_given_with_its_axes_exchanged_is_turned():
     assert boxfix.apply(data, lines(["b0", "b1"]))["turned"] == 0
     assert [b["bbox"] for b in data["blocks"][2:]] == [b["bbox"] for b in before[2:]]
 
+    # three blocks that say so by a line each against one that says the opposite: too little to turn a page
+    data = page()
+    for b in data["blocks"][:4] + data["blocks"][5:]:
+        b["bbox"] = turn(b["bbox"])             # (all but b4)
+    assert boxfix.apply(data, lines(["b0", "b2", "b3", "b4"]))["turned"] == 0
+    assert data["blocks"][5]["bbox"] == turn(TRUE["v1"])
+
 
 def test_a_block_given_the_right_way_round_on_a_turned_page_stays():
     """Answers put together from two passes: the page is turned, one block of it is not."""
@@ -281,7 +288,7 @@ def test_a_block_given_the_right_way_round_on_a_turned_page_stays():
     more += ["高円寺の純喫茶で過ごす日曜日の昼下がり", "井の頭公園のボート乗り場と売店のこと"]
     where += [[0.55, 0.7 + 0.1 * i, 0.95, 0.73 + 0.1 * i] for i in range(2)]
 
-    def made(box, ja, line):                    # -> (how many blocks were turned, where the block is in the end)
+    def made(box, ja, *read):                   # -> (how many blocks were turned, where the block is in the end)
         data = page()
         data["blocks"] += [{"id": f"c{i}", "type": "body", "ja": t, "zh": "译文", "bbox": bb}
                            for i, (t, bb) in enumerate(zip(more, where))]
@@ -289,7 +296,7 @@ def test_a_block_given_the_right_way_round_on_a_turned_page_stays():
             if b["id"] != "b4":
                 b["bbox"] = turn(b["bbox"])
         data["blocks"].append({"id": "d0", "type": "body", "ja": ja, "zh": "译文", "bbox": box})
-        st = boxfix.apply(data, lines() + [{"text": t, "conf": 1.0, "bbox": bb} for t, bb in zip(more, where)] + [line])
+        st = boxfix.apply(data, lines() + [{"text": t, "conf": 1.0, "bbox": bb} for t, bb in zip(more, where)] + list(read))
         return st["turned"], data["blocks"][-1]["bbox"]
     first = {"text": words[:18], "conf": 1.0, "bbox": [0.4, 0.43, 0.6, 0.455]}      # one of its two lines was read
     # given the right way round: it holds the line whole, and turned not half of it. It stays as it is
@@ -306,6 +313,117 @@ def test_a_block_given_the_right_way_round_on_a_turned_page_stays():
     # number and the box turned beside it, which makes the wrong one look the nearer. It goes with the page
     n, box = made([0.962, 0.954, 0.974, 0.977], "028", {"text": "028", "conf": 1.0, "bbox": [0.952, 0.974, 0.98, 0.984]})
     assert n == 11 and max(abs(a - b) for a, b in zip(box, [0.952, 0.974, 0.98, 0.984])) < 0.006
+    # one line of it in the box as it was given (a column as tall as the box) and the other in the box
+    # turned, far from it: the two taken together are of no size with the box as given. It goes with the page
+    col = {"text": words[:18], "conf": 1.0, "bbox": [0.03, 0.58, 0.05, 0.92], "v": 1}
+    row = {"text": words[18:], "conf": 1.0, "bbox": [0.58, 0.03, 0.92, 0.05]}
+    assert made([0.02, 0.56, 0.06, 0.94], words, col, row)[0] == 11
+    assert made([0.02, 0.56, 0.06, 0.94], words, col)[0] == 10      # (with the column alone it stays)
+
+
+def test_body_text_that_holds_its_lines_either_way_round_says_nothing_about_the_page():
+    """Lines gained and lost block by block: a block nearly as wide as it is tall lies over most of itself
+    when it is turned, and has more lines than all the captions of the page together."""
+    turn = lambda bb: [bb[1], bb[0], bb[3], bb[2]]      # noqa: E731
+    body = [f"これは本文の第{n}段落でまだ先へと続いていきます" for n in "一二三四五六七八九十百千"]
+    data = page()
+    data["blocks"].append({"id": "s0", "type": "body", "ja": "".join(body), "zh": "译文", "bbox": [0.56, 0.66, 0.96, 0.96]})
+    for b in data["blocks"]:
+        b["bbox"] = turn(b["bbox"])
+    read = [{"text": t, "conf": 1.0, "bbox": [0.66, 0.67 + 0.023 * i, 0.96, 0.688 + 0.023 * i]} for i, t in enumerate(body)]
+    st = boxfix.apply(data, lines() + read)
+    assert st["turned"] == 7                    # twelve lines in its box either way, four that are only in theirs turned
+    now = {b["id"]: b["bbox"] for b in data["blocks"]}
+    assert all(max(abs(a - b) for a, b in zip(now[i], TRUE[i])) < 0.006 for i in TRUE)
+
+    # ... but blocks like that are no witnesses: three that each hold one line more turned than as given,
+    # and three lines either way, do not make a page that was given the other way round
+    blocks, read = [], []
+    texts = [["春の公園を散歩する人たちの写真", "桜の木の下でお弁当を食べる家族", "川沿いの道を自転車で走る少年", "ベンチで本を読む老人の横顔"],
+             ["夏の海辺に並ぶ色とりどりのパラソル", "かき氷を手にした子どもたちの笑顔", "夕暮れの浜辺で花火をする若者", "灯台へ続く坂道に咲く向日葵"],
+             ["秋の山小屋で飲む温かい珈琲の湯気", "紅葉した谷を渡る吊り橋の眺め", "焚き火を囲んで語り合う登山仲間", "朝霧の中に浮かぶ遠くの稜線"]]
+    for i, words in enumerate(texts):
+        d = 0.02 * i
+        blocks.append({"id": f"q{i}", "type": "body", "ja": "".join(words), "zh": "译文",
+                       "bbox": [0.1 + d, 0.05 + d, 0.5 + d, 0.45 + d]})
+        read += [{"text": t, "conf": 1.0, "bbox": [0.15 + d, y + d, 0.4 + d, y + d + 0.02]}
+                 for t, y in zip(words, (0.15, 0.25, 0.35, 0.475))]     # the last one under the box, in it when turned
+    data = {"blocks": blocks, "meta": {"usage": []}}
+    assert boxfix.apply(data, read)["turned"] == 0
+
+
+def test_some_blocks_of_a_page_given_with_their_axes_exchanged_are_turned():
+    """The model falls into the other order for part of a page: as many blocks given one way as the other."""
+    turn = lambda bb: [bb[1], bb[0], bb[3], bb[2]]      # noqa: E731
+    first = ["渋谷の古本屋で見つけた雑誌の話です", "代々木公園のフリーマーケット情報", "三軒茶屋の小さな映画館について書く",
+             "高円寺の純喫茶で過ごす日曜日の午後", "井の頭公園のボート乗り場と売店の話"]
+    second = ["表紙の色あせた七〇年代の号だった", "毎月第二土曜の朝から開かれている", "二本立てで千円という値段がうれしい",
+              "ナポリタンとクリームソーダを頼む", "白鳥の形をした舟がいちばん人気だ"]
+    where = [[0.55, 0.1 + 0.12 * i, 0.95, 0.16 + 0.12 * i] for i in range(5)]
+    line = lambda text, bb, **kw: {"text": text, "conf": 1.0, "bbox": bb, **kw}     # noqa: E731
+
+    def made(n, *more, base=("b0", "b1", "b2", "b3", "b4"), whole=False):
+        # n captions of two lines given the other way round on a page that is right (the helper read the
+        # first line of each; `whole`: both), and these (block, the lines of it that were read); `base`:
+        # the blocks of the page itself that were read
+        data = page()
+        data["blocks"] += [{"id": f"e{i}", "type": "caption", "ja": first[i] + second[i], "zh": "译文", "bbox": turn(where[i])}
+                           for i in range(n)] + [dict(b) for b, _ in more]
+        read = [line(first[i], where[i][:3] + [where[i][1] + 0.028]) for i in range(n)]
+        read += [line(second[i], [where[i][0], where[i][1] + 0.032, where[i][2], where[i][3]]) for i in range(n if whole else 0)]
+        st = boxfix.apply(data, lines(base) + read + [ln for _, lns in more for ln in lns])
+        return st["turned"], {b["id"]: b["bbox"] for b in data["blocks"]}
+    n, now = made(5)
+    assert n == 5                               # the five, and nothing else:
+    assert all(max(abs(a - b) for a, b in zip(now[f"e{i}"], where[i])) < 0.006 for i in range(5))
+    assert all(max(abs(a - b) for a, b in zip(now[i], TRUE[i])) < 0.006 for i in TRUE if i != "v1")
+    assert now["v1"] == TRUE["v1"]              # one nobody read a line of stays as it was given
+    # four are too few to go by (half read, they are not found for sure either: they stay as they are)
+    n, now = made(4)
+    assert n == 0 and all(now[f"e{i}"] == turn(where[i]) for i in range(4))
+    # By blocks, not by lines: ten lines that way against two the other are not a page given that way
+    # when the blocks are five against two. Those five are turned, and no more
+    n, now = made(5, base=("b0", "b2"), whole=True)
+    assert n == 5 and now["v1"] == TRUE["v1"] and max(abs(a - b) for a, b in zip(now["b1"], TRUE["b1"])) < 1e-9
+
+    # A box in the wrong place holds a line of its block by accident when it is turned. Such a block is no
+    # witness, whether the line is wider than the box turned ...
+    words = "欄外に置かれた長い注意書きの一行です"
+    wide = ({"id": "w0", "type": "caption", "ja": words, "zh": "译文", "bbox": [0.86, 0.3, 0.89, 0.5]},
+            [line(words, [0.15, 0.865, 0.65, 0.885])])
+    assert made(4, wide)[0] == 0
+    assert made(5, wide)[0] == 5                # ... and it is not turned with the others
+    # ... or the box turned is far bigger than the line
+    words = "ページ下の広告欄にある短いコピー"
+    loose = ({"id": "g0", "type": "caption", "ja": words, "zh": "译文", "bbox": [0.84, 0.1, 0.99, 0.9]},
+             [line(words, [0.2, 0.9, 0.5, 0.92])])
+    assert made(4, loose)[0] == 0
+    assert made(5, loose)[0] == 6               # (turned with the others: its line is in the box that way, and fits)
+    # ... or it is a column that runs across the box turned
+    words = "余白に縦書きで入った撮影者の名前と日付"
+    across = ({"id": "k0", "type": "credit", "ja": words, "zh": "译文", "bbox": [0.9, 0.1, 0.93, 0.5]},
+              [line(words, [0.29, 0.83, 0.31, 1.0], v=1)])
+    assert made(4, across)[0] == 0
+    # One that holds a line as it was given too (the first of its two, where the two boxes cross) and more
+    # of them turned is turned with the others
+    words = ["対角線の近くにある見出しの一行目", "その短い二行目"]
+    both = ({"id": "h0", "type": "heading", "ja": "".join(words), "zh": "译文", "bbox": turn([0.6, 0.7, 0.9, 0.76])},
+            [line(words[0], [0.6, 0.7, 0.9, 0.728]), line(words[1], [0.6, 0.732, 0.72, 0.76])])
+    n, now = made(5, both)
+    assert n == 6 and max(abs(a - b) for a, b in zip(now["h0"], [0.6, 0.7, 0.9, 0.76])) < 0.006
+    assert made(4, both)[0] == 0                # ... and is no witness
+
+    # Columns of vertical text: as long as the box turned is tall
+    told = ["神保町の古書店街を歩いた日の記録", "鎌倉の海辺で読んだ文庫本の感想", "吉祥寺の雑貨店で買った器のこと",
+            "上野の美術館で見た展覧会の話", "浅草の老舗で食べた天丼の思い出"]
+    tall = [[0.55 + 0.08 * i, 0.1, 0.59 + 0.08 * i, 0.5] for i in range(5)]
+    data = page()
+    data["blocks"] += [{"id": f"t{i}", "type": "body", "ja": told[i] + second[i], "zh": "译文", "bbox": turn(tall[i])}
+                       for i in range(5)]
+    st = boxfix.apply(data, lines() + [line(told[i], [tall[i][0] + 0.005, 0.1, tall[i][0] + 0.025, 0.5], v=1) for i in range(5)])
+    now = {b["id"]: b["bbox"] for b in data["blocks"]}
+    assert st["turned"] == 5 and all(max(abs(a - b) for a, b in zip(now[f"t{i}"], tall[i])) < 0.006 for i in range(5))
+    assert now["v1"] == TRUE["v1"]
 
 
 def test_a_block_far_from_its_box_is_known_by_two_lines_or_by_its_size():
