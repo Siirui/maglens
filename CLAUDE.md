@@ -24,7 +24,8 @@ maglens/            后端（FastAPI，Python ≥ 3.11）
   library.py        扫描杂志目录，按文件内容识别同一本杂志
   render.py         PDF → PNG
   publish.py        导出部署包 dist/（WebP 三档 360/1600/2400 + 精简库）
-  boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）
+  boxfix.py         用本机文字识别校正文字框位置（离线、不调用模型、只能在 Mac 上跑；ocr.swift 是它的辅助程序）；改规则要升 VERSION，下次导出会把全库重算一遍
+  vertical.py       读竖排文字给 boxfix 用：在页面图上找出一栏一栏的字，一栏一栏交给同一个辅助程序读；离线、不调用模型，需要 numpy（只在本机）
   reflow.py         把换栏时被切断的段落接回去（cli_runner --reflow 问模型，这里校验并写进页面）
   tags.py           每期的中文主题和标签（固定词表），书架左边按主题找杂志；cli_runner --tags 用 claude -p 离线生成，服务器只读
   wardrobe.py       电影衣橱：导入手绘工作区（~/Projects/maglens-hand-drawn）做好的一期：电影简介、人物、海报和剧照（各自带圆点）、每个角色几套造型；服务器只读（流程见那边的 PIPELINE.md）；撤下一期用 `withdraw <期>`
@@ -46,7 +47,7 @@ python -m pyflakes maglens tests run.py    # 必须无警告
 python run.py --manual                     # 本机只读预览 → http://127.0.0.1:8765/
 python run.py --mock --dir <测试目录>       # 只用 PDF 文字层调界面
 python tests/make_sample.py x.pdf          # 生成 3 页测试杂志
-python -m maglens.boxfix                   # 校正新翻页面的文字框（导出时也会自动做）
+python -m maglens.boxfix                   # 校正文字框（新翻的页导出时也会自动做）；旧页的竖排只有这样手动跑才会读，全库第一次要几个小时，可以中断接着跑
 python -m maglens.cli_runner --reflow && python -m maglens.reflow   # 旧数据里被切断的段落：先问模型，再写进页面（新翻的页自动做）
 python -m maglens.spreads                  # 找跨页（导出时也会自动做；--redo 重找）
 python -m maglens.cli_runner --tags        # 给还没有主题和标签的期补上（新翻完的期自动做）；python -m maglens.tags 查看、--set 手改

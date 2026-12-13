@@ -43,6 +43,10 @@ def test_a_stretched_page_is_put_back():
     assert st["y"]["applied"] and abs(st["y"]["a"] - 0.9) < 0.005
     assert off(data) < 0.006                    # the vertical block too, which no line was found for
     assert data["meta"]["boxfix"] == boxfix.VERSION and len(data["meta"]["bbox_model"]) == 6
+    data = page(0.8)                            # a quarter too far up: pages are off by as much as that
+    st = boxfix.apply(data, lines())
+    assert st["y"]["applied"] and abs(st["y"]["a"] - 1.25) < 0.01 and off(data) < 0.006
+    assert not boxfix.apply(page(0.6), lines())["y"]["applied"]     # ... and not by more
 
 
 def test_a_page_that_is_right_keeps_its_boxes():
@@ -198,6 +202,176 @@ def test_a_short_last_line_stays_in_the_box():
     column = {"text": "縦", "conf": 0.3, "bbox": [0.3, 0.12, 0.32, 0.6]}         # reaches in from elsewhere
     boxfix.apply(data, lines() + [widow, column])
     assert 0.165 <= data["blocks"][0]["bbox"][3] < 0.2
+
+
+def test_a_page_given_with_its_axes_exchanged_is_turned():
+    turn = lambda bb: [bb[1], bb[0], bb[3], bb[2]]      # noqa: E731
+    data = page()
+    for b in data["blocks"]:
+        b["bbox"] = turn(b["bbox"])             # [y0, x0, y1, x1]: the order one of the models is used to
+    model = copy.deepcopy(data)
+    st = boxfix.apply(data, lines())
+    assert st["turned"] == 6 and off(data) < 0.006      # the vertical block too, which no line was found for
+    assert boxfix.restore(data) and data == model       # what the model gave is kept as it gave it
+
+    # one block whose lines happen to fit the other way round does not turn a page that is right
+    data = page()
+    data["blocks"][2]["bbox"] = turn(data["blocks"][2]["bbox"])
+    st = boxfix.apply(data, lines())
+    assert st["turned"] == 0 and off(data) < 0.006      # (found word for word, it goes to its own place)
+
+    # a page with nothing to tell by stays as it is
+    data = page()
+    for b in data["blocks"]:
+        b["bbox"] = turn(b["bbox"])
+    before = copy.deepcopy(data["blocks"])
+    assert boxfix.apply(data, lines(["b0", "b1"]))["turned"] == 0
+    assert [b["bbox"] for b in data["blocks"][2:]] == [b["bbox"] for b in before[2:]]
+
+
+def test_a_block_given_the_right_way_round_on_a_turned_page_stays():
+    """Answers put together from two passes: the page is turned, one block of it is not."""
+    turn = lambda bb: [bb[1], bb[0], bb[3], bb[2]]      # noqa: E731
+    more = ["渋谷の古本屋で見つけた雑誌の話", "代々木公園のフリーマーケット情報", "三軒茶屋の小さな映画館について"]
+    where = [[0.55, 0.1 + 0.1 * i, 0.95, 0.13 + 0.1 * i] for i in range(3)]
+    data = page()
+    data["blocks"] += [{"id": f"c{i}", "type": "body", "ja": t, "zh": "译文", "bbox": bb}
+                       for i, (t, bb) in enumerate(zip(more, where))]
+    for b in data["blocks"]:
+        if b["id"] != "b4":
+            b["bbox"] = turn(b["bbox"])
+    st = boxfix.apply(data, lines() + [{"text": t, "conf": 1.0, "bbox": bb} for t, bb in zip(more, where)])
+    assert st["turned"] == 8                    # all but b4
+    now = {b["id"]: b["bbox"] for b in data["blocks"]}
+    assert max(abs(a - b) for a, b in zip(now["b4"], TRUE["b4"])) < 0.006
+    assert all(max(abs(a - b) for a, b in zip(now[f"c{i}"], where[i])) < 0.006 for i in range(3))
+    assert now["v1"] == TRUE["v1"]
+
+
+def test_a_long_line_far_from_the_box_is_still_the_blocks_own():
+    data = page()
+    data["blocks"][2]["bbox"] = [0.55, 0.75, 0.95, 0.78]        # nowhere near its text
+    got = boxfix.match(data["blocks"], lines())
+    assert got["b2"][0]["sure"]
+    boxfix.apply(data, lines())
+    assert off(data) < 0.006
+    # ... a short one is not: the same few letters are somewhere else on a page often enough
+    data = page()
+    data["blocks"][2].update(ja="映画館", bbox=[0.55, 0.75, 0.95, 0.78])
+    short = {"text": "映画館", "conf": 1.0, "bbox": [0.1, 0.44, 0.2, 0.47]}
+    assert "b2" not in boxfix.match(data["blocks"], lines(["b0", "b1", "b3", "b4"]) + [short])
+
+
+def _four_lines():
+    words = "下北沢の古着屋をめぐる午後にちょうどいい喫茶店の話を聞いたあとで映画を一本だけ観る"
+    rows = [{"text": words[i:i + 10], "conf": 1.0, "bbox": [0.1, 0.5 + 0.015 * (i // 10), 0.4, 0.51 + 0.015 * (i // 10)]}
+            for i in range(0, len(words), 10)]
+    return words, rows
+
+
+def test_a_box_grows_towards_the_lines_that_were_read():
+    """Too little of the block was read to draw its box around the lines: the box is made bigger, the least
+    that takes them in (the lines that were not read are as likely where it was as anywhere)."""
+    words, rows = _four_lines()
+    blk = {"id": "b0", "type": "body", "ja": words, "zh": "译文", "bbox": [0.1, 0.53, 0.4, 0.59]}   # two lines low
+    data = {"blocks": [copy.deepcopy(blk)]}
+    boxfix.apply(data, rows[:2])                # the first two of its four lines; the second is at the box
+    assert data["blocks"][0]["bbox"] == [0.1, 0.497, 0.4, 0.59]
+    # along the lines it is as wide as they are: that is how wide the block is
+    data = {"blocks": [{**blk, "bbox": [0.25, 0.53, 0.45, 0.59]}]}
+    boxfix.apply(data, rows[:2])
+    assert data["blocks"][0]["bbox"] == [0.096, 0.497, 0.404, 0.59]
+    # lines that are in the box already change nothing
+    data = {"blocks": [{**blk, "bbox": [0.1, 0.49, 0.4, 0.56]}]}
+    boxfix.apply(data, rows[1:3])
+    assert data["blocks"][0]["bbox"] == [0.1, 0.49, 0.4, 0.56] and "bbox_model" not in data["meta"]
+
+
+def test_a_box_ends_where_another_blocks_lines_begin():
+    """... as far as another block's lines: a block is in one piece."""
+    words, rows = _four_lines()
+    blk = {"id": "b0", "type": "body", "ja": words, "zh": "译文", "bbox": [0.1, 0.53, 0.4, 0.59]}
+    other = {"id": "b1", "type": "caption", "ja": "三軒茶屋の小さな映画館について", "zh": "译文", "bbox": [0.1, 0.57, 0.4, 0.59]}
+    theirs = {"text": other["ja"], "conf": 1.0, "bbox": [0.1, 0.575, 0.4, 0.585]}       # in the lower part of b0's box
+    data = {"blocks": [copy.deepcopy(blk), copy.deepcopy(other)]}
+    boxfix.apply(data, rows[:2] + [theirs])
+    assert data["blocks"][0]["bbox"] == [0.1, 0.497, 0.4, 0.573]        # its other two lines are in it still
+    assert data["blocks"][1]["bbox"] == [0.096, 0.572, 0.404, 0.588]
+
+
+def test_a_box_far_from_its_lines_is_moved_to_them():
+    """Lines further from the box than it is tall: it was in the wrong place, and is not stretched all the way."""
+    words, rows = _four_lines()
+    data = {"blocks": [{"id": "b0", "type": "body", "ja": words, "zh": "译文", "bbox": [0.1, 0.62, 0.4, 0.68]}]}
+    boxfix.apply(data, rows[:2])
+    assert data["blocks"][0]["bbox"] == [0.1, 0.497, 0.4, 0.557]
+
+
+def test_lines_that_cannot_be_the_blocks_do_not_keep_its_box_big():
+    """Read from beginning to end, a block's box is drawn around its lines: nobody's lines that happen to lie
+    in the box are its own only as far as there is text of it left over (two letters at the end of a paragraph)."""
+    data = page()
+    data["blocks"][0]["bbox"] = [0.1, 0.1, 0.5, 0.25]                   # far taller than its one line
+    stray = {"text": "だれのものでもない一行がここにある", "conf": 1.0, "bbox": [0.1, 0.2, 0.45, 0.22]}
+    boxfix.apply(data, lines() + [stray])
+    assert data["blocks"][0]["bbox"] == [0.096, 0.097, 0.504, 0.133]
+
+
+def _columns(text, x1, y0, y1, n=3, pitch=0.02):
+    """`text` set in `n` columns from `x1` leftwards, as maglens.vertical reads them."""
+    per = -(-len(text) // n)
+    return [{"text": text[i * per:(i + 1) * per], "conf": 1.0, "v": 1,
+             "bbox": [round(x1 - pitch * i - 0.012, 4), y0, round(x1 - pitch * i, 4), y1]} for i in range(n)]
+
+
+TIERS = ["朝の散歩で見つけた小さなパン屋の話をしようと思う", "古い映画館の二階にある喫茶室でコーヒーを飲んだ",
+         "川沿いの道を自転車で走ると気持ちのいい季節になった", "商店街の外れにある古本屋で昔の雑誌を三冊買った"]
+
+
+def test_a_page_of_vertical_text_that_is_off_is_put_back():
+    true = [[0.3, 0.1 + 0.2 * i, 0.9, 0.25 + 0.2 * i] for i in range(4)]         # four tiers, one block in each
+    data = {"blocks": [{"id": f"t{i}", "type": "body", "ja": t, "zh": "译文",
+                        "bbox": [bb[0], round(bb[1] / 0.9, 4), bb[2], round(bb[3] / 0.9, 4)]}
+                       for i, (t, bb) in enumerate(zip(TIERS, true))]
+            + [{"id": "c0", "type": "caption", "ja": "読めなかった手書きの説明", "zh": "译文", "bbox": [0.05, 0.5, 0.2, 0.6]}]}
+    read = [ln for t, bb in zip(TIERS, true) for ln in _columns(t, 0.9, bb[1], bb[3])]
+    st = boxfix.apply(data, read)
+    assert st["y"]["applied"] and abs(st["y"]["a"] - 0.9) < 0.005
+    now = {b["id"]: b["bbox"] for b in data["blocks"]}
+    assert all(abs(now[f"t{i}"][1] - true[i][1]) < 0.006 and abs(now[f"t{i}"][3] - true[i][3]) < 0.006 for i in range(4))
+    assert now["c0"] == [0.05, 0.45, 0.2, 0.54]         # nothing was read of it: by as much as the page is off
+
+
+def test_vertical_boxes_taller_than_their_columns_are_not_a_page_that_is_off():
+    """By their middles, three boxes that reach too far down would say what two blocks that really are too low
+    say, and the title would go up with them."""
+    true = [[0.2 + 0.25 * i, 0.3, 0.3 + 0.25 * i, 0.66] for i in range(3)]
+    blocks = [{"id": f"t{i}", "type": "body", "ja": t, "zh": "译文", "bbox": [bb[0], bb[1], bb[2], bb[3] + 0.08]}
+              for i, (t, bb) in enumerate(zip(TIERS, true))]
+    low = {"b0": [0.1, 0.14, 0.5, 0.17], "b4": [0.1, 0.82, 0.5, 0.85]}                # each 0.04 under its text
+    blocks += [{"id": i, "type": "body", "ja": HEADS[int(i[1])], "zh": "译文", "bbox": bb} for i, bb in low.items()]
+    blocks.append({"id": "h0", "type": "title", "ja": "大きな見出し", "zh": "译文", "bbox": [0.1, 0.03, 0.9, 0.08]})
+    data = {"blocks": blocks}
+    read = [ln for t, bb in zip(TIERS, true) for ln in _columns(t, bb[2], bb[1], bb[3])]
+    read += [{"text": HEADS[int(i[1])], "conf": 1.0, "bbox": [bb[0], bb[1] - 0.04, bb[2], bb[3] - 0.04]} for i, bb in low.items()]
+    st = boxfix.apply(data, read)
+    assert not st["y"]["applied"]
+    now = {b["id"]: b["bbox"] for b in data["blocks"]}
+    assert now["h0"] == [0.1, 0.03, 0.9, 0.08]
+    assert all(abs(now[f"t{i}"][1] - 0.3) < 0.006 and abs(now[f"t{i}"][3] - 0.66) < 0.006 for i in range(3))
+    assert all(abs(now[i][1] - (bb[1] - 0.04)) < 0.006 for i, bb in low.items())     # each found by its own line
+
+
+def test_one_short_line_away_from_the_box_moves_nothing():
+    words, rows = _four_lines()
+    blk = {"id": "b0", "type": "body", "ja": words, "zh": "译文", "bbox": [0.1, 0.56, 0.4, 0.62]}
+    data = {"blocks": [copy.deepcopy(blk)]}
+    boxfix.apply(data, [{**rows[0], "text": words[:5], "bbox": [0.1, 0.5, 0.25, 0.51]}])
+    assert data["blocks"][0]["bbox"] == blk["bbox"]
+    # nor do the block's words in two places far apart (a pull quote): no one box of that size holds both
+    data = {"blocks": [copy.deepcopy(blk)]}
+    boxfix.apply(data, [rows[0], {**rows[1], "bbox": [0.1, 0.9, 0.4, 0.91]}])
+    assert data["blocks"][0]["bbox"] == blk["bbox"]
 
 
 def test_an_id_that_is_a_number_comes_back_from_the_store():
