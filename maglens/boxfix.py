@@ -40,6 +40,7 @@ from .store import Store
 
 VERSION = 2                     # of the rules below; pages checked with another version are checked again
 OFF = "off"                     # meta["boxfix"] of a page whose model boxes were put back on purpose
+TALL = "boxfix_tall"            # meta[TALL]: the page was checked by its vertical lines too (see run)
 SOURCE = Path(__file__).with_name("ocr.swift")
 OCR_WIDTH = 2400                # the page image the lines are read from (the largest one published)
 
@@ -58,11 +59,15 @@ def grams(s: str) -> set[str]:
 def match(blocks: list[dict], lines: list[dict]) -> dict[str, list[dict]]:
     """Recognised lines given to the block they are part of, by their text -> {block id: [{"bbox", "text",
     "sure", "v"}]}. `sure`: the line reads like that block and like nothing else on the page; `v`: it is a
-    column of vertical text (read by maglens.vertical)."""
+    column of vertical text (one that maglens.vertical read, or one standing by itself, which the helper
+    reads with the rest of the page: three letters or more in a box that is taller than it is wide)."""
     nb = [(b, norm(b.get("ja", ""))) for b in blocks]
     nb = [(b, jb, grams(jb)) for b, jb in nb if jb]
     texts = [norm(ln.get("text", "")) for ln in lines]
     out: dict[str, list[dict]] = {}
+
+    def gap(box, at) -> float:  # how far a line lies from a box (0: in it, or touching it)
+        return max(0, box[0] - at[2], at[0] - box[2]) + max(0, box[1] - at[3], at[1] - box[3])
     for ln, t in zip(lines, texts):
         if len(t) < 3 or not _is_box(ln.get("bbox")):
             continue
@@ -73,11 +78,10 @@ def match(blocks: list[dict], lines: list[dict]) -> dict[str, list[dict]]:
         # its own. Not a long line that reads like that block and like no other: it is that block's wherever
         # it lies (the paragraphs of a page of vertical text can be a fifth of the page from their boxes).
         only = len(t) >= 8 and sum(raw >= 0.5 for raw, _ in raws) == 1
-        scored = []             # (how well it fits a block that is near, how well it fits it at all, block)
+        scored = []             # (how well it fits a block that is near, how well it fits it at all, block, far)
         for raw, b in raws:
-            bx0, by0, bx1, by1 = b["bbox"]
-            far = max(0, bx0 - lx1, lx0 - bx1) + max(0, by0 - ly1, ly0 - by1) > 0.15
-            scored.append((raw * 0.5 if far and not (only and raw >= 0.8) else raw, raw, b))
+            far = gap(b["bbox"], ln["bbox"]) > 0.15
+            scored.append((raw * 0.5 if far and not (only and raw >= 0.8) else raw, raw, b, far))
         scored.sort(key=lambda v: -v[0])
         if not scored or scored[0][0] < 0.55 or (len(scored) > 1 and scored[0][0] - scored[1][0] < 0.15):
             continue            # no block it reads like, or more than one it could be
@@ -86,18 +90,47 @@ def match(blocks: list[dict], lines: list[dict]) -> dict[str, list[dict]]:
             continue            # far bigger than the block's box, and not its text alone: two passages read as
                                 # one line (a line of its own text that is bigger says the box was too small)
         sure = (scored[0][1] >= 0.8 and len(t) >= 4 and texts.count(t) == 1
-                and all(raw < 0.5 for _, raw, _ in scored[1:]))
+                and all(raw < 0.5 for _, raw, _, _ in scored[1:]))
         out.setdefault(scored[0][2]["id"], []).append({"bbox": ln["bbox"], "text": t, "sure": sure,
-                                                       "v": bool(ln.get("v"))})
+                                                       "v": bool(ln.get("v")) or ly1 - ly0 > 1.5 * (lx1 - lx0),
+                                                       "far": scored[0][3]})
+    # A block that is known by one line only, far from its box, may not be there: words are printed twice
+    # (a headline in letters the helper cannot read, and again, small, at the head of the page; a sentence
+    # of the text, and again under a picture). Two lines that are the block's alone are a paragraph, which
+    # nobody prints twice. One line is the block's when its box says so: as long as the line, or as tall,
+    # and beginning where it does (one of its two measures was given wrong; a copy in other letters is not
+    # that size), or holding the line once its two axes are exchanged (see _turned). Or when the page does:
+    # three other blocks that are not where their boxes are, so that the boxes of this page say little,
+    # and a line that can only be this block's is all there is to go by.
+    boxes = {b["id"]: b["bbox"] for b, _, _ in nb}
+
+    def own(i) -> bool:
+        (lx0, ly0, lx1, ly1), box = out[i][0]["bbox"], boxes[i]
+        off = [abs(a - b) for a, b in zip(out[i][0]["bbox"], box)]
+        tx0, ty0, tx1, ty1 = _turn(box)
+        return (max(off[0], off[2]) <= 0.015 or max(off[1], off[3]) <= 0.015
+                or (tx0 - 0.01 <= (lx0 + lx1) / 2 <= tx1 + 0.01 and ty0 - 0.01 <= (ly0 + ly1) / 2 <= ty1 + 0.01))
+    lone = [i for i, fs in out.items() if len(fs) == 1 and fs[0]["far"] and not own(i)]
+    astray = sum(i not in lone and all(gap(boxes[i], f["bbox"]) > 0.03 for f in fs) for i, fs in out.items())
+    for i in lone if astray < 3 else []:
+        del out[i]
     return out
 
 
 def _spare(lines: list[dict], found: dict[str, list[dict]]) -> list[dict]:
     """The lines that were given to no block: too short to tell (the last two letters of a paragraph), or
-    reading like more than one. -> [{"bbox", "n": how many letters}]"""
+    reading like more than one. -> [{"bbox", "n": how many letters, "blank": a column that was seen and
+    not read (maglens.vertical says about how many letters it holds)}]"""
     taken = {tuple(f["bbox"]) for fs in found.values() for f in fs}
-    return [{"bbox": ln["bbox"], "n": len(norm(ln["text"])) if isinstance(ln.get("text"), str) else 0}
-            for ln in lines if _is_box(ln.get("bbox")) and tuple(ln["bbox"]) not in taken]
+    out = []
+    for ln in lines:
+        if not _is_box(ln.get("bbox")) or tuple(ln["bbox"]) in taken:
+            continue
+        text = norm(ln["text"]) if isinstance(ln.get("text"), str) else ""
+        blank = not text and bool(ln.get("v"))
+        n = ln.get("n") if blank else len(text)
+        out.append({"bbox": ln["bbox"], "n": n if isinstance(n, int) and not isinstance(n, bool) else 0, "blank": blank})
+    return out
 
 
 def _is_box(v) -> bool:
@@ -267,20 +300,23 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
     # its top and its bottom, each for itself: a block is as tall as its columns however many of them were
     # read, and a box that is simply taller than its text (half a shift, by its middle) then gives one that
     # is in place and one that is not, where a page that is off gives two that are off alike.
-    pts = []
+    pts, kinds = [], []
     for b in blocks:
         if b["id"] in sure and not drawn(b) and not whole(b):
             u, columns = sure[b["id"]][0], sure[b["id"]][3]
             pts += [(b["bbox"][1], u[1]), (b["bbox"][3], u[3])] if columns else [(mid(b["bbox"]), mid(u))]
+            kinds += ["top", "bottom"] if columns else ["middle"]
     a, c = _fit(pts) if pts else (1.0, 0.0)
     before = statistics.median(abs(t - m) for m, t in pts) if pts else 0.0
     left = [abs(t - (a * m + c)) for m, t in pts]
     after = statistics.median(left) if left else 0.0
     # Under 1% of the page nobody sees it. And the blocks have to agree, or it is not the page that is off:
-    # most of them roughly, and at least two that are well apart on the page closely.
-    close = [m for (m, _), v in zip(pts, left) if v < 0.006]
-    agree = (len(close) >= 2 and max(close) - min(close) >= 0.2
-             and sum(v < 0.012 for v in left) >= 0.6 * len(left))
+    # most of them roughly, and at least two that are well apart on the page closely. Two of a kind: the
+    # top and the bottom of columns that stand side by side are well apart and say nothing (boxes a little
+    # taller than their text at both ends fit a page that is squeezed exactly); the tops of two tiers do.
+    close = [(k, m) for (m, _), k, v in zip(pts, kinds, left) if v < 0.006]
+    apart = any(max(ms) - min(ms) >= 0.2 for ms in ([m for k, m in close if k == kind] for kind in set(kinds)) if ms)
+    agree = apart and sum(v < 0.012 for v in left) >= 0.6 * len(left)
     # (pages come out stretched by as much as a quarter; beyond 0.7 and 1.3 it is something else)
     ok = bool(agree and before > 0.01 and after < 0.5 * before and 0.7 < a < 1.3)
 
@@ -341,10 +377,16 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
         if tight is None and here >= 0.8:                       # 2.
             # nobody's lines that lie wholly in the box are its own too (not one that only reaches into it:
             # a neighbouring column read as one tall line; not when the box is the whole page; and not one
-            # that holds more letters than there are left of the block's text that were not read)
+            # that holds more letters than there are left of the block's text that were not read). A
+            # column that was seen and not read only right beside columns of its own: the letter or two
+            # a paragraph ends in, which are too few to be read (those of the paragraph before it, which
+            # a box that is too wide holds too, stand beside that one's columns).
             room = len(norm(blk.get("ja", ""))) * (1 - _cover(near, blk, each=True)) + 3
+            beside = lambda bb: any(                                                    # noqa: E731
+                f["v"] and max(bb[0] - f["bbox"][2], f["bbox"][0] - bb[2]) <= 1.5 * (bb[2] - bb[0])
+                and min(bb[3], f["bbox"][3]) > max(bb[1], f["bbox"][1]) for f in near)
             inside = [] if whole(blk) else [
-                sp for sp in spare if sp["n"] <= room
+                sp for sp in spare if sp["n"] <= room and (not sp["blank"] or beside(sp["bbox"]))
                 and want[0] - 0.005 <= sp["bbox"][0] and sp["bbox"][2] <= want[2] + 0.005
                 and want[1] - 0.005 <= sp["bbox"][1] and sp["bbox"][3] <= want[3] + 0.005]
             tight = _union(near + inside)
@@ -364,14 +406,16 @@ def restore(data: dict) -> bool:
     meta = data.get("meta") or {}
     model = meta.pop("bbox_model", None) or {}
     meta.pop("boxfix", None)
+    meta.pop(TALL, None)
     for b in data.get("blocks") or []:
         if isinstance(b, dict) and str(b.get("id")) in model:
             b["bbox"] = model[str(b["id"])]
     return bool(model)
 
 
-def apply(data: dict, lines: list[dict]) -> dict:
+def apply(data: dict, lines: list[dict], tall: bool = False) -> dict:
     """Correct the boxes of one page in place, from the model's own boxes whatever was done to them before.
+    `tall`: the page's vertical lines are among `lines` (it has been read for them, whether it has any).
     -> what was found out about the page (see fix_boxes)"""
     restore(data)
     blocks = [b for b in data.get("blocks") or [] if isinstance(b, dict)]
@@ -388,6 +432,8 @@ def apply(data: dict, lines: list[dict]) -> dict:
     fixed, stats = fix_boxes(cut + [b for b in blocks if of[str(b.get("id"))] is None] if cut else blocks, lines)
     fixed = {str(k): v for k, v in fixed.items()}                                       # (as JSON keeps keys)
     meta["boxfix"] = VERSION
+    if tall:
+        meta[TALL] = 1
     moved = [b for b in blocks if (of.get(str(b.get("id"))) or str(b.get("id"))) in fixed]
     if moved:
         meta["bbox_model"] = {str(b["id"]): b["bbox"] for b in moved}
@@ -445,14 +491,19 @@ def lines_file(data_dir: Path, mag_id: str, tall: bool = False) -> Path:
     return data_dir / "ocr" / f"{'vert' if tall else 'ocr'}_{mag_id}.jsonl"
 
 
-def cached_lines(cache: Path) -> dict[int, list[dict]]:
+def cached_lines(cache: Path, at: dict | None = None) -> dict[int, list[dict]]:
+    """The lines written down for each page. `at`: {page: when it was translated}, for lines that are good
+    for one translation of a page only (the vertical ones: maglens.vertical keeps a column where it reads
+    as words of the page, as the model read it then): those written down for another are left out."""
     out: dict[int, list[dict]] = {}
     if cache.exists():      # (errors: a record cut off in the middle of a character is one bad line, not a bad file)
         for line in cache.read_text(encoding="utf-8", errors="replace").split("\n"):
             try:
                 r = json.loads(line)
-                out[int(r["page"]) if "page" in r else int(Path(r["path"]).name[:4])] = r["lines"]
-            except (ValueError, KeyError, TypeError):
+                page = int(r["page"]) if "page" in r else int(Path(r["path"]).name[:4])
+                if at is None or (page in at and r.get("at") == at[page]):
+                    out[page] = r["lines"]
+            except (ValueError, KeyError, TypeError, AttributeError):
                 continue        # a line cut off by an interrupted run
     return out
 
@@ -589,6 +640,12 @@ def _known(blocks) -> object:
     return known
 
 
+def _tall(data: dict) -> bool:
+    """Whether the page's boxes were worked out with its vertical lines."""
+    meta = data.get("meta")
+    return bool(meta.get(TALL)) if isinstance(meta, dict) else False
+
+
 def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: bool = True, redo: bool = False,
         say=None, tall: str = "new") -> int | None:
     """Correct the boxes of every finished page of `mags` that has not been checked with these rules.
@@ -598,26 +655,30 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
     numpy): "new", pages that have never been checked (what an export does for a new issue); "all", every
     page whose vertical text has not been read yet, checked before or not (run by hand: hours for a library
     the first time, and it goes on where it stopped); "", none. Vertical lines read before are used
-    whichever it is."""
+    whichever it is: a page checked without them is checked again once they are there (meta[TALL] says
+    which it was), so a run that was stopped between reading a page and correcting it loses nothing.
+    A page whose vertical text was to be read now and could not be is left as it is, for the next run."""
     exe = helper(data_dir, build)
     if exe is None:
         return None
-    try:
-        from . import vertical          # numpy: on the machine that translates and exports
-    except ImportError:
-        vertical = None
-    if not tall:
-        vertical = None
+    vertical = None
+    if tall:
+        try:
+            from . import vertical      # numpy: on the machine that translates and exports
+        except ImportError:
+            if say:
+                say("本机没装 numpy，竖排文字这次不读（横排照常校正）")
     total = 0
     for m in mags:
         cache, vcache = lines_file(data_dir, m["id"]), lines_file(data_dir, m["id"], tall=True)
         if redo:
             forget_unread(cache)
             forget_unread(vcache)
-        upright = cached_lines(vcache)
-        rows = [r for r in store.all_pages(m["id"]) if isinstance(r["data"], dict)
-                and (redo or _mark(r["data"]) not in (VERSION, OFF)
-                     or (vertical and tall == "all" and _mark(r["data"]) == VERSION and r["page"] not in upright))]
+        pages = [r for r in store.all_pages(m["id"]) if isinstance(r["data"], dict)]
+        upright = cached_lines(vcache, {r["page"]: r["updated"] for r in pages})
+        reads = bool(vertical) and tall == "all"
+        rows = [r for r in pages if redo or _mark(r["data"]) not in (VERSION, OFF)
+                or (_mark(r["data"]) == VERSION and (not _tall(r["data"]) if r["page"] in upright else reads))]
         if not rows:
             continue
         stuck = False
@@ -625,33 +686,39 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
             lines = read_lines(exe, m, [r["page"] for r in rows], pages_dir, cache)
         except Stuck as e:      # use what was read, then stop: it would be the same with every issue
             lines, stuck = e.lines, True
-        todo = {}
-        for r in rows if vertical and not stuck else []:
+        todo = {}               # the pages whose vertical text is to be read now
+        for r in rows if vertical else []:
             n = r["page"]
-            if n in upright or n not in lines or (tall != "all" and _mark(r["data"]) is not None):
+            if n in upright or n not in lines or not (reads or _mark(r["data"]) is None):
                 continue
             known = _known(r["data"].get("blocks"))
             todo[n] = ([ln["bbox"] for ln in lines[n] if isinstance(ln, dict) and _is_box(ln.get("bbox"))
-                        and known(ln.get("text"))], known)
-        if todo:
+                        and known(ln.get("text"))], known, r["updated"])
+        fresh = {}
+        if todo and not stuck:
             if say and len(todo) >= 20:
                 say(f"{m['title'].strip()}：读 {len(todo)} 页的竖排文字，每页一两秒……")
             try:
-                upright.update(vertical.read_pages(exe, m, todo, pages_dir, vcache))
+                fresh = vertical.read_pages(exe, m, todo, pages_dir, vcache)
             except vertical.Stuck as e:
-                upright.update(e.lines)
-                stuck = True
-        checked = moved = boxes = stretched = odd = 0
+                fresh, stuck = e.lines, True
+            upright.update(fresh)
+        checked = moved = boxes = stretched = odd = unread = 0
         for r in rows:
-            if r["page"] not in lines:
-                continue        # no image, or it could not be read: try again next time
+            n = r["page"]
+            if n not in lines or (n in todo and n not in upright):
+                unread += 1     # no image, or it could not be read: try again next time
+                continue
+            if (_mark(r["data"]) == VERSION and not redo
+                    and not (n in upright and (n in fresh or not _tall(r["data"])))):
+                continue        # checked, and there is nothing new to check it by
             was = Store.marks(r["data"])
             try:
-                st = apply(r["data"], lines[r["page"]] + upright.get(r["page"], []))
+                st = apply(r["data"], lines[n] + upright.get(n, []), tall=n in upright)
             except Exception:   # noqa: BLE001 - a page that is not what it should be: that page only
                 odd += 1
                 continue
-            if not store.set_page_data(m["id"], r["page"], r["data"], r["updated"], was):
+            if not store.set_page_data(m["id"], n, r["data"], r["updated"], was):
                 continue        # translated again, or its boxes put back, meanwhile: next time
             checked += 1
             moved += st["moved"] > 0
@@ -659,7 +726,6 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
             stretched += st["y"]["applied"]
         total += moved
         if say:
-            unread = sum(r["page"] not in lines for r in rows)
             say(f"{m['title'].strip()}：查了 {checked} 页，{stretched} 页整页偏了，挪了 {moved} 页上的 {boxes} 个框"
                 + (f"；{unread} 页的图没读出来，下次再试" if unread else "")
                 + (f"；{odd} 页的数据不对，没动" if odd else ""))

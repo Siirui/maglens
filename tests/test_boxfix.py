@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
+from PIL import Image  # noqa: E402
 
 from maglens import boxfix, publish  # noqa: E402
 from maglens.store import Store  # noqa: E402
@@ -248,18 +249,72 @@ def test_a_block_given_the_right_way_round_on_a_turned_page_stays():
     assert now["v1"] == TRUE["v1"]
 
 
-def test_a_long_line_far_from_the_box_is_still_the_blocks_own():
+def test_a_block_far_from_its_box_is_known_by_two_lines_or_by_its_size():
+    """A long line that reads like one block only is that block's wherever it lies ..."""
+    words, rows = _four_lines()                 # a paragraph: its lines, a third of the page from its box
+    data = {"blocks": [{"id": "b0", "type": "body", "ja": words, "zh": "译文", "bbox": [0.5, 0.85, 0.8, 0.91]}]}
+    assert [f["sure"] for f in boxfix.match(data["blocks"], rows[:2])["b0"]] == [True, True]
+    boxfix.apply(data, rows)
+    assert data["blocks"][0]["bbox"] == [0.096, 0.497, 0.404, 0.558]
+    # ... one line by itself only when it is as long as the box and begins where it does: the block, put
+    # too far down the page
     data = page()
-    data["blocks"][2]["bbox"] = [0.55, 0.75, 0.95, 0.78]        # nowhere near its text
-    got = boxfix.match(data["blocks"], lines())
-    assert got["b2"][0]["sure"]
+    data["blocks"][2]["bbox"] = [0.1, 0.75, 0.5, 0.78]
+    assert boxfix.match(data["blocks"], lines())["b2"][0]["sure"]
     boxfix.apply(data, lines())
     assert off(data) < 0.006
-    # ... a short one is not: the same few letters are somewhere else on a page often enough
+    # ... or when the box holds it once its two axes are exchanged: one block of a page given that way
+    data = page()
+    data["blocks"][4]["bbox"] = [0.78, 0.1, 0.81, 0.5]
+    assert boxfix.apply(data, lines())["turned"] == 0 and off(data) < 0.006
+    # of another size it may as well be the same words printed twice: a headline in letters that cannot
+    # be read, and again, small, somewhere else. The box stays on the headline.
+    data = page()
+    data["blocks"][2]["bbox"] = [0.55, 0.75, 0.95, 0.81]
+    assert "b2" not in boxfix.match(data["blocks"], lines())
+    boxfix.apply(data, lines())
+    assert data["blocks"][2]["bbox"] == [0.55, 0.75, 0.95, 0.81]
+    # one of a paragraph's lines by itself, far away: a sentence of it under a picture (the block's box
+    # would go there, as big as it is)
+    data = {"blocks": [{"id": "b0", "type": "body", "ja": words, "zh": "译文", "bbox": [0.5, 0.85, 0.8, 0.91]}]}
+    boxfix.apply(data, rows[:1])
+    assert data["blocks"][0]["bbox"] == [0.5, 0.85, 0.8, 0.91]
+    # ... and a short line never: the same few letters are somewhere else on a page often enough
     data = page()
     data["blocks"][2].update(ja="映画館", bbox=[0.55, 0.75, 0.95, 0.78])
     short = {"text": "映画館", "conf": 1.0, "bbox": [0.1, 0.44, 0.2, 0.47]}
     assert "b2" not in boxfix.match(data["blocks"], lines(["b0", "b1", "b3", "b4"]) + [short])
+
+
+def test_one_line_far_away_is_the_blocks_on_a_page_whose_boxes_are_all_over_the_place():
+    """A list of contents the model put too far down, box after box: three blocks that are not where
+    their boxes are say what kind of page it is, and a heading that is known by its one line is where that
+    line is. (On a page with two such blocks it is the same words printed twice, as likely as not.)"""
+    texts = ["下北沢の古着屋をめぐる午後にちょうどいい喫茶店の話を聞く", "代々木公園のフリーマーケット情報と三軒茶屋の小さな映画館",
+             "渋谷の古本屋で見つけた雑誌の話"]
+    head = "夜まで開いているレコード店"
+
+    def made(astray):
+        blocks, rows = [], []
+        for i, t in enumerate(texts):
+            y = 0.1 + 0.1 * i
+            parts = (t[:len(t) // 2], t[len(t) // 2:]) if len(t) > 20 else (t,)
+            rows += [{"text": part, "conf": 1.0, "bbox": [0.1, y + 0.015 * k, 0.4, y + 0.01 + 0.015 * k]}
+                     for k, part in enumerate(parts)]
+            down = (0.3, 0.3, 0.06)[i] if i < astray else 0.0    # the third only a few lines down
+            blocks.append({"id": f"p{i}", "type": "body", "ja": t, "zh": "译文", "bbox": [0.1, y + down, 0.4, y + 0.03 + down]})
+        blocks.append({"id": "h", "type": "heading", "ja": head, "zh": "译文", "bbox": [0.1, 0.75, 0.45, 0.79]})
+        return {"blocks": blocks}, rows + [{"text": head, "conf": 1.0, "bbox": [0.1, 0.4, 0.3, 0.415]}]
+
+    data, rows = made(3)
+    assert boxfix.match(data["blocks"], rows)["h"][0]["far"]
+    boxfix.apply(data, rows)
+    assert data["blocks"][3]["bbox"] == [0.096, 0.397, 0.304, 0.418]
+    assert [b["bbox"][1] for b in data["blocks"][:3]] == [0.097, 0.197, 0.297]
+    data, rows = made(2)
+    assert "h" not in boxfix.match(data["blocks"], rows)
+    boxfix.apply(data, rows)
+    assert data["blocks"][3]["bbox"] == [0.1, 0.75, 0.45, 0.79] and data["blocks"][0]["bbox"][1] == 0.097
 
 
 def _four_lines():
@@ -351,15 +406,63 @@ def test_vertical_boxes_taller_than_their_columns_are_not_a_page_that_is_off():
     low = {"b0": [0.1, 0.14, 0.5, 0.17], "b4": [0.1, 0.82, 0.5, 0.85]}                # each 0.04 under its text
     blocks += [{"id": i, "type": "body", "ja": HEADS[int(i[1])], "zh": "译文", "bbox": bb} for i, bb in low.items()]
     blocks.append({"id": "h0", "type": "title", "ja": "大きな見出し", "zh": "译文", "bbox": [0.1, 0.03, 0.9, 0.08]})
-    data = {"blocks": blocks}
     read = [ln for t, bb in zip(TIERS, true) for ln in _columns(t, bb[2], bb[1], bb[3])]
     read += [{"text": HEADS[int(i[1])], "conf": 1.0, "bbox": [bb[0], bb[1] - 0.04, bb[2], bb[3] - 0.04]} for i, bb in low.items()]
+    # (a column that stands by itself the helper reads with the rest of the page: it comes without the
+    # mark maglens.vertical gives its lines, and is a column all the same, by its shape)
+    bare = [{k: v for k, v in ln.items() if k != "v"} for ln in read]
+    for lines_ in (read, bare):
+        data = {"blocks": copy.deepcopy(blocks)}
+        st = boxfix.apply(data, lines_)
+        assert not st["y"]["applied"]
+        now = {b["id"]: b["bbox"] for b in data["blocks"]}
+        assert now["h0"] == [0.1, 0.03, 0.9, 0.08]
+        assert all(abs(now[f"t{i}"][1] - 0.3) < 0.006 and abs(now[f"t{i}"][3] - 0.66) < 0.006 for i in range(3))
+        assert all(abs(now[i][1] - (bb[1] - 0.04)) < 0.006 for i, bb in low.items())     # each found by its own line
+    found = boxfix.match(blocks, bare)
+    assert all(f["v"] for f in found["t0"]) and not any(f["v"] for f in found["b0"])
+
+
+def test_columns_side_by_side_do_not_say_the_page_is_squeezed():
+    """Boxes a little taller than their columns at both ends fit a page that is squeezed towards its middle,
+    exactly: the top and the bottom of columns that stand side by side are not two witnesses. (The tops of
+    two tiers are: test_a_page_of_vertical_text_that_is_off_is_put_back.)"""
+    true = [[0.2 + 0.25 * i, 0.3, 0.3 + 0.25 * i, 0.66] for i in range(3)]
+    blocks = [{"id": f"t{i}", "type": "body", "ja": t, "zh": "译文", "bbox": [bb[0], bb[1] - 0.02, bb[2], bb[3] + 0.04]}
+              for i, (t, bb) in enumerate(zip(TIERS, true))]
+    # ... not even when it would bring another block's line into its box: half of a caption that is too low
+    blocks.append({"id": "c0", "type": "caption", "ja": HEADS[0] + HEADS[1], "zh": "译文", "bbox": [0.1, 0.85, 0.5, 0.88]})
+    blocks.append({"id": "h0", "type": "title", "ja": "大きな見出し", "zh": "译文", "bbox": [0.1, 0.03, 0.9, 0.08]})
+    data = {"blocks": blocks}
+    read = [ln for t, bb in zip(TIERS, true) for ln in _columns(t, bb[2], bb[1], bb[3])]
+    read.append({"text": HEADS[0], "conf": 1.0, "bbox": [0.1, 0.795, 0.5, 0.805]})
     st = boxfix.apply(data, read)
-    assert not st["y"]["applied"]
+    assert st["anchors"] == 6 and not st["y"]["applied"]
     now = {b["id"]: b["bbox"] for b in data["blocks"]}
-    assert now["h0"] == [0.1, 0.03, 0.9, 0.08]
+    assert now["h0"] == [0.1, 0.03, 0.9, 0.08]          # nothing was read of the title: it stays where it is
     assert all(abs(now[f"t{i}"][1] - 0.3) < 0.006 and abs(now[f"t{i}"][3] - 0.66) < 0.006 for i in range(3))
-    assert all(abs(now[i][1] - (bb[1] - 0.04)) < 0.006 for i, bb in low.items())     # each found by its own line
+
+
+def test_the_last_letters_of_a_vertical_paragraph_stay_in_the_box():
+    """A paragraph set from top to bottom ends in a column of a letter or two more often than not: too short
+    to be read. maglens.vertical says where it stands, and it stays in the box as a short last line does."""
+    text = TIERS[0] + TIERS[1] + TIERS[2]
+    cols = _columns(text[:-2], 0.8, 0.3, 0.66, n=4)                     # all but its last two letters
+    last = cols[-1]["bbox"]
+    end = {"text": "", "conf": 0.0, "v": 1, "n": 2, "bbox": [round(last[0] - 0.02, 4), 0.3, round(last[2] - 0.02, 4), 0.34]}
+    blk = {"id": "t0", "type": "body", "ja": text, "zh": "译文", "bbox": [0.6, 0.29, 0.81, 0.67]}       # wide, to the left
+
+    def box(lines_):
+        data = {"blocks": [copy.deepcopy(blk)]}
+        boxfix.apply(data, lines_)
+        return data["blocks"][0]["bbox"]
+    assert box(cols) == [round(last[0] - 0.004, 4), 0.297, 0.804, 0.663]                 # drawn in to what was read
+    assert box(cols + [end]) == [round(end["bbox"][0] - 0.004, 4), 0.297, 0.804, 0.663]  # ... and to what was seen
+    # not a column that does not stand beside its own (the end of the paragraph before, in a box that is
+    # too wide), and not one with more letters than there are left of its text
+    apart = {**end, "bbox": [0.61, 0.3, 0.622, 0.34]}
+    long = {**end, "n": 14, "bbox": [end["bbox"][0], 0.3, end["bbox"][2], 0.6]}
+    assert box(cols + [apart]) == box(cols + [long]) == box(cols)
 
 
 def test_one_short_line_away_from_the_box_moves_nothing():
@@ -427,6 +530,8 @@ def test_pages_in_the_store_and_what_is_published(tmp_path, monkeypatch):
     exe = tmp_path / "bin" / "ocr"
     exe.parent.mkdir()
     exe.write_text("")
+    (tmp_path / "pages" / "x").mkdir(parents=True)      # (where numpy is, the page is looked at for vertical text:
+    Image.new("L", (600, 800), 255).save(tmp_path / "pages" / "x" / f"0000_{boxfix.OCR_WIDTH}.webp")    # it has none)
     read = []
 
     def fake_lines(exe, mag, pages, pages_dir, cache):

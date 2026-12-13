@@ -99,7 +99,7 @@ def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ())
             for row in src.all_pages(m["id"]):
                 data = row["data"] or {}
                 meta = dict(data.get("meta") or {})
-                for k in ("usage", "bbox_model", "boxfix", "blocks_cut", "reflow", "engine", "seconds"):
+                for k in ("usage", "bbox_model", "boxfix", boxfix.TALL, "blocks_cut", "reflow", "engine", "seconds"):
                     meta.pop(k, None)
                 data = {**data, "meta": meta}
                 data.pop("new_terms", None)

@@ -10,7 +10,9 @@ middle of an empty picture (alone).
 
 What comes out are lines as the helper gives them ({"bbox", "text", "conf"}, and "v": 1), kept in
 <data_dir>/ocr/vert_<issue>.jsonl (boxfix.lines_file) beside the lines the helper read from the whole
-pages. maglens.boxfix gives them to the blocks by their text.
+pages. maglens.boxfix gives them to the blocks by their text. A column that could not be read comes too
+where it stands beside one that was, without text: the helper reports a line it cannot make out as well,
+and what was seen and not read is what keeps a box from being drawn in past the last letters of a paragraph.
 """
 from __future__ import annotations
 
@@ -123,14 +125,42 @@ def _join(boxes: list[tuple[int, int, int, int]]) -> list[tuple[int, int, int, i
     return [tuple(o) for o in out.values()]
 
 
+def _beside(a, b) -> bool:
+    """Whether two columns stand next to each other: no further apart than a column and a bit, and side by
+    side for half the height of the shorter one."""
+    gap = max(a[0] - b[2], b[0] - a[2])
+    return (0 < gap <= 1.3 * max(a[2] - a[0], b[2] - b[0])
+            and min(a[3], b[3]) - max(a[1], b[1]) >= 0.5 * min(a[3] - a[1], b[3] - b[1]))
+
+
+def _after(s, c) -> bool:
+    """Whether `s`, shorter than the column `c`, stands where the column after it begins: next to it on the
+    left, as wide, and as high up (text set from top to bottom runs on to the left)."""
+    cw = c[2] - c[0]
+    return (0 < c[0] - s[2] <= 1.3 * cw and abs(s[1] - c[1]) <= 0.6 * cw
+            and 0.5 * cw <= s[2] - s[0] <= 1.4 * cw and s[3] - s[1] < c[3] - c[1])
+
+
+def _under(s, boxes) -> bool:
+    """Whether something stands right under `s` in its column, no further down than three letters."""
+    sw = s[2] - s[0]
+    return any(min(s[2], b[2]) - max(s[0], b[0]) >= 0.5 * min(sw, b[2] - b[0]) and 0 <= b[1] - s[3] <= 3 * sw
+               for b in boxes)
+
+
 def find_columns(gray: np.ndarray, taken=()) -> list[dict]:
     """The columns of vertical text in a page (grey, at half size) -> [{"box": (x0, y0, x1, y1) in pixels
     of `gray`, "dark": on dark paper}], from right to left. `taken`: boxes (as shares of the page) of the
-    lines that have been read already; what lies in them is not looked at."""
+    lines that have been read already; what lies in them is not looked at.
+    With "short": True, what is too short to be a column by itself (a letter or two) and stands right
+    after one with nothing under it: the end of a paragraph. Nothing to read it by; where it is, is worth
+    knowing. (With the rest of a column under it, it is that column's head: the name of who speaks, a
+    number; the paragraph before it ended in the column before.)"""
     h, w = gray.shape
     ink, dark = ink_mask(gray.astype(np.float32))
     for x0, y0, x1, y1 in taken:
         ink[max(0, int(y0 * h) - 1):int(y1 * h) + 2, max(0, int(x0 * w) - 1):int(x1 * w) + 2] = False
+    read = [(x0 * w, y0 * h, x1 * w, y1 * h) for x0, y0, x1, y1 in taken]
     out = []
     for k, (lo, hi) in ((4, SMALL), (9, LARGE)):        # large letters have wider gaps: a longer smear
         pieces = []
@@ -140,16 +170,21 @@ def find_columns(gray: np.ndarray, taken=()) -> list[dict]:
                 pieces.append((x0, y0, x1, y1))
         if len(pieces) > MAX_PIECES:
             continue
-        for x0, y0, x1, y1 in _join(pieces):
+        cols, short = [], []
+        joined = _join(pieces)
+        for x0, y0, x1, y1 in joined:
             bw, bh = x1 - x0, y1 - y0
-            if not (lo <= bw <= hi and bh >= max(2.6 * bw, 28)):
-                continue                # not three letters tall
+            if not (lo <= bw <= hi and bh >= 0.7 * bw):
+                continue
             part = ink[y0:y1, x0:x1]
             if not (0.06 <= part.mean() <= 0.6 and part.any(axis=1).mean() >= 0.5):
                 continue                # a rule, a frame, a strip of a photo
-            out.append({"box": (x0, y0, x1, y1), "dark": bool(dark[y0:y1, x0:x1].mean() > 0.5)})
+            col = {"box": (x0, y0, x1, y1), "dark": bool(dark[y0:y1, x0:x1].mean() > 0.5)}
+            (cols if bh >= max(2.6 * bw, 28) else short).append(col)        # three letters tall, or not
+        out += cols + [{**s, "short": True} for s in short
+                       if any(_after(s["box"], c["box"]) for c in cols) and not _under(s["box"], joined + read)]
     out.sort(key=lambda c: (-c["box"][0], c["box"][1]))
-    return out if len(out) <= MAX_COLUMNS else []
+    return out if sum(not c.get("short") for c in out) <= MAX_COLUMNS else []
 
 
 # ------------------------------------------------------------------------------ columns -> pictures
@@ -249,20 +284,35 @@ def _recognise(exe: Path, images: list[Path], wait: float = 120) -> dict[str, li
     return out
 
 
-def read_columns(exe: Path, page: Image.Image, taken, known) -> list[dict] | None:
-    """The vertical lines of a page picture -> [{"bbox" (shares of the page), "text", "conf", "v": 1}];
-    None when the helper gave nothing back for any picture of this page, or did not come back at all.
+def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict], bool] | None:
+    """The vertical lines of a page picture -> ([{"bbox" (shares of the page), "text", "conf", "v": 1}],
+    whether every column was tried); None when the helper gave nothing back for any picture of this page.
     `taken`: the boxes of the lines read already. `known(text)`: whether these are words of the page as
-    the model read it: a column that does not come out as such is tried the other way, and left out if it
-    still does not (a strip of a photo, a row of dots)."""
+    the model read it: a column that does not come out as such is tried the other way, and has no text if
+    it still does not (a strip of a photo, a row of dots; or letters the helper could not make out).
+
+    The columns without text ("text": "", and "n": about how many letters they hold) are those that stand
+    beside one that was read, and what stands right after one and is too short to be read at all.
+    The helper not coming back once is the machine being busy, or asleep: it is asked again. Twice, and
+    the rest of the page is left (what was read is kept, and the page is one to try again)."""
     small = page.convert("L").resize((max(1, page.width // HALF), max(1, page.height // HALF)), Image.BOX)
     gray = np.asarray(small, dtype=np.float32)
-    cols = find_columns(gray, taken)
+    found = find_columns(gray, taken)
+    cols = [c for c in found if not c.get("short")]
     if not cols:
-        return []
+        return [], True
     ink, _ = ink_mask(gray)
     got: dict[int, tuple[str, float]] = {}
     heard = False               # the helper read a picture of this page (whatever it made of it)
+    hung = False                # ... and did not come back for another, twice
+
+    def ask(files: list[Path]) -> dict[str, list[dict]] | None:
+        nonlocal hung
+        res = _recognise(exe, files)
+        if res is None:
+            res = _recognise(exe, files)
+        hung = res is None
+        return res
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(0, len(cols), PER_PICTURE):      # 1. as lines from left to right
             pic, where = reflow(page, ink, cols[i:i + PER_PICTURE])
@@ -270,9 +320,9 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> list[dict] | Non
                 continue
             f = Path(tmp) / f"r{i}.png"
             pic.save(f)
-            res = _recognise(exe, [f])
-            if res is None:
-                return None
+            res = ask([f])
+            if hung:
+                break
             if str(f) not in res:
                 continue        # a picture it makes nothing of: its columns are tried by themselves
             heard = True
@@ -288,41 +338,55 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> list[dict] | Non
                     got[n] = (text, min(float(ln.get("conf") or 0) for ln in lns))
         for letter in (20, 15):                         # 2. by itself, at the sizes it is read best
             files = {}
-            for n in range(len(cols)):
+            for n in range(len(cols)) if not hung else ():
                 if n not in got:
                     f = Path(tmp) / f"a{letter}_{n}.png"
                     alone(page, ink, cols[n], letter).save(f)
                     files[str(f)] = n
             for j in range(0, len(files), 40):
-                res = _recognise(exe, [Path(p) for p in list(files)[j:j + 40]])
-                if res is None:
-                    return None
+                res = ask([Path(p) for p in list(files)[j:j + 40]])
+                if hung:
+                    break
                 heard = heard or bool(res)
                 for f, lns in res.items():
                     tall = [ln for ln in lns if ln["bbox"][3] - ln["bbox"][1] > 2 * (ln["bbox"][2] - ln["bbox"][0])]
                     text = "".join(ln["text"] for ln in sorted(tall, key=lambda ln: ln["bbox"][1]))
                     if f in files and text and known(text):
                         got[files[f]] = (text, min(float(ln.get("conf") or 0) for ln in tall))
-        if not heard:
-            return None
-    out = []
-    for n, (text, conf) in sorted(got.items()):
-        x0, y0, x1, y1 = cols[n]["box"]
-        out.append({"bbox": [round(x0 * HALF / page.width, 5), round(y0 * HALF / page.height, 5),
-                             round(x1 * HALF / page.width, 5), round(y1 * HALF / page.height, 5)],
-                    "text": text, "conf": conf, "v": 1})
-    return out
+    if not heard:
+        return None
+
+    def line(box, text, conf, **more) -> dict:
+        x0, y0, x1, y1 = box
+        return {"bbox": [round(x0 * HALF / page.width, 5), round(y0 * HALF / page.height, 5),
+                         round(x1 * HALF / page.width, 5), round(y1 * HALF / page.height, 5)],
+                "text": text, "conf": conf, "v": 1, **more}
+    out = [line(cols[n]["box"], text, conf) for n, (text, conf) in sorted(got.items())]
+    read = [cols[n]["box"] for n in got]
+    for n, col in enumerate(cols):                      # seen and not read, beside one that was
+        if n not in got and any(_beside(col["box"], b) for b in read):
+            x0, y0, x1, y1 = col["box"]
+            part = ink[y0:y1, x0:x1]
+            out.append(line(col["box"], "", 0.0, n=len(_cells(part.any(axis=1), _pitch(part.sum(axis=1), x1 - x0)))))
+    for col in found:                                   # ... and the letter or two after one
+        x0, y0, x1, y1 = col["box"]
+        if col.get("short") and any(_after(col["box"], b) for b in read):
+            out.append(line(col["box"], "", 0.0, n=max(1, round((y1 - y0) / (1.1 * (x1 - x0))))))
+    return out, not hung
 
 
-def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object]], pages_dir: Path, cache: Path) -> dict[int, list[dict]]:
+def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]], pages_dir: Path, cache: Path) -> dict[int, list[dict]]:
     """Read the vertical lines of these pages and write them down -> {page: lines} for the pages read now.
-    `todo`: {page: (taken, known)} as read_columns takes them. Pages whose picture cannot be had (not
-    published, and no PDF to render) are left out and tried again next time.
+    `todo`: {page: (taken, known, at)}: the first two as read_columns takes them; `at` says which
+    translation of the page `known` is from (when it was made) and is written down with the lines, which
+    are only good for that one. Pages whose picture cannot be had (not published, and no PDF to render)
+    are left out and tried again next time.
 
-    A page the helper gives nothing back for is written down as having no vertical lines and not tried again
-    (until boxfix --redo) when the helper is seen to work: it still reads the page as it is. When it does
-    not, nothing is written down about the page, and three such pages in a row raise Stuck (what was read
-    so far in .lines)."""
+    A page that could not be read to the end is written down with what was read of it and not tried again
+    (until boxfix --redo) when that is the page's doing: its picture cannot be opened or made sense of; or
+    the helper gave nothing back for its columns, or twice did not come back, and is seen to work all the
+    same (it still reads the page as it is). When it does not read the page as it is either, nothing is
+    written down about the page, and three such pages in a row raise Stuck (what was read so far in .lines)."""
     out: dict[int, list[dict]] = {}
     if not todo:
         return out
@@ -333,20 +397,16 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object]], pages
     pdf = Path(mag["path"]) if mag.get("path") else None
     silent = 0
     with cache.open("a", encoding="utf-8") as fh:
-        for n, (taken, known) in sorted(todo.items()):
+        for n, (taken, known, at) in sorted(todo.items()):
             f = pages_dir / mag["id"] / f"{n:04d}_{WIDTH}.webp"
-            try:
-                if f.exists():
-                    page = Image.open(f).convert("RGB")
-                elif pdf and pdf.exists():
-                    page = Image.open(io.BytesIO(render.render_png(pdf, n, WIDTH))).convert("RGB")
-                else:
-                    continue
-                lines = read_columns(exe, page, taken, known)
-            except Exception:   # noqa: BLE001 - a picture that cannot be opened, a damaged page: that page only
+            if not f.exists() and not (pdf and pdf.exists()):
                 continue
-            more = {}
-            if lines is None:
+            try:
+                page = (Image.open(f) if f.exists() else Image.open(io.BytesIO(render.render_png(pdf, n, WIDTH)))).convert("RGB")
+                lines, done = read_columns(exe, page, taken, known) or ([], False)
+            except Exception:   # noqa: BLE001 - a picture that cannot be opened, a damaged page: that page only
+                page, lines, done = None, [], False
+            if not done and page is not None:
                 with tempfile.TemporaryDirectory() as tmp:      # the page's doing, or the helper's?
                     whole = Path(tmp) / "page.png"
                     page.save(whole)
@@ -357,9 +417,9 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object]], pages
                             e.lines = out
                             raise e
                         continue
-                lines, more = [], {"skip": True}
             silent = 0
             out[n] = lines
-            fh.write(json.dumps({"page": n, "lines": lines, **more}, ensure_ascii=False) + "\n")
+            fh.write(json.dumps({"page": n, "lines": lines, "at": at, **({} if done else {"skip": True})},
+                                ensure_ascii=False) + "\n")
             fh.flush()
     return out

@@ -63,6 +63,19 @@ def test_the_columns_of_a_page_are_found():
     # a page of photos has none
     noise = np.random.default_rng(1).integers(0, 255, (H // 2, W // 2)).astype(np.float32)
     assert vertical.find_columns(noise) == []
+    # the letter or two a paragraph ends in, after its last column: too short to read, worth knowing of
+    im = page()
+    column(ImageDraw.Draw(im), 480, 200, 2)
+    column(ImageDraw.Draw(im), 400, 700, 2)             # two letters by themselves: nothing
+    cols = vertical.find_columns(half(im))
+    assert [(c["box"][0] * 2, bool(c.get("short"))) for c in cols] == [(600, False), (560, False), (520, False), (480, True)]
+    # ... not with the rest of a column under them: the name of who speaks, at the head of the next paragraph
+    column(ImageDraw.Draw(im), 480, 280, 8)
+    cols = vertical.find_columns(half(im))
+    assert [(c["box"][0] * 2, c["box"][1] * 2, bool(c.get("short"))) for c in cols][3:] == [(480, 280, False)]
+    # (whether that column is to be read yet or was read with the rest of the page)
+    cols = vertical.find_columns(half(im), [[470 / W, 270 / H, 510 / W, 500 / H]])
+    assert [(c["box"][0] * 2, bool(c.get("short"))) for c in cols] == [(600, False), (560, False), (520, False)]
 
 
 def test_a_column_is_cut_into_its_letters():
@@ -119,29 +132,70 @@ def test_columns_are_read_one_way_or_the_other(monkeypatch):
     known = boxfix._known([{"ja": "右の列に書いてある文章です。ひとりで読めた縦書きの行。左の列も同じように読めました"}])
     seen = []
     monkeypatch.setattr(vertical, "_recognise", stand_in(["右の列に書いてある文章です", "よめないもじ", "左の列も同じように読めました"], seen))
-    got = vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known)
-    assert [ln["text"] for ln in got] == ["右の列に書いてある文章です", "ひとりで読めた縦書きの行", "左の列も同じように読めました"]
+    got, whole = vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known)
+    assert whole and [ln["text"] for ln in got] == ["右の列に書いてある文章です", "ひとりで読めた縦書きの行", "左の列も同じように読めました"]
     assert [round(ln["bbox"][0] * W) for ln in got] == [600, 560, 520] and all(ln["v"] == 1 for ln in got)
     assert all(abs(ln["bbox"][1] * H - 200) < 1 and abs(ln["bbox"][3] * H - 506) < 1 for ln in got)
     assert seen == ["r0.png", "a20_1.png"]      # only the column that did not come out as words of the page
 
-    # what does not come out as words of the page either way is left out: not text, or not this page's
-    monkeypatch.setattr(vertical, "_recognise", stand_in(["右の列に書いてある文章です", "よめないもじ", "よめないもじ"]))
-    nope = boxfix._known([{"ja": "右の列に書いてある文章です"}])
-    assert [round(ln["bbox"][0] * W) for ln in vertical.read_columns(Path("ocr"), page().convert("RGB"), [], nope)] == [600]
     # a helper that gives nothing back, or does not come back, is not a page without vertical text
     monkeypatch.setattr(vertical, "_recognise", lambda exe, images, wait=120: {})
     assert vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known) is None
     monkeypatch.setattr(vertical, "_recognise", lambda exe, images, wait=120: None)
     assert vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known) is None
-    assert vertical.read_columns(Path("ocr"), Image.new("RGB", (W, H), "white"), [], known) == []
+    assert vertical.read_columns(Path("ocr"), Image.new("RGB", (W, H), "white"), [], known) == ([], True)
 
     # the picture of the columns laid out as lines is one it makes nothing of: each is tried by itself
     both = stand_in([])
     monkeypatch.setattr(vertical, "_recognise",
                         lambda exe, images, wait=120: {} if Path(images[0]).name.startswith("r") else both(exe, images))
-    got = vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known)
-    assert [ln["text"] for ln in got] == ["ひとりで読めた縦書きの行"] * 3
+    got, whole = vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known)
+    assert whole and [ln["text"] for ln in got] == ["ひとりで読めた縦書きの行"] * 3
+
+
+def test_a_column_that_is_seen_and_not_read_comes_without_text(monkeypatch):
+    """Where it stands beside one that was read: letters the helper could not make out, or the end of a
+    paragraph (boxfix keeps them in the block's box). Not a strip of a photo somewhere else."""
+    known = boxfix._known([{"ja": "右の列に書いてある文章です"}])
+    monkeypatch.setattr(vertical, "_recognise", stand_in(["右の列に書いてある文章です", "よめないもじ", "よめないもじ"]))
+    got, whole = vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known)
+    assert whole and [(round(ln["bbox"][0] * W), ln["text"]) for ln in got] == [(600, "右の列に書いてある文章です"), (560, "")]
+    assert got[1]["n"] == 12 and got[1]["v"] == 1       # (the third does not stand beside one that was read)
+
+    im = page()
+    column(ImageDraw.Draw(im), 480, 200, 2)             # two letters after the last column
+    known = boxfix._known([{"ja": "右の列に書いてある文章です。ひとりで読めた縦書きの行。左の列も同じように読めました"}])
+    seen = []
+    monkeypatch.setattr(vertical, "_recognise", stand_in(["右の列に書いてある文章です", "よめないもじ", "左の列も同じように読めました"], seen))
+    got, whole = vertical.read_columns(Path("ocr"), im.convert("RGB"), [], known)
+    assert [(round(ln["bbox"][0] * W), bool(ln["text"])) for ln in got] == [(600, True), (560, True), (520, True), (480, False)]
+    assert got[3]["n"] == 2 and abs(got[3]["bbox"][3] * H - 246) < 1 and seen == ["r0.png", "a20_1.png"]    # never shown to it
+    # ... not when the column before it was not read: nothing says it is text
+    monkeypatch.setattr(vertical, "_recognise", stand_in(["右の列に書いてある文章です", "よめないもじ", "よめないもじ"]))
+    got, _ = vertical.read_columns(Path("ocr"), im.convert("RGB"), [], boxfix._known([{"ja": "右の列に書いてある文章です"}]))
+    assert [round(ln["bbox"][0] * W) for ln in got] == [600, 560]
+
+
+def test_a_helper_that_is_slow_once_is_asked_again(monkeypatch):
+    """The machine was busy, or asleep, in a run that takes hours: not a page without vertical text. Twice,
+    and the page is left with what was read of it, to be tried again (--redo)."""
+    known = boxfix._known([{"ja": "右の列に書いてある文章です。ひとりで読めた縦書きの行。左の列も同じように読めました"}])
+    reads = stand_in(["右の列に書いてある文章です", "よめないもじ", "左の列も同じように読めました"])
+    asked = []
+
+    def slow(*bad):
+        def recognise(exe, images, wait=120):
+            asked.append(Path(images[0]).name)
+            return None if len(asked) in bad else reads(exe, images)
+        return recognise
+    monkeypatch.setattr(vertical, "_recognise", slow(1, 3))             # once for each picture
+    got, whole = vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known)
+    assert whole and len(got) == 3 and asked == ["r0.png", "r0.png", "a20_1.png", "a20_1.png"]
+    asked.clear()
+    monkeypatch.setattr(vertical, "_recognise", slow(2, 3))             # twice for the column by itself
+    got, whole = vertical.read_columns(Path("ocr"), page().convert("RGB"), [], known)
+    assert not whole and [round(ln["bbox"][0] * W) for ln in got if ln["text"]] == [600, 520]
+    assert asked == ["r0.png", "a20_1.png", "a20_1.png"]                # and it is not asked a third time
 
 
 def test_pages_are_read_once_and_written_down(tmp_path, monkeypatch):
@@ -153,17 +207,21 @@ def test_pages_are_read_once_and_written_down(tmp_path, monkeypatch):
     monkeypatch.setattr(vertical, "_recognise", stand_in(["よめないもじ"] * 3))
     cache = boxfix.lines_file(tmp_path, "x", tall=True)
     assert cache.name == "vert_x.jsonl" and cache.parent == boxfix.lines_file(tmp_path, "x").parent
-    todo = {n: ([], known) for n in (0, 1, 2, 4)}       # 2: no picture; 4: one that cannot be opened
+    todo = {n: ([], known, 5.0) for n in (0, 1, 2, 4)}  # 2: no picture; 4: one that cannot be opened
     got = vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, todo, tmp_path / "pages", cache)
-    assert sorted(got) == [0, 1] and len(got[0]) == 3
+    assert sorted(got) == [0, 1, 4] and len(got[0]) == 3 and got[4] == []
     assert boxfix.cached_lines(cache) == got            # as the helper's own lines are kept
+    # ... with the translation they are words of: read for another one, they are not this page's lines
+    assert boxfix.cached_lines(cache, {0: 5.0, 1: 6.0}) == {0: got[0]}
     cache.write_text(cache.read_text() + '{"page": 3, "lin')     # a record cut off by an interrupted run
-    assert sorted(vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, {3: ([], known)}, tmp_path / "pages", cache)) == [3]
+    assert sorted(vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, {3: ([], known, 5.0)}, tmp_path / "pages", cache)) == [3]
+    assert sorted(boxfix.cached_lines(cache)) == [0, 1, 3, 4]
+    boxfix.forget_unread(cache)                         # what --redo does: the picture that could not be opened
     assert sorted(boxfix.cached_lines(cache)) == [0, 1, 3]
 
     monkeypatch.setattr(vertical, "_recognise", lambda exe, images, wait=120: {})
     with pytest.raises(vertical.Stuck) as e:            # nothing back three pages in a row: of no use today
-        vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, {n: ([], known) for n in (0, 1, 3)}, tmp_path / "pages",
+        vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, {n: ([], known, 5.0) for n in (0, 1, 3)}, tmp_path / "pages",
                             tmp_path / "ocr" / "vert_y.jsonl")
     assert e.value.lines == {} and boxfix.cached_lines(tmp_path / "ocr" / "vert_y.jsonl") == {}
 
@@ -182,64 +240,165 @@ def test_a_page_the_helper_makes_nothing_of_is_not_tried_for_ever(tmp_path, monk
         return {str(f): [] for f in images if Path(f).name == "page.png"}
     monkeypatch.setattr(vertical, "_recognise", only_whole_pages)
     cache = boxfix.lines_file(tmp_path, "x", tall=True)
-    todo = {n: ([], known) for n in (0, 1, 2, 3)}
+    todo = {n: ([], known, 5.0) for n in (0, 1, 2, 3)}
     assert vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, todo, tmp_path / "pages", cache) == {n: [] for n in todo}
     assert boxfix.cached_lines(cache) == {n: [] for n in todo} and '"skip": true' in cache.read_text()
     assert asked[-1] == ["page.png"]
     boxfix.forget_unread(cache)                         # what --redo does
     assert boxfix.cached_lines(cache) == {}
 
+    # a page it did not come back for twice, after reading some of it: what was read is kept, and used
+    reads = stand_in(["ひとりで読めた縦書きの行", "よめないもじ", "よめないもじ"])
 
-def test_an_export_reads_new_pages_and_a_run_by_hand_the_rest(tmp_path, monkeypatch):
-    """Vertical text takes a second or two a page: an export reads it for pages it has never checked; the
-    module run by hand reads it for every page that has not been read, and goes on where it stopped."""
-    words = "縦書きの本文がここに入ります"
-    blocks = [{"id": "v1", "type": "body", "ja": words, "zh": "译文", "bbox": [0.2, 0.2, 0.3, 0.62]}]   # far from its text
-    line = {"text": words, "conf": 1.0, "bbox": [0.7, 0.2, 0.72, 0.6], "v": 1}
+    def hangs_on_columns(but=("r", "p")):
+        return lambda exe, images, wait=120: (reads(exe, images) if Path(images[0]).name.startswith("r")
+                                              else {str(images[0]): []} if Path(images[0]).name[0] in but else None)
+    monkeypatch.setattr(vertical, "_recognise", hangs_on_columns())
+    got = vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, {0: ([], known, 5.0)}, tmp_path / "pages", cache)
+    assert [ln["text"] for ln in got[0]] == ["ひとりで読めた縦書きの行", ""] and '"skip": true' in cache.read_text()
+    assert boxfix.cached_lines(cache, {0: 5.0}) == got
+    boxfix.forget_unread(cache)
+    assert boxfix.cached_lines(cache) == {}
+    # ... unless it no longer reads the page as it is either: its own doing, and the page is for another day
+    monkeypatch.setattr(vertical, "_recognise", hangs_on_columns(but=("r",)))
+    assert vertical.read_pages(Path("ocr"), {"id": "x", "path": ""}, {0: ([], known, 5.0)}, tmp_path / "pages", cache) == {}
+    assert boxfix.cached_lines(cache) == {}
+
+
+WORDS = "縦書きの本文がここに入ります"
+FAR, AT = [0.2, 0.2, 0.3, 0.6], [0.696, 0.197, 0.724, 0.603]       # where the model put the block, and where it is
+
+
+def issue(tmp_path, monkeypatch, marks, no_picture=()):
+    """An issue "x" with one page for each of `marks` (its meta["boxfix"]), each holding one block of vertical
+    text that is far from its box; a helper that reads no line from left to right, and maglens.vertical
+    standing in for it: every page has the one column but those in `no_picture`.
+    -> (store, the issue, the pages asked for at each call, page -> where its box is now)"""
     store = Store(tmp_path / "maglens.sqlite3")
-    store.upsert_magazine({"id": "x", "path": "", "title": "x", "series": "x", "pages": 3, "aspect": 0.7, "mtime": 0})
-    for n in range(3):
-        store.save_page("x", n, {"blocks": blocks, "meta": {"boxfix": boxfix.VERSION} if n == 1 else {}}, 0.0, "m", "v1")
-    mag = store.magazine("x")
+    store.upsert_magazine({"id": "x", "path": "", "title": "x", "series": "x", "pages": len(marks), "aspect": 0.7, "mtime": 0})
+    for n, mark in enumerate(marks):
+        block = {"id": "v1", "type": "body", "ja": WORDS, "zh": "译文", "bbox": FAR}
+        store.save_page("x", n, {"blocks": [block], "meta": {"boxfix": mark} if mark else {}}, 0.0, "m", "v1")
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "ocr").write_text("")
     monkeypatch.setattr(boxfix, "read_lines", lambda exe, mag, pages, pages_dir, cache: {n: [] for n in pages})
     asked = []
 
-    def read_pages(exe, mag, todo, pages_dir, cache):
+    def read_pages(exe, mag, todo, pages_dir, cache, stop_after=None):
         asked.append(sorted(todo))
-        got = {n: [line] for n in todo if n != 2}       # page 2: no picture to read it from
+        got = {}
         cache.parent.mkdir(parents=True, exist_ok=True)
         with cache.open("a") as fh:
-            fh.writelines(boxfix.json.dumps({"page": n, "lines": ls}) + "\n" for n, ls in got.items())
+            for n, (_, known, at) in sorted(todo.items()):
+                if n in no_picture:
+                    continue
+                text = store.page("x", n)["data"]["blocks"][0]["ja"]
+                assert known(text)
+                got[n] = [{"text": text, "conf": 1.0, "bbox": [0.7, 0.2, 0.72, 0.6], "v": 1}]
+                fh.write(boxfix.json.dumps({"page": n, "lines": got[n], "at": at}) + "\n")
+                if n == stop_after:
+                    break
         return got
     monkeypatch.setattr(vertical, "read_pages", read_pages)
-    box = lambda n: store.page("x", n)["data"]["blocks"][0]["bbox"]     # noqa: E731
+    return store, store.magazine("x"), asked, lambda n: store.page("x", n)["data"]["blocks"][0]["bbox"]
 
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False) == 1      # as an export does
-    assert asked == [[0, 2]] and box(0) == [0.696, 0.197, 0.724, 0.603] and box(1) == box(2) == [0.2, 0.2, 0.3, 0.62]
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False) == 0 and asked == [[0, 2]]
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, tall="all") == 1     # by hand
-    assert asked == [[0, 2], [1, 2]] and box(1) == [0.696, 0.197, 0.724, 0.603]
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, tall="all") == 0
-    assert asked == [[0, 2], [1, 2], [2]]               # the page without a picture is tried again, the others not
+
+def test_an_export_reads_new_pages_and_a_run_by_hand_the_rest(tmp_path, monkeypatch):
+    """Vertical text takes a second or two a page: an export reads it for pages it has never checked; the
+    module run by hand reads it for every page that has not been read, and goes on where it stopped."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, boxfix.VERSION, None], no_picture=[2])
+    mark = lambda n: boxfix._mark(store.page("x", n)["data"])       # noqa: E731
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+
+    assert run() == 1                                   # as an export does
+    assert asked == [[0, 2]] and box(0) == AT and box(1) == box(2) == FAR
+    assert store.page("x", 0)["data"]["meta"][boxfix.TALL] == 1 and boxfix.TALL not in store.page("x", 1)["data"]["meta"]
+    assert mark(2) is None                              # could not be read this time: not checked, so not forgotten
+    assert run() == 0 and asked == [[0, 2], [2]]        # ... and tried again by the next export; the others not
+    assert run(tall="all") == 1                         # by hand: the page an earlier export checked without them
+    assert asked[2:] == [[1, 2]] and box(1) == AT
+    assert run(tall="all") == 0 and asked[3:] == [[2]]
     # what has been read is used whichever it is
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, tall="", redo=True) == 2 and asked[3:] == []
-    assert box(0) == box(1) == [0.696, 0.197, 0.724, 0.603] and box(2) == [0.2, 0.2, 0.3, 0.62]
+    assert run(tall="", redo=True) == 2 and asked[4:] == []
+    assert box(0) == box(1) == AT and box(2) == FAR
 
-    def stuck(exe, mag, todo, pages_dir, cache):
+
+def test_a_run_that_was_stopped_goes_on_where_it_stopped(tmp_path, monkeypatch):
+    """Hours of reading are stopped now and then. What was read and not yet used is used by the next run,
+    by hand or an export, without being read again."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [boxfix.VERSION] * 3)     # an export has checked them
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    reads = vertical.read_pages
+
+    def stopped(exe, mag, todo, pages_dir, cache):
+        reads(exe, mag, todo, pages_dir, cache, stop_after=1)
+        raise KeyboardInterrupt
+    monkeypatch.setattr(vertical, "read_pages", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        run(tall="all")
+    assert asked == [[0, 1, 2]] and box(0) == box(1) == box(2) == FAR
+    monkeypatch.setattr(vertical, "read_pages", reads)
+    assert run() == 2 and asked[1:] == []               # an export: the two that were read, and nothing is read
+    assert box(0) == box(1) == AT and box(2) == FAR
+    assert run() == 0
+    assert run(tall="all") == 1 and asked[1:] == [[2]] and box(2) == AT
+    assert run(tall="all") == 0 and asked[1:] == [[2]]
+
+
+def test_a_page_translated_again_is_read_again(tmp_path, monkeypatch):
+    """A column is kept where it reads as words of the page: of the page as it was translated then."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    assert run() == 2 and asked == [[0, 1]]
+    again = {"id": "v1", "type": "body", "ja": "訳し直して見つかった縦書きの段落", "zh": "译文", "bbox": FAR}
+    store.save_page("x", 1, {"blocks": [again], "meta": {}}, 0.0, "m", "v2")
+    assert run() == 1 and asked[1:] == [[1]] and box(1) == AT
+    cache = boxfix.lines_file(tmp_path, "x", tall=True)
+    at = {r["page"]: r["updated"] for r in store.all_pages("x")}
+    assert [ls[0]["text"] for ls in boxfix.cached_lines(cache, at).values()] == [WORDS, "訳し直して見つかった縦書きの段落"]
+    assert run() == 0 and run(tall="all") == 0 and asked[2:] == []
+
+
+def test_a_page_whose_vertical_text_could_not_be_read_is_left_for_the_next_run(tmp_path, monkeypatch):
+    """Marked as checked it would never be read: an export reads only what has never been checked."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None, None])
+    mark = lambda n: boxfix._mark(store.page("x", n)["data"])       # noqa: E731
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    reads = vertical.read_pages
+
+    def stuck(exe, mag, todo, pages_dir, cache):        # the helper stops answering after the first page
         e = vertical.Stuck()
-        e.lines = {}
+        e.lines = reads(exe, mag, todo, pages_dir, cache, stop_after=0)
         raise e
     monkeypatch.setattr(vertical, "read_pages", stuck)
     said = []
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, tall="all", say=said.append) == 0
-    assert "没有反应" in said[-1]
+    assert run(say=said.append) == 1
+    assert "没有反应" in said[-1] and "2 页的图没读出来" in said[-2]
+    assert box(0) == AT and box(1) == box(2) == FAR and mark(1) is mark(2) is None
+    monkeypatch.setattr(vertical, "read_pages", reads)
+    assert run() == 2 and asked[1:] == [[1, 2]] and box(1) == box(2) == AT
 
-    # ... and on a machine without numpy, where none can be read
+    # ... nor is a page checked without it when the helper gives up before its vertical text is asked for
+    store.save_page("x", 2, store.page("x", 2)["data"] | {"meta": {}}, 0.0, "m", "v1")
+
+    def gives_up(exe, mag, pages, pages_dir, cache):
+        e = boxfix.Stuck()
+        e.lines = {n: [] for n in pages}
+        raise e
+    monkeypatch.setattr(boxfix, "read_lines", gives_up)
+    assert run() == 0 and asked[2:] == [] and mark(2) is None
+
+
+def test_on_a_machine_without_numpy_what_was_read_is_still_used(tmp_path, monkeypatch):
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    assert run() == 2
+    store.save_page("x", 1, store.page("x", 1)["data"] | {"meta": {}}, 0.0, "m", "v1")     # translated again
     import maglens
     monkeypatch.delattr(maglens, "vertical")
     monkeypatch.setitem(sys.modules, "maglens.vertical", None)
-    said.clear()
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, tall="all", redo=True, say=said.append) == 2
-    assert box(0) == box(1) == [0.696, 0.197, 0.724, 0.603] and "没有反应" not in said[-1]
+    said = []
+    assert run(tall="all", redo=True, say=said.append) == 1 and asked == [[0, 1]]
+    assert "numpy" in said[0] and box(0) == AT
+    assert boxfix._mark(store.page("x", 1)["data"]) == boxfix.VERSION       # checked, by what can be read here
+    assert boxfix.TALL not in store.page("x", 1)["data"]["meta"]            # ... to be read where it can be
