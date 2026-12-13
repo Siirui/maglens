@@ -38,7 +38,7 @@ from . import library, render
 from .config import load_config
 from .store import Store
 
-VERSION = 2                     # of the rules below; pages checked with another version are checked again
+VERSION = 3                     # of the rules below; pages checked with another version are checked again
 OFF = "off"                     # meta["boxfix"] of a page whose model boxes were put back on purpose
 TALL = "boxfix_tall"            # meta[TALL]: the page was checked by its vertical lines too (see run)
 SOURCE = Path(__file__).with_name("ocr.swift")
