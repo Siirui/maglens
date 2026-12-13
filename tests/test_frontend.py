@@ -874,3 +874,87 @@ def test_ipad_tap_to_read_and_safari14_inset_compat():
     assert ptr["hybTap"] is False and ptr["hybHov"] is True and ptr["hybUi"] is True
     assert ptr["penTap"] is True
 
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_frontend_audit_fixes_safari14_reader_and_admin():
+    """Regression checks for the 2026-12-12 frontend audit: default-deny reader class, zero JS lookbehinds
+    (Safari < 16.4), Safari 14 aspect-ratio fallbacks, landscape phone side-by-side reader, lazy #thumbs,
+    single Retina page-image download, shared-account localPos isolation, wardrobe sticker lightbox, and
+    admin signupBars rolling-window total."""
+    index = (WEB / "index.html").read_text(encoding="utf-8")
+    app = APP.read_text(encoding="utf-8")
+    css = (WEB / "style.css").read_text(encoding="utf-8")
+    admin_js = (WEB / "admin.js").read_text(encoding="utf-8")
+    admin_css = (WEB / "admin.css").read_text(encoding="utf-8")
+    login_js = (WEB / "login.js").read_text(encoding="utf-8")
+
+    # 1. Default-deny admin chrome before /api/me resolves
+    assert '<html lang="zh-CN" class="role-reader">' in index
+
+    # 2. Safari < 16.4 rejects JS regex lookbehinds at parse time; Safari < 14.1 drops CSS `inset:`
+    for name, src in (("app.js", app), ("admin.js", admin_js), ("login.js", login_js)):
+        assert "(?<" not in src, f"JS lookbehind in {name}"
+    assert re.findall(r"(?:^|[;{\s])inset\s*:", css + "\n" + admin_css) == []
+
+    # 3. Safari 14 aspect-ratio fallback, landscape phone side-by-side reader, 360px bar hiding empty #crumb
+    assert "@supports not (aspect-ratio: 1) {" in css and ".wp-frame { height: 0; padding-top:" in css
+    land = css[css.index("@media (max-height: 500px) and (orientation: landscape) {"):]
+    land = land[:land.index("\n}\n")]
+    assert "#reader { flex-direction: row; }" in land and "#left { flex: 1 1 58% !important; height: auto; }" in land
+    assert "#bar:not(.reading) #crumb { display: none; }" in css
+    assert "color-scheme: light dark;" in css
+    assert "#adm { height: calc(100% - var(--top));" in admin_css
+
+    # 4. Lazy #thumbs (data-src + IntersectionObserver), single-download render(), glossary cap, no window.retry
+    assert 'data-src="/api/mag/' in app and "IntersectionObserver" in app
+    assert '<img draggable="false">' in app
+    assert "const GLOSS_LIMIT = 200;" in app
+    assert "window.retry" not in app
+    assert "clearPolls()" in app and "clearNewsRetry()" in app and "closeAllDlgs()" in app
+    assert "const startedSetup = !!setupToken;" in login_js
+
+    # 5. Wardrobe sticker (idx >= WD.stageLen) opens alone in lightbox
+    assert "else if (WD.gallery[idx]) {\n    WD.lbAll = [WD.gallery[idx]];\n    at = 0;\n  }" in app
+
+    # 6. Shared account localPos isolation + admin signupBars rolling window covers oldest partial Beijing day
+    check_js = r"""
+const fs = require("fs");
+const app = fs.readFileSync(process.argv[1], "utf8");
+const adm = fs.readFileSync(process.argv[2], "utf8");
+// Evaluate localPos + rememberPos with mocked store/ME
+const mem = {};
+var store = { get: (k, d) => (k in mem ? mem[k] : d), set: (k, v) => { mem[k] = v; } };
+var ME = { auth: true, user: { name: "alice", role: "reader" } };
+var RS = { skew: 0, pending: null, timer: 0, SAVE_AFTER: 1500 };
+function flushPos() {}
+eval(app.match(/const syncOn = .*\n/)[0].replace("const", "var"));
+eval(app.match(/function localPos\([\s\S]*?\n\}\n/)[0]);
+eval(app.match(/function rememberPos\([\s\S]*?\n\}\n/)[0]);
+rememberPos("m1", 12);
+const alicePos = localPos("m1")?.page;
+ME.user = { name: "pub", role: "reader", shared: true };
+const sharedSeesAlice = localPos("m1");
+rememberPos("m2", 5);
+ME.user = { name: "bob", role: "reader" };
+const bobSeesShared = localPos("m2")?.page;
+const bobSeesAlice = localPos("m1");
+// Evaluate signupBars in admin.js when rolling 7-day window overlaps 8 Beijing calendar days
+var D = { hours: 168 };
+var esc = s => String(s);
+eval(adm.match(/function signupBars\([\s\S]*?\n\}\n/)[0]);
+const BJ = 8 * 3600e3, nowBj = Date.now() + BJ;
+const d0 = new Date(nowBj - 7 * 86400e3).toISOString().slice(0, 10);
+const d7 = new Date(nowBj).toISOString().slice(0, 10);
+const html = signupBars({ [d0]: 2, [d7]: 3 });
+const bars = (html.match(/class="d-bar"/g) || []).length;
+console.log(JSON.stringify({ alicePos, sharedSeesAlice, bobSeesShared, bobSeesAlice, bars, hasOldest: html.includes(d0), hasNewest: html.includes(d7) }));
+"""
+    out = json.loads(subprocess.run(["node", "-e", check_js, str(APP), str(WEB / "admin.js")],
+                                    capture_output=True, text=True, check=True).stdout)
+    assert out["alicePos"] == 12
+    assert out["sharedSeesAlice"] is None   # shared account never reads a private account's local progress
+    assert out["bobSeesShared"] == 5        # shared account writes anonymous local progress (who="")
+    assert out["bobSeesAlice"] is None
+    assert out["bars"] == 8 and out["hasOldest"] and out["hasNewest"]
+
+

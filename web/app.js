@@ -71,6 +71,7 @@ const S = {
   boxes: false, selecting: false, data: {}, resp: {}, polls: {},
   fit: store.get("fit", "page"), zoom: store.get("zoom", 1),
   tap: store.get("tap", "sheet"),  // phones: "sheet" (tap a passage -> the sheet scrolls to it) or "bubble"
+  thumbsMag: null,
 };
 // Phones (portrait): the page fills the screen and the translation lives in a bottom sheet with three
 // heights: 0 = just a strip with the page title, 1 = half the screen, 2 = almost all of it.
@@ -123,10 +124,14 @@ function closeDlg(dlg) {
 const SHEET = { mq: matchMedia("(max-width: 600px), (max-width: 860px) and (orientation: portrait)"),
   lvl: store.get("sheet", 0) };
 const sheetOn = () => SHEET.mq.matches;
+const REDUCED_MOTION_MQ = matchMedia("(prefers-reduced-motion: reduce)");
 // landscape phones hide the fit/zoom buttons, so they must not inherit a fit or zoom saved elsewhere
 const LANDPHONE = matchMedia("(max-height: 500px) and (orientation: landscape)");
 const fixedFit = () => sheetOn() || LANDPHONE.matches;
-mqOn(LANDPHONE, () => fitPages());
+mqOn(LANDPHONE, () => {
+  if (!fixedFit() && S.mag && !$("#reader").hidden && S.thumbsMag !== S.mag.id) { buildThumbs(); syncCurThumbs(visiblePages()); centerThumb(); }
+  fitPages();
+});
 // A picture printed across two pages (the server tells which pages: maglens.spreads) is shown as one, across
 // the window, with each page's translation under it. On a screen with the room for it only.
 const WIDE = matchMedia("(min-width: 900px) and (min-height: 501px)");
@@ -139,6 +144,7 @@ mqOn(WIDE, () => { if (S.mag && !$("#reader").hidden && S.spread === "auto") ren
 // Track recent touch timestamps to guard against WebKit #214609 (iOS/iPadOS 14.x firing phantom pointerType="mouse"
 // pointerenter/pointerdown events immediately after touch taps).
 let lastTouch = 0, lastPtr = { type: "", at: 0 };
+const COARSE_MQ = matchMedia("(hover: none), (pointer: coarse)");
 const noteTouch = () => { lastTouch = Date.now(); document.documentElement.classList.add("touch-ui"); };
 window.addEventListener("touchstart", noteTouch, { passive: true, capture: true });
 window.addEventListener("touchend", noteTouch, { passive: true, capture: true });
@@ -152,15 +158,14 @@ const notePtr = e => {
 document.addEventListener("pointerdown", notePtr, true);
 document.addEventListener("pointerup", notePtr, true);
 const isMouseHover = e => e.pointerType === "mouse" && Date.now() - lastTouch > 800;
-const tapUiOn = () => sheetOn() || document.documentElement.classList.contains("touch-ui")
-  || matchMedia("(hover: none), (pointer: coarse)").matches;
+const tapUiOn = () => sheetOn() || document.documentElement.classList.contains("touch-ui") || COARSE_MQ.matches;
 const isTouchTap = () => {
   const now = Date.now();
   const hasTouch = now - lastTouch < 1000;
   const hasPtr = now - lastPtr.at < 1000 && !!lastPtr.type;
   if (hasPtr && (!hasTouch || lastPtr.at > lastTouch)) return lastPtr.type !== "mouse";
   if (hasTouch) return true;
-  return matchMedia("(hover: none), (pointer: coarse)").matches;
+  return COARSE_MQ.matches;
 };
 
 // ---------------------------------------------------------------- routing
@@ -168,16 +173,31 @@ function setTopNav(tab) {
   for (const a of document.querySelectorAll("#topnav a"))
     a.classList.toggle("on", a.dataset.tab === tab);
 }
+function closeAllDlgs() {
+  for (const d of document.querySelectorAll("dialog[open]")) closeDlg(d);
+}
+function clearPolls() {
+  for (const k of Object.keys(S.polls)) { clearTimeout(S.polls[k]); delete S.polls[k]; }
+  clearTimeout(prefetchTimer); prefetchTimer = 0;
+}
+let routeSeq = 0;
 window.addEventListener("hashchange", route);
 async function route() {
+  const seq = ++routeSeq;
   hidePop();    // (it hangs on <body>: leaving the reader with the pointer on a passage would leave it up)
-  const m = location.hash.match(/^#\/m\/([\w]+)(?:\/(\d+))?/);
-  if (m) return openReader(m[1], m[2] ? +m[2] - 1 : await resumePage(m[1]));
-  const n = location.hash.match(/^#\/news(?:\/([^/?#]+))?/);   // (any date: one no issue has gets a notice)
-  if (n) return openNews(n[1] || null);
-  const w = location.hash.match(/^#\/wardrobe(?:\/([^/?#]+))?/);   // (any slug: one no issue has gets a notice)
-  if (w) return openWardrobe(w[1] || null);
-  showShelf(true);   // #/ (every magazine) or #/t/<topic> (the issues with that tag)
+  closeAllDlgs();
+  const h = location.hash;
+  const m = h.match(/^#\/m\/([\w]+)(?:\/(\d+))?(?:$|[/?#])/);
+  if (m) return openReader(m[1], m[2] ? +m[2] - 1 : null, seq);
+  if (h === "#/news" || h.startsWith("#/news/")) {
+    const n = h.match(/^#\/news(?:\/([^/?#]+))?/);   // (any date: one no issue has gets a notice)
+    if (n) return openNews(n[1] || null);
+  }
+  if (h === "#/wardrobe" || h.startsWith("#/wardrobe/")) {
+    const w = h.match(/^#\/wardrobe(?:\/([^/?#]+))?/);   // (any slug: one no issue has gets a notice)
+    if (w) return openWardrobe(w[1] || null);
+  }
+  showShelf(true, seq);   // #/ (every magazine) or #/t/<topic> (the issues with that tag)
 }
 
 // ---------------------------------------------------------------- reading sync
@@ -189,7 +209,7 @@ async function route() {
 // `at`), so a phone whose clock is off doesn't win or lose by mistake. maglens.who.<id> = the account
 // that wrote the entry: on a shared browser, another account's local positions are ignored. Every
 // server call fails soft (offline, 429, ...): we just keep using localStorage.
-const RS = { server: null, timer: 0, pending: null, skew: 0, SAVE_AFTER: 1500 };
+const RS = { server: null, serverAt: 0, timer: 0, pending: null, skew: 0, SAVE_AFTER: 1500 };
 // local single-user mode and issue-limited accounts (the shared public trial account, used by many
 // strangers) keep the position in this browser only
 // same rule as the server: not for a shared account (the public trial: many strangers); a guest is one browser
@@ -198,11 +218,11 @@ const atMs = e => (e && Date.parse(e.at)) || 0;
 const newer = (a, b) => (!a ? b : !b ? a : atMs(b) > atMs(a) ? b : a);
 function noteSkew(r) { const d = Date.parse(r.headers.get("date")); if (d) RS.skew = d - Date.now(); }
 function localPos(id) {
-  // who.<id>: the account that read it here, or "" for a guest (this browser's, whoever it is now). An account
-  // takes its own and guests' places; a guest takes only guests' (never an account's who used this browser)
+  // who.<id>: the account that read it here, or "" for a guest/shared account (this browser's, whoever it is now).
+  // A private account takes its own and anonymous local places; a guest or shared account never inherits a private account's.
   const page = store.get("last." + id, null), who = store.get("who." + id, null);
-  const mine = who === null || who === "" || (!ME.user?.guest && who === ME.user?.name);
-  if (!Number.isInteger(page) || (syncOn() && !mine)) return null;
+  const mine = who === null || who === "" || (!ME.user?.guest && !ME.user?.shared && who === ME.user?.name);
+  if (!Number.isInteger(page) || (ME.auth && !mine)) return null;
   return { mag_id: id, page, at: store.get("at." + id, "") };
 }
 // newest known position in one issue (server or this browser), or null
@@ -210,24 +230,25 @@ function knownPos(id) {
   const s = RS.server?.pages?.[id];
   return newer(localPos(id), s && { mag_id: id, ...s });
 }
-async function loadServerPos() {
+async function loadServerPos(freshMs = 0) {
   if (!syncOn()) return null;
+  if (freshMs > 0 && RS.server && Date.now() - RS.serverAt < freshMs) return RS.server;
   try {
     const r = await fetch("/api/reading", { cache: "no-store" });
     noteSkew(r);
-    if (r.ok) RS.server = await r.json();
+    if (r.ok) { RS.server = await r.json(); RS.serverAt = Date.now(); }
   } catch {}
   return RS.server;
 }
 async function resumePage(id) {
-  await loadServerPos();
+  await loadServerPos(4000);
   return knownPos(id)?.page ?? 0;
 }
 function rememberPos(id, page) {
   store.set("lastMag", id); store.set("last." + id, page);
   store.set("at." + id, new Date(Date.now() + RS.skew).toISOString());
+  if (ME.auth && ME.user) store.set("who." + id, (ME.user.guest || ME.user.shared) ? "" : ME.user.name);
   if (!syncOn()) return;
-  store.set("who." + id, ME.user.guest ? "" : ME.user.name);  // a guest's: this browser's (see localPos)
   if (RS.pending && RS.pending.mag_id !== id) flushPos();  // switched issues: keep where the last one stopped
   RS.pending = { mag_id: id, page };
   clearTimeout(RS.timer);
@@ -236,17 +257,21 @@ function rememberPos(id, page) {
 function flushPos(keepalive = false) {
   clearTimeout(RS.timer);
   const body = RS.pending;
-  if (!body) return;
+  if (!body) return Promise.resolve();
   RS.pending = null;
-  fetch("/api/reading", { method: "PUT", headers: { "Content-Type": "application/json" },
+  return fetch("/api/reading", { method: "PUT", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body), keepalive })
     .then(r => { noteSkew(r); return r.ok ? r.json() : null; })
     .then(j => {
       if (!j) return;
       if (store.get("last." + body.mag_id) === body.page) store.set("at." + body.mag_id, j.at);  // one clock
       if (RS.server) {
-        RS.server.pages[body.mag_id] = { page: body.page, at: j.at };
-        RS.server.last = { mag_id: body.mag_id, page: body.page, at: j.at };
+        const at = atMs({ at: j.at });
+        if (!RS.server.pages[body.mag_id] || at >= atMs(RS.server.pages[body.mag_id]))
+          RS.server.pages[body.mag_id] = { page: body.page, at: j.at };
+        if (!RS.server.last || at >= atMs(RS.server.last))
+          RS.server.last = { mag_id: body.mag_id, page: body.page, at: j.at };
+        RS.serverAt = Date.now();
       }
     })
     .catch(() => {});
@@ -255,57 +280,77 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 window.addEventListener("pagehide", () => flushPos(true));
 
 // ---------------------------------------------------------------- shelf
-async function showShelf(byLink = false) {
+async function showShelf(byLink = false, seq = routeSeq) {
   // from one topic to another (a link: #/ <-> #/t/...) the shelf is already up: same data, not a new visit.
   // Anything else that draws it again (rescan, ...) fetches afresh.
   const moving = byLink && !$("#shelf").hidden && SH.data;
   $("#reader").hidden = true; $("#tools").hidden = true; $("#news").hidden = true; $("#wardrobe").hidden = true; $("#shelf").hidden = false;
   $("#bar").classList.remove("reading");
   setTopNav("shelf");
-  flushPos();  // coming back from the reader: save where it stopped right away
+  clearPolls();
+  clearNewsRetry();
+  const flushed = flushPos();  // coming back from the reader: save where it stopped right away
   dwellEnd();
   closeNewsLightbox();   // left open on the news or wardrobe page (the back button)
-  const [lib, server, newsList, wardrobeList] = moving ? SH.data : await Promise.all([
-    api("/api/library"),
-    loadServerPos(),
-    api("/api/news").catch(() => ({ issues: [] })),
-    api("/api/wardrobe").catch(() => ({ episodes: [] })),
-  ]);
-  SH.data = [lib, server, newsList, wardrobeList];
-  setUser(lib.user, lib.auth);
-  renderShelfBanners(newsList?.issues || [], wardrobeList?.episodes || []);
-  if (!moving) track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
-  inappHint();
-  lib.magazines.sort(byIssue);
-  const ready = lib.magazines.filter(m => m.available).length;
-  $("#status").textContent = "";
-  $("#shelf-head").innerHTML = isAdmin()
-    ? `${lib.magazines.filter(m => !m.placeholder).length} 本` + (lib.mock ? ` · <span class="warn">模拟模式：未检测到 ANTHROPIC_API_KEY</span>` : "") +
-      ` <button id="rescan" title="杂志目录：${esc(lib.dir)}">重新扫描</button>`
-    : `${ready} 本可以阅读`;
-  if ($("#rescan")) $("#rescan").onclick = async () => { await api("/api/library/rescan", { method: "POST" }); showShelf(); };
+  let data;
+  if (moving) {
+    data = SH.data;
+  } else {
+    try {
+      data = await Promise.all([
+        api("/api/library"),
+        flushed.then(() => loadServerPos()),
+        api("/api/news").catch(() => ({ issues: [] })),
+        api("/api/wardrobe").catch(() => ({ episodes: [] })),
+      ]);
+    } catch (e) {
+      if (seq !== routeSeq || $("#shelf").hidden) return;
+      if (e.status === 429) slowDown(e.retry);
+      $("#grid").innerHTML = `<div class="empty">书架暂时加载不出来（${esc(String(e.status || e.message))}）<br><button type="button" id="shelf-retry">重试</button></div>`;
+      if ($("#shelf-retry")) $("#shelf-retry").onclick = () => showShelf(false);
+      return;
+    }
+    if (seq !== routeSeq || $("#shelf").hidden) return;
+    SH.data = data;
+  }
+  const [lib, server, newsList, wardrobeList] = data;
+  if (!moving) {
+    setUser(lib.user, lib.auth);
+    if (!isAdmin() && !P.last) P.last = { magazines: lib.magazines.filter(m => !m.placeholder) };
+    renderShelfBanners(newsList?.issues || [], wardrobeList?.episodes || []);
+    track("shelf");  // the top of the funnel (after setUser: on a fresh load we only now know who this is)
+    inappHint();
+    lib.magazines.sort(byIssue);
+    const ready = lib.magazines.filter(m => m.available).length;
+    $("#status").textContent = "";
+    $("#shelf-head").innerHTML = isAdmin()
+      ? `${lib.magazines.filter(m => !m.placeholder).length} 本` + (lib.mock ? ` · <span class="warn">模拟模式：未检测到 ANTHROPIC_API_KEY</span>` : "") +
+        ` <button id="rescan" title="杂志目录：${esc(lib.dir)}">重新扫描</button>`
+      : `${ready} 本可以阅读`;
+    if ($("#rescan")) $("#rescan").onclick = async () => { await api("/api/library/rescan", { method: "POST" }); showShelf(); };
 
-  // continue reading: the magazine read last (on this browser or, when logged in, on any device of
-  // this account), at the newest page known for it
-  const openable = id => lib.magazines.find(m => m.id === id && canOpen(m));
-  const cand = [localPos(store.get("lastMag")), server?.last].filter(e => e && openable(e.mag_id))
-    .reduce((a, b) => newer(a, b), null);
-  const last = cand && openable(cand.mag_id);
-  $("#continue").innerHTML = last ? (() => {
-    const p = (knownPos(last.id)?.page ?? 0) + 1;
-    // no page in the link: route() resolves the newest position when it is clicked, so a shelf left
-    // open for hours doesn't send the reader back (and save that old page over a newer one)
-    return `<a class="cont" href="#/m/${last.id}">
-      <span class="sticker" aria-hidden="true">つづき！</span>
-      <img alt="" src="/api/mag/${last.id}/page/${last.cover || 0}.png?w=360">
-      <span class="info">
-        <span class="k">上次读到这儿</span>
-        <span class="ttl">${esc(`${seriesName(last)} ${issueName(last)}`)}</span>
-        <span class="row"><span class="bar"><i style="width:${pct(p, last.pages).toFixed(1)}%"></i></span>第 ${p} / ${last.pages} 页</span>
-      </span>
-      <span class="go">接着读 →</span>
-    </a>`;
-  })() : "";
+    // continue reading: the magazine read last (on this browser or, when logged in, on any device of
+    // this account), at the newest page known for it
+    const openable = id => lib.magazines.find(m => m.id === id && canOpen(m));
+    const cand = [localPos(store.get("lastMag")), server?.last].filter(e => e && openable(e.mag_id))
+      .reduce((a, b) => newer(a, b), null);
+    const last = cand && openable(cand.mag_id);
+    $("#continue").innerHTML = last ? (() => {
+      const p = (knownPos(last.id)?.page ?? 0) + 1;
+      // no page in the link: route() resolves the newest position when it is clicked, so a shelf left
+      // open for hours doesn't send the reader back (and save that old page over a newer one)
+      return `<a class="cont" href="#/m/${last.id}">
+        <span class="sticker" aria-hidden="true">つづき！</span>
+        <img alt="" src="/api/mag/${last.id}/page/${last.cover || 0}.png?w=360">
+        <span class="info">
+          <span class="k">上次读到这儿</span>
+          <span class="ttl">${esc(`${seriesName(last)} ${issueName(last)}`)}</span>
+          <span class="row"><span class="bar"><i style="width:${pct(p, last.pages).toFixed(1)}%"></i></span>第 ${p} / ${last.pages} 页</span>
+        </span>
+        <span class="go">接着读 →</span>
+      </a>`;
+    })() : "";
+  }
 
   // one row per series, with a sticker index on top so every magazine is visible at a glance. Issues this
   // account can't open come as a count per series (lib.more) and close the row as one "还有 N 期" card.
@@ -376,7 +421,7 @@ async function showShelf(byLink = false) {
       ${lib.about?.[mags[0].series] ? `<p class="series-about">${esc(lib.about[mags[0].series])}</p>` : ""}
       <div class="issues">${mags.map(card).join("")}${moreCard(mags)}</div>
     </section>`).join("") : `<div class="empty">${isAdmin() ? "目录里没有找到 PDF。" : "还没有可以阅读的杂志。"}</div>`;
-  for (const c of document.querySelectorAll("#grid .card.more.lock")) {
+  for (const c of document.querySelectorAll("#grid .card.more.lock, #grid .card.soon.lock")) {
     c.onclick = openUnlock;
     c.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openUnlock(); } };
   }
@@ -384,21 +429,28 @@ async function showShelf(byLink = false) {
   const toSeries = (id, how) => {
     track(how);
     if (shelfTopic()) { SH.scrollTo = id; location.hash = "#/"; return; }
-    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const target = document.getElementById(id), sh = $("#shelf");
+    if (target && sh) scrollToY(sh, sh.scrollTop + target.getBoundingClientRect().top - sh.getBoundingClientRect().top - 16, !REDUCED_MOTION_MQ.matches);
   };
   for (const b of document.querySelectorAll("#grid .chip")) b.onclick = () => toSeries(b.dataset.to, "chip");
   for (const a of document.querySelectorAll("#side .side-mag")) a.onclick = e => { e.preventDefault(); toSeries(a.dataset.to, "chip"); };
   for (const a of document.querySelectorAll("#side .side-t, #grid .topic-chip")) a.onclick = () => { if (a.getAttribute("href") !== "#/") track("topic"); };
   if (SH.scrollTo && !topic) {
-    document.getElementById(SH.scrollTo)?.scrollIntoView({ block: "start" });
+    const target = document.getElementById(SH.scrollTo), sh = $("#shelf");
+    if (target && sh) scrollToY(sh, sh.scrollTop + target.getBoundingClientRect().top - sh.getBoundingClientRect().top - 16, false);
     SH.scrollTo = null;
   } else if (topic && SH.topic !== topic) {   // a new topic: its title in view (not when the shelf just refreshes)
     const top = $("#grid").getBoundingClientRect().top - $("#shelf").getBoundingClientRect().top + $("#shelf").scrollTop;
-    if ($("#shelf").scrollTop > top - 16) $("#shelf").scrollTo({ top: Math.max(0, top - 16) });
+    if ($("#shelf").scrollTop > top - 16) scrollToY($("#shelf"), Math.max(0, top - 16), false);
   }
   SH.topic = topic;
-  if (topic) $("#side .side-t.on")?.scrollIntoView({ block: "nearest" });
-  $("#grid .topic-chip.on")?.scrollIntoView({ block: "nearest", inline: "center" });
+  const sideOn = topic && $("#side .side-t.on");
+  if (sideOn && $("#side").clientHeight) scrollChildIntoView($("#side"), sideOn, 8, false);
+  const chipOn = $("#grid .topic-chip.on"), chipBar = chipOn?.parentElement;
+  if (chipOn && chipBar && chipBar.clientWidth) {
+    const left = Math.max(0, chipOn.offsetLeft - (chipBar.clientWidth - chipOn.offsetWidth) / 2);
+    if (chipBar.scrollTo) chipBar.scrollTo({ left }); else chipBar.scrollLeft = left;
+  }
 }
 // #/t/<topic>: the shelf shows only that topic's issues
 const shelfTopic = () => { const t = location.hash.match(/^#\/t\/(.+)$/); try { return t ? decodeURIComponent(t[1]) : null; } catch { return null; } };
@@ -411,26 +463,49 @@ const canOpen = m => m.available || (isAdmin() && !m.placeholder);
 // guests: the rest comes with an account; a trial account already has one
 const closedWord = user => user?.guest ? "注册后解锁" : user?.trial ? "试读不开放" : "不开放";
 function card(m) {
-  const open = canOpen(m);
+  const open = canOpen(m), closedPh = !open && m.placeholder && m.closed;
+  const lock = closedPh && ME.user?.guest;
+  const sub = m.placeholder
+    ? `${esc(seriesName(m))} · ${closedPh ? closedWord(ME.user) : "即将上线"}`
+    : cardLine(m);
   return `
-    <${open ? "a" : "div"} class="card${open ? "" : " soon"}" data-id="${m.id}" ${open ? `href="#/m/${m.id}"` : ""}>
-      ${open ? `<img loading="lazy" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">`
-        : `<div class="ph">COMING SOON</div>`}
+    <${open ? "a" : "div"} class="card${open ? "" : " soon"}${lock ? " lock" : ""}" data-id="${m.id}" ${open ? `href="#/m/${m.id}"` : lock ? `role="button" tabindex="0"` : ""}>
+      ${open ? `<img loading="lazy" decoding="async" width="288" height="360" alt="" src="/api/mag/${m.id}/page/${m.cover || 0}.png?w=360">`
+        : `<div class="ph">${closedPh ? closedWord(ME.user) : "COMING SOON"}</div>`}
       <div class="t">${esc(issueName(m))}</div>
       ${m.theme ? `<div class="th">${esc(m.theme)}</div>` : ""}
-      <div class="s">${m.placeholder ? `${esc(seriesName(m))} · 即将上线` : cardLine(m)}</div>
+      <div class="s">${sub}</div>
       ${isAdmin() && !m.available && !m.placeholder ? `<div class="prog"><i style="width:${(100 * m.done / m.pages).toFixed(1)}%"></i></div>` : ""}
     </${open ? "a" : "div"}>`;
 }
 
 // ---------------------------------------------------------------- reader
-async function openReader(id, page) {
+async function openReader(id, page, seq = routeSeq) {
   $("#shelf").hidden = true; $("#news").hidden = true; $("#wardrobe").hidden = true; $("#reader").hidden = false; $("#tools").hidden = false;
   $("#bar").classList.add("reading");
   setTopNav("");
+  clearNewsRetry();
   closeNewsLightbox();
-  if (!S.mag || S.mag.id !== id) {
-    S.mag = await api(`/api/mag/${id}`); S.data = {}; S.resp = {};
+  if (sheetOn()) setSheet(SHEET.lvl, false);
+  const switching = !S.mag || S.mag.id !== id;
+  if (switching) {
+    clearPolls();
+    if (prefetched.size > 120) prefetched.clear();
+    let mag;
+    try {
+      const [m] = await Promise.all([api(`/api/mag/${id}`), page === null ? loadServerPos(4000) : null]);
+      mag = m;
+    } catch (e) {
+      if (seq !== routeSeq || $("#reader").hidden) return;
+      if (e.status === 429) slowDown(e.retry);
+      S.mag = null; S.data = {}; S.resp = {}; S.thumbsMag = null;
+      $("#pages").innerHTML = ""; $("#thumbs").innerHTML = "";
+      $("#panel").innerHTML = `<div class="empty">${e.status === 404 || e.status === 403
+        ? "这本杂志打不开或没有权限查看。" : `加载失败（${esc(String(e.status || e.message))}）`}<br><a href="#/">返回书架</a></div>`;
+      return;
+    }
+    if (seq !== routeSeq || $("#reader").hidden) return;
+    S.mag = mag; S.data = {}; S.resp = {}; S.thumbsMag = null;
     track("open", { mag: id });
     FB.draft = "";  // a draft belongs to the magazine it was written in
     setOrder();
@@ -438,8 +513,12 @@ async function openReader(id, page) {
     $("#pagetotal").textContent = "/ " + S.mag.pages;
     $("#btn-export").href = `/api/mag/${id}/export.md`;
     buildThumbs();
+  } else if (page === null) {
+    await loadServerPos(4000);
+    if (seq !== routeSeq || $("#reader").hidden) return;
   }
-  S.page = clampPage(page);
+  const target = page === null ? (knownPos(id)?.page ?? 0) : page;
+  S.page = clampPage(target);
   rememberPos(id, S.page);
   render();
 }
@@ -461,7 +540,7 @@ function basePageHeight(w, h, n, k = 1) {
 }
 function fitPages(anchor) {
   const st = $("#stage"), pgs = document.querySelectorAll(".pg");
-  if (!S.mag || !pgs.length) return;
+  if (!S.mag || !pgs.length || $("#reader").hidden || !st.clientWidth || !st.clientHeight) return;
   // keep the point under `anchor` (or the centre) fixed while resizing
   const rect = st.getBoundingClientRect();
   const ax = anchor ? anchor.x - rect.left : st.clientWidth / 2, ay = anchor ? anchor.y - rect.top : st.clientHeight / 2;
@@ -480,8 +559,8 @@ function fitPages(anchor) {
     p.style.height = ph + "px"; p.style.width = pw + "px";
     // the bands hang out of #pages (which clips them); the boxes on the page still go by the whole image
     p.style.marginTop = top ? -Math.round(top * ph) + "px" : ""; p.style.marginBottom = bottom ? -Math.round(bottom * ph) + "px" : "";
-    const img = p.querySelector("img");
-    if (img && !img.src.endsWith("w=" + want) && !(want === 1600 && img.src.endsWith("w=2400")))
+    const img = p.querySelector("img"), cur = img?.getAttribute("src") || "";
+    if (img && !cur.endsWith("w=" + want) && !(want === 1600 && cur.endsWith("w=2400")))
       img.src = `/api/mag/${S.mag.id}/page/${p.dataset.page}.png?w=${want}`;
   });
   st.scrollLeft = fx * st.scrollWidth - ax; st.scrollTop = fy * st.scrollHeight - ay;
@@ -536,8 +615,8 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
 // page past 22% of the width, or on a quick flick, and otherwise springs back.
 {
   const LOCK = 10, COMMIT = 0.22, FLICK = 0.35, LONGPRESS = 500, EDGE = 16;  // px, × stage width, px/ms, ms, px
-  const panel = $("#panel"), stage = $("#stage"), calm = matchMedia("(prefers-reduced-motion: reduce)");
-  const still = () => calm.matches;
+  const panel = $("#panel"), stage = $("#stage");
+  const still = () => REDUCED_MOTION_MQ.matches;
   const deltaOf = dx => dx > 0 ? (S.rtl ? 1 : -1) : (S.rtl ? -1 : 1);  // same as ←/→ and the ‹ › buttons
   const canGo = d => { const v = visiblePages(); return d > 0 ? posOf(v[v.length - 1]) < S.order.length - 1 : posOf(v[0]) > 0; };
   // flags kept on <html> so CSS can hand gestures back to the browser when the page is pinch-zoomed
@@ -561,7 +640,7 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
   function start(e) {
     if (g && e.touches.length > 1) return cancel();  // a second finger joined: a pinch, not a swipe
     g = null;
-    if (busy || !sheetOn() || e.touches.length !== 1 || pinched() || S.selecting || stage.classList.contains("pannable")) return;
+    if (busy || !S.mag || $("#reader").hidden || !sheetOn() || e.touches.length !== 1 || pinched() || S.selecting || stage.classList.contains("pannable")) return;
     if (e.target.closest("input, textarea, select, button, a, label, [contenteditable], #grab, #bubble")) return;
     if (!getSelection().isCollapsed || scrollsX(e.target, e.currentTarget)) return;  // adjusting a text selection
     const t = e.touches[0];
@@ -611,6 +690,7 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
     // Hidden until the next page is in. (The whole stage moves, not #pages inside it: a shifted child would
     // widen the stage's scrollable area, and a fitPages() during the drag would mark the stage .pannable.)
     reset();
+    if (!S.mag || $("#reader").hidden || !sheetOn()) { busy = false; return; }
     for (const el of [stage, panel]) el.style.opacity = "0";
     const before = location.hash;
     go(d, "swipe");
@@ -647,9 +727,12 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
     const h = hint; hint = null;
     h.classList.add("out"); setTimeout(() => h.remove(), 400);
   }
+  let hintObs = null;
   function maybeHint() {
-    if (hint || $("#reader").hidden || !sheetOn() || store.get("swipeHint", false)) return;
+    if (store.get("swipeHint", false)) { hintObs?.disconnect(); hintObs = null; return; }
+    if (hint || $("#reader").hidden || !sheetOn()) return;
     store.set("swipeHint", true);
+    hintObs?.disconnect(); hintObs = null;
     hint = document.createElement("div");
     hint.id = "swipe-hint"; hint.setAttribute("aria-hidden", "true");
     hint.textContent = "← 左右滑动翻页 →";
@@ -658,7 +741,10 @@ const pinched = () => (window.visualViewport?.scale || 1) > 1.01;  // panning a 
     $("#left").appendChild(hint);
     setTimeout(hideHint, 3000);
   }
-  new MutationObserver(maybeHint).observe($("#reader"), { attributes: true, attributeFilter: ["hidden"] });
+  if (!store.get("swipeHint", false)) {
+    hintObs = new MutationObserver(maybeHint);
+    hintObs.observe($("#reader"), { attributes: true, attributeFilter: ["hidden"] });
+  }
   mqOn(SHEET.mq, () => setTimeout(maybeHint));  // after applyLayout() has built the sheet
   maybeHint(); syncZoom();
 }
@@ -673,8 +759,11 @@ $("#stage").addEventListener("mousedown", e => {
     moved = true; st.classList.add("panning");
     st.scrollLeft = sl - (ev.clientX - x0); st.scrollTop = stp - (ev.clientY - y0);
   };
-  const up = () => { st.classList.remove("panning"); removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
-  addEventListener("mousemove", move); addEventListener("mouseup", up);
+  const up = () => {
+    st.classList.remove("panning");
+    removeEventListener("mousemove", move); removeEventListener("mouseup", up); removeEventListener("blur", up);
+  };
+  addEventListener("mousemove", move); addEventListener("mouseup", up); addEventListener("blur", up);
 });
 // refit whenever the stage changes size (window resize, divider drag, rotation, progress strip appearing)
 {
@@ -723,16 +812,24 @@ function go(delta, how) {
 // Warm the browser cache with the next 2 pages (2 spreads in spread mode) in reading order, at the
 // width render() will ask for, so turning the page doesn't wait on the network.
 const prefetched = new Set();
+let prefetchTimer = 0;
 function prefetchAhead(vis) {
-  const pos = posOf(vis[vis.length - 1]);
-  for (const n of S.order.slice(pos + 1, pos + 1 + (S.spread === "all" ? 4 : 2))) {
-    const url = `/api/mag/${S.mag.id}/page/${n}.png?w=${S.imgW || 1600}`;
-    if (prefetched.has(url)) continue;
-    prefetched.add(url);
-    const im = new Image();
-    im.onerror = () => prefetched.delete(url);  // e.g. rate limited: try again on a later page turn
-    im.src = url;
-  }
+  clearTimeout(prefetchTimer);
+  const magId = S.mag?.id;
+  if (!magId) return;
+  prefetchTimer = setTimeout(() => {
+    if (!S.mag || S.mag.id !== magId || $("#reader").hidden) return;
+    if (prefetched.size > 120) prefetched.clear();
+    const pos = posOf(vis[vis.length - 1]);
+    for (const n of S.order.slice(pos + 1, pos + 1 + (S.spread === "all" ? 4 : 2))) {
+      const url = `/api/mag/${magId}/page/${n}.png?w=${S.imgW || 1600}`;
+      if (prefetched.has(url)) continue;
+      prefetched.add(url);
+      const im = new Image();
+      im.onerror = () => prefetched.delete(url);  // e.g. rate limited: try again on a later page turn
+      im.src = url;
+    }
+  }, 260);
 }
 
 function centerThumb() {
@@ -742,7 +839,18 @@ function centerThumb() {
     if (th.scrollTo) th.scrollTo({ left }); else th.scrollLeft = left;
   }
 }
+function syncCurThumbs(vis) {
+  for (const t of document.querySelectorAll("#thumbs img.cur")) t.classList.remove("cur");
+  for (const n of vis) {
+    const t = $(`#thumbs img[data-page="${n}"]`);
+    if (t) {
+      t.classList.add("cur");
+      if (t.dataset.src && !t.getAttribute("src")) { t.src = t.dataset.src; delete t.dataset.src; }
+    }
+  }
+}
 function render() {
+  if (!S.mag) return;
   const vis = visiblePages(), wide = spreadLayout(vis);
   clearTimeout(sheetActTimer);
   closeBubble(); hidePop();
@@ -755,10 +863,11 @@ function render() {
   syncToolButtons();
   // left: page images. Two pages keep the magazine's own binding (bound on the right, as most are: the lower
   // page number on the right) whatever the turn direction, so two-page photos and layouts stay in one piece.
+  // `src` is omitted here so fitPages() immediately sets the exact w=1600 / w=2400 URL once (no Retina double-fetch).
   const order = S.mag.spreads?.binding === "lb" ? vis : [...vis].reverse();
   $("#pages").innerHTML = order.map(n => `
     <div class="pg" data-page="${n}">
-      <img src="/api/mag/${S.mag.id}/page/${n}.png?w=${S.imgW || 1600}" draggable="false">
+      <img draggable="false">
       <div class="ov"></div>
     </div>`).join("");
   $("#pages").classList.toggle("showboxes", S.boxes);
@@ -768,11 +877,8 @@ function render() {
   fitPages();
   prefetchAhead(vis);
   // thumbs
-  document.querySelectorAll("#thumbs img").forEach(t => {
-    t.classList.toggle("cur", vis.includes(+t.dataset.page));
-  });
+  syncCurThumbs(vis);
   centerThumb();
-  // right
   // right: the translation. Under a spread: each page's under that page.
   $("#panel").innerHTML = vis.map(n => `<div class="psec${wide ? (n === order[0] ? " at-l" : " at-r") : ""}" data-page="${n}"></div>`).join("") + feedbackForm();
   $("#panel").scrollTop = 0; $("#reader").scrollTop = 0; syncTop();
@@ -785,8 +891,18 @@ async function retryImage(img) {
   const url = img.getAttribute("src");
   if (!url || img._retrying === url) return;
   img._retrying = url;  // set before awaiting, so one failure never sends two probes
-  let r; try { r = await fetch(url, { cache: "no-store" }); } catch { img._retrying = null; return; }  // only after a failure
-  if (r.status !== 429 || !img.isConnected) { img._retrying = null; return; }
+  let r; try { r = await fetch(url, { cache: "no-store" }); } catch { img._retrying = null; img.classList.remove("waiting"); return; }
+  if (!img.isConnected) { img._retrying = null; return; }
+  if (r.status === 401) { location.href = "/"; return; }
+  if (r.status === 200) {
+    try { await r.blob(); } catch {}
+    img._retrying = null;
+    if (!img.isConnected || img.getAttribute("src") !== url) return;
+    if (img._retriedOnce !== url) { img._retriedOnce = url; img.src = url; }
+    else img.classList.remove("waiting");
+    return;
+  }
+  if (r.status !== 429) { img._retrying = null; img.classList.remove("waiting"); return; }
   const sec = retryAfter(r);
   slowDown(sec);
   img.classList.add("waiting");  // hide the browser's broken-image icon meanwhile
@@ -807,15 +923,15 @@ async function loadPage(n) {
   let r;
   try { r = await api(`/api/mag/${magId}/page/${n}`); }
   catch (e) {
-    if (S.mag?.id !== magId || !visiblePages().includes(n)) return;
+    if (S.mag?.id !== magId || $("#reader").hidden || !sec.isConnected || !visiblePages().includes(n)) return;
     if (e.status === 429) {  // reading too fast: say so, then load it by itself once allowed
       sec.innerHTML = `<div class="empty">看得太快了，稍等一下译文就出来…</div>`;
       slowDown(e.retry); S.polls[n] = setTimeout(() => loadPage(n), e.retry * 1000);
       return;
     }
-    sec.innerHTML = `<div class="err">加载失败：${e.message}</div>`; return;
+    sec.innerHTML = `<div class="err">加载失败：${esc(String(e.message))}</div>`; return;
   }
-  if (S.mag?.id !== magId || !visiblePages().includes(n)) return;
+  if (S.mag?.id !== magId || $("#reader").hidden || !sec.isConnected || !visiblePages().includes(n)) return;
   if (r.status === "done") {
     S.data[n] = r.data; if (!S.resp) S.resp = {}; S.resp[n] = r;
     drawPanel(n, r); drawBoxes(n); markThumb(n);
@@ -840,7 +956,7 @@ function head(n, d, r) {
   const meta = d ? [d.meta?.coverage != null ? `文字层覆盖 ${(d.meta.coverage * 100).toFixed(0)}%` : !isAdmin() ? "" : (d.meta?.passes?.includes("manual") ? "人工翻译" : d.meta?.passes?.includes("cli") ? "批处理" : d.meta?.text_layer === false ? "无文字层·已做分块复查" : ""),
     d.meta?.passes?.length > 1 ? `${d.meta.passes.length} 轮识别` : "", isAdmin() && r?.cost ? `$${r.cost.toFixed(3)}` : ""].filter(Boolean).join(" · ") : "";
   const v = visiblePages(), first = spreadLayout(v) ? `<span class="order">${n === v[0] ? "先读" : "后读"}</span>` : "";
-  return `<div class="phead"><b>P.${n + 1}</b>${first}${d ? `<span class="kind">${KIND_LABEL[d.page_kind] || d.page_kind}</span>` : ""}<span class="meta">${meta}</span></div>`;
+  return `<div class="phead"><b>P.${n + 1}</b>${first}${d?.page_kind ? `<span class="kind">${esc(KIND_LABEL[d.page_kind] || d.page_kind)}</span>` : ""}<span class="meta">${meta}</span></div>`;
 }
 
 // "2", "#1", "A": photo numbers and markers. Nothing to read, so keep them out of the panel.
@@ -851,11 +967,12 @@ const showJa = b => !!b.ja && squash(b.ja) !== squash(b.zh);       // Japanese w
 
 function drawPanel(n, r) {
   const d = r.data, sec = $(`.psec[data-page="${n}"]`);
+  if (!sec || !sec.isConnected) return;
   const blocks = d.blocks.filter(b => !trivial(b)).map(b => {
-    const ja = showJa(b);
+    const ja = showJa(b), btype = String(b.type || "other").replace(/[^a-z0-9_-]/gi, "");
     return `
-    <div class="blk t-${b.type}${ja ? " has-ja" : ""}" data-id="${b.id}" data-page="${n}">
-      <div class="tag">${TYPE_LABEL[b.type] || b.type}${b.supplement ? `<span class="sup">补漏</span>` : ""}</div>
+    <div class="blk t-${btype}${ja ? " has-ja" : ""}" data-id="${esc(String(b.id))}" data-page="${n}">
+      <div class="tag">${esc(TYPE_LABEL[b.type] || b.type || "")}${b.supplement ? `<span class="sup">补漏</span>` : ""}</div>
       <div class="zh">${txt(b.zh)}</div>
       ${ja ? `<div class="ja" lang="ja">${txt(b.ja)}</div>` : ""}
       ${showNote(b.note) ? `<div class="note">${txt(b.note)}</div>` : ""}
@@ -890,7 +1007,7 @@ function drawBoxes(n) {
     .sort((a, b) => (b.bbox[2] - b.bbox[0]) * (b.bbox[3] - b.bbox[1]) - (a.bbox[2] - a.bbox[0]) * (a.bbox[3] - a.bbox[1]));
   ov.innerHTML = boxes.map(b => {
     const [x0, y0, x1, y1] = b.bbox;
-    return `<div class="bx" data-id="${b.id}" style="left:${x0 * 100}%;top:${y0 * 100}%;width:${(x1 - x0) * 100}%;height:${(y1 - y0) * 100}%"></div>`;
+    return `<div class="bx" data-id="${esc(String(b.id))}" style="left:${x0 * 100}%;top:${y0 * 100}%;width:${(x1 - x0) * 100}%;height:${(y1 - y0) * 100}%"></div>`;
   }).join("");
   ov.querySelectorAll(".bx").forEach(el => {
     // Only real mouse/trackpad hover previews in #pop: on iPadOS Safari, mutating DOM in hover on a
@@ -960,9 +1077,13 @@ function showPop(n, id, el) {
   if (!spreadOn() || S.selecting || !bs.length || !blk || inView(blk)) return hidePop();
   let pop = $("#pop");
   if (!pop) { pop = document.createElement("div"); pop.id = "pop"; document.body.appendChild(pop); }
-  // what the panel below shows: the translation, both, or the Japanese alone
-  const only = S.mode === "ja", jaOf = b => only ? b.ja || "" : S.mode === "bi" && showJa(b) && b.ja.length < 160 ? b.ja : "";
-  const body = bs.map(b => (only ? "" : `<div class="zh">${txt(b.zh)}</div>`) + (jaOf(b) ? `<div class="ja" lang="ja">${txt(jaOf(b))}</div>` : "")).join("");
+  // what the panel below shows: the translation, both, or the Japanese alone (falling back to Chinese when no Japanese)
+  const only = S.mode === "ja";
+  const body = bs.map(b => {
+    if (only) return b.ja ? `<div class="ja" lang="ja">${txt(b.ja)}</div>` : b.zh ? `<div class="zh">${txt(b.zh)}</div>` : "";
+    const ja = S.mode === "bi" && showJa(b) && b.ja.length < 160 ? b.ja : "";
+    return (b.zh ? `<div class="zh">${txt(b.zh)}</div>` : "") + (ja ? `<div class="ja" lang="ja">${txt(ja)}</div>` : "");
+  }).join("");
   if (!body) return hidePop();
   pop.innerHTML = `<div class="pt">P.${n + 1} · 点一下看下面的${only ? "原文" : "译文"}</div>` + body;
   pop.hidden = false;
@@ -1017,7 +1138,10 @@ function applyLayout() {
   else { $("#right").style.height = ""; $("#reader").style.removeProperty("--peek"); }
   if (on !== prev && S.mag && !$("#reader").hidden && S.spread === "all") render();
   else fitPages();
-  if (!on && prev && S.mag && !$("#reader").hidden) centerThumb();
+  if (!on && prev && S.mag && !$("#reader").hidden) {
+    if (!fixedFit() && S.thumbsMag !== S.mag.id) { buildThumbs(); syncCurThumbs(visiblePages()); }
+    centerThumb();
+  }
   if (S.mag && document.activeElement?.id !== "magsel") fillMagSelect();  // short issue labels on phones
 }
 mqOn(SHEET.mq, applyLayout);
@@ -1026,21 +1150,21 @@ applyLayout();
 // drag the handle to resize (snaps to the nearest height); a tap cycles 0 -> 1 -> 2 -> 0
 {
   const grab = $("#grab"), right = $("#right");
-  let y0 = null, h0 = 0, moved = false, L = null;
+  let y0 = null, h0 = 0, moved = false, L = null, pid = null;
   grab.addEventListener("pointerdown", e => {
-    if (e.target.closest("button") || !sheetOn()) return;
+    if (e.target.closest("button") || !sheetOn() || e.button > 0 || pid !== null) return;
     closeBubble();
-    y0 = e.clientY; h0 = right.offsetHeight; moved = false; L = sheetLevels();
+    pid = e.pointerId; y0 = e.clientY; h0 = right.offsetHeight; moved = false; L = sheetLevels();
     grab.setPointerCapture(e.pointerId); right.classList.add("dragging");
   });
   grab.addEventListener("pointermove", e => {
-    if (y0 === null) return;
+    if (y0 === null || e.pointerId !== pid) return;
     const dy = y0 - e.clientY; if (Math.abs(dy) > 5) moved = true;
     right.style.height = Math.max(L[0], Math.min(L[2], h0 + dy)) + "px";
   });
-  const end = () => {
-    if (y0 === null) return;
-    y0 = null; right.classList.remove("dragging");
+  const end = e => {
+    if (y0 === null || e.pointerId !== pid) return;
+    y0 = null; pid = null; right.classList.remove("dragging");
     if (!moved) return setSheet((SHEET.lvl + 1) % 3);
     const h = right.offsetHeight;
     setSheet(L.reduce((b, v, i) => Math.abs(v - h) < Math.abs(L[b] - h) ? i : b, 0));
@@ -1387,20 +1511,23 @@ function sessionInfo() {
     app: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
     orient: innerHeight >= innerWidth ? "portrait" : "landscape", mode: S.mode, tap: S.tap, fs: fsIdx };
 }
-function flushEvents() {
+function flushEvents(all = false) {
   if (!T.q.length || !tracking()) return;
-  // one session per batch (the oldest queued); each event says how long ago it happened, so the server
-  // files it at the right time, not the flush's
-  const sid = T.q[0].sid, n = Math.min(60, (T.q.findIndex(x => x.sid !== sid) + 1 || T.q.length + 1) - 1);
-  const events = T.q.splice(0, n), now = Date.now();
-  const body = JSON.stringify({ sid, vid: visitorId(), events: events.map(x => ({ e: x.e, p: x.p, ago: now - x.at })) });
-  // rate limited, server trouble or no network: put them back for the next flush (bounded)
-  const again = () => { T.q.unshift(...events); T.q.splice(300); };
-  // keepalive also carries it through the tab being hidden or closed (sendBeacon can't send JSON on Chromium)
-  try {
-    fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })
-      .then(r => { if (r.status === 429 || r.status >= 500) again(); }).catch(again);
-  } catch { again(); }
+  const maxBatches = all ? 5 : 1;
+  for (let b = 0; b < maxBatches && T.q.length; b++) {
+    // one session per batch (the oldest queued); each event says how long ago it happened, so the server
+    // files it at the right time, not the flush's
+    const sid = T.q[0].sid, n = Math.min(60, (T.q.findIndex(x => x.sid !== sid) + 1 || T.q.length + 1) - 1);
+    const events = T.q.splice(0, n), now = Date.now();
+    const body = JSON.stringify({ sid, vid: visitorId(), events: events.map(x => ({ e: x.e, p: x.p, ago: now - x.at })) });
+    // rate limited, server trouble or no network: put them back for the next flush (bounded)
+    const again = () => { T.q.unshift(...events); T.q.splice(300); };
+    // keepalive also carries it through the tab being hidden or closed (sendBeacon can't send JSON on Chromium)
+    try {
+      fetch("/api/events", { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true })
+        .then(r => { if (r.status === 429 || r.status >= 500) again(); }).catch(again);
+    } catch { again(); break; }
+  }
 }
 // time on a page: from when it is shown until the next page, the shelf, or the tab being hidden
 // (a two-page spread counts both pages)
@@ -1411,15 +1538,16 @@ function dwellEnd() {
   for (const page of T.cur.pages) track("page", { mag: T.cur.mag, page, ms }, true);
   T.cur = null;
 }
-setInterval(() => flushEvents(), 15000);
+setInterval(() => { if (!document.hidden && navigator.onLine !== false) flushEvents(); }, 15000);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    const was = T.cur; dwellEnd(); flushEvents();
+    const was = T.cur; dwellEnd(); flushEvents(true);
     T.resume = was && { mag: was.mag, pages: was.pages };
   } else if (T.resume && !$("#reader").hidden && S.mag?.id === T.resume.mag) {
     dwellStart(T.resume.mag, T.resume.pages); T.resume = null;
   }
 });
+window.addEventListener("pagehide", () => { dwellEnd(); flushEvents(true); });
 
 // ---------------------------------------------------------------- table of contents & text size
 // 目录: each article's headline and the page it starts on (server: /toc); the current one is marked
@@ -1588,11 +1716,30 @@ function bindSelect(pg) {
 }
 
 // ---------------------------------------------------------------- thumbs
+let thumbObs = null;
 function buildThumbs() {
+  thumbObs?.disconnect(); thumbObs = null;
+  const box = $("#thumbs");
+  if (!S.mag || fixedFit()) { box.innerHTML = ""; S.thumbsMag = null; return; }
   const st = S.mag.statuses || {}, tw = Math.max(32, Math.round(64 * (S.mag.aspect || 0.75)));
-  $("#thumbs").innerHTML = S.order.map(i =>
-    `<img loading="lazy" width="${tw}" height="64" data-page="${i}" class="${st[i] === "done" ? "done" : ""}" src="/api/mag/${S.mag.id}/page/${i}.png?w=360" title="P.${i + 1}">`).join("");
-  $("#thumbs").onclick = e => { const p = e.target.dataset?.page; if (p) location.hash = `#/m/${S.mag.id}/${+p + 1}`; };
+  // Use data-src + IntersectionObserver so Safari < 15.4 (which ignores loading="lazy") never floods all 240 thumbs into 429s
+  box.innerHTML = S.order.map(i =>
+    `<img width="${tw}" height="64" data-page="${i}" class="${st[i] === "done" ? "done" : ""}" data-src="/api/mag/${S.mag.id}/page/${i}.png?w=360" title="P.${i + 1}">`).join("");
+  S.thumbsMag = S.mag.id;
+  box.onclick = e => { const p = e.target.dataset?.page; if (p && S.mag) location.hash = `#/m/${S.mag.id}/${+p + 1}`; };
+  if (typeof IntersectionObserver !== "undefined") {
+    thumbObs = new IntersectionObserver(entries => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        const img = en.target;
+        if (img.dataset.src) { img.src = img.dataset.src; delete img.dataset.src; }
+        thumbObs.unobserve(img);
+      }
+    }, { root: box, rootMargin: "0px 450px" });
+    for (const img of box.querySelectorAll("img[data-src]")) thumbObs.observe(img);
+  } else {
+    for (const img of box.querySelectorAll("img[data-src]")) { img.src = img.dataset.src; delete img.dataset.src; }
+  }
 }
 const markThumb = n => $(`#thumbs img[data-page="${n}"]`)?.classList.add("done");
 
@@ -1623,19 +1770,34 @@ $("#btn-tap").onclick = () => {
   }
   syncToolButtons(); track("tap", { to: S.tap });
 };
-$("#btn-retry").onclick = () => visiblePages().forEach(retry);
+$("#btn-retry").onclick = () => { if (S.mag) visiblePages().forEach(retryPage); };
 // per-page retry buttons in the panel (no inline onclick: the CSP forbids inline handlers)
-$("#panel").addEventListener("click", e => { const b = e.target.closest(".retry-page"); if (b) retry(+b.dataset.page); });
-window.retry = async n => { delete S.resp?.[n]; await api(`/api/mag/${S.mag.id}/page/${n}/retranslate`, { method: "POST" }); loadPage(n); };
-$("#prev").onclick = () => go(S.rtl ? 1 : -1, "button");
-$("#next").onclick = () => go(S.rtl ? -1 : 1, "button");
-$("#pageinput").onchange = e => { location.hash = `#/m/${S.mag.id}/${clampPage(+e.target.value - 1) + 1}`; };
+$("#panel").addEventListener("click", e => { const b = e.target.closest(".retry-page"); if (b && S.mag) retryPage(+b.dataset.page); });
+async function retryPage(n) { delete S.resp?.[n]; delete S.data?.[n]; await api(`/api/mag/${S.mag.id}/page/${n}/retranslate`, { method: "POST" }); loadPage(n); }
+$("#prev").onclick = () => { if (S.mag) go(S.rtl ? 1 : -1, "button"); };
+$("#next").onclick = () => { if (S.mag) go(S.rtl ? -1 : 1, "button"); };
+$("#pageinput").onchange = e => {
+  if (!S.mag) return;
+  const v = parseInt(e.target.value, 10);
+  if (!Number.isFinite(v)) { e.target.value = visiblePages()[0] + 1; return; }
+  location.hash = `#/m/${S.mag.id}/${clampPage(v - 1) + 1}`;
+};
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape" && !e.isComposing) {
-    const fb = document.querySelector("dialog.dlg-fb[open]");
-    if (fb) { e.preventDefault(); e.stopImmediatePropagation(); closeDlg(fb); return; }
+  const fb = document.querySelector("dialog.dlg-fb[open]");
+  if (fb) {
+    if (e.key === "Escape" && !e.isComposing) { e.preventDefault(); e.stopImmediatePropagation(); closeDlg(fb); return; }
+    if (e.key === "Tab") {
+      const f = [...fb.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]):not([hidden]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')]
+        .filter(x => x.offsetParent !== null);
+      if (f.length) {
+        const i = f.indexOf(document.activeElement);
+        if (e.shiftKey ? i <= 0 : i < 0 || i === f.length - 1) { e.preventDefault(); f[e.shiftKey ? f.length - 1 : 0].focus(); }
+      }
+      return;
+    }
   }
-  if ($("#reader").hidden || ["INPUT", "TEXTAREA"].includes(e.target.tagName) || document.querySelector("dialog[open]")) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+  if ($("#reader").hidden || !S.mag || e.target.closest?.("input, textarea, select, [contenteditable]") || document.querySelector("dialog[open]")) return;
   if (e.key === "ArrowLeft") go(S.rtl ? 1 : -1, "key");
   else if (e.key === "ArrowRight") go(S.rtl ? -1 : 1, "key");
   else if (e.key === "s") $("#btn-spread").click();
@@ -1649,28 +1811,42 @@ document.addEventListener("keydown", e => {
 });
 // resizable divider
 $("#divider").onmousedown = e => {
+  if (e.button !== 0) return;
   e.preventDefault();
   closeBubble();
-  const move = ev => { const w = Math.min(0.8, Math.max(0.3, ev.clientX / innerWidth)); $("#left").style.flex = `0 0 ${w * 100}%`; $("#right").style.flex = "1 1 0"; fitPages(); };
-  const up = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); };
-  addEventListener("mousemove", move); addEventListener("mouseup", up);
+  const move = ev => {
+    const maxW = Math.max(0.3, Math.min(0.8, (innerWidth - 285) / innerWidth));
+    const w = Math.min(maxW, Math.max(0.3, ev.clientX / innerWidth));
+    $("#left").style.flex = `0 0 ${w * 100}%`; $("#right").style.flex = "1 1 0";
+  };
+  const up = () => { removeEventListener("mousemove", move); removeEventListener("mouseup", up); removeEventListener("blur", up); };
+  addEventListener("mousemove", move); addEventListener("mouseup", up); addEventListener("blur", up);
 };
 
 // ---------------------------------------------------------------- glossary
 let gloss = [];
+const GLOSS_LIMIT = 200;
 $("#btn-gloss").onclick = async () => {
   const r = await api(`/api/glossary/${encodeURIComponent(S.mag.series)}`);
   gloss = r.terms; $("#gloss-series").textContent = S.mag.series; $("#gloss-filter").value = "";
   drawGloss(); openDlg($("#gloss"));
 };
 function drawGloss() {
-  const f = $("#gloss-filter").value.trim();
-  $("#gloss-table").innerHTML = gloss.map((t, i) => (!f || t.ja.includes(f) || t.zh.includes(f)) ? `
+  const f = $("#gloss-filter").value.trim().toLowerCase();
+  const hits = [];
+  for (let i = 0; i < gloss.length; i++) {
+    const t = gloss[i];
+    if (!f || (t.ja || "").toLowerCase().includes(f) || (t.zh || "").toLowerCase().includes(f)) hits.push([t, i]);
+  }
+  const shown = hits.slice(0, GLOSS_LIMIT);
+  const rows = shown.map(([t, i]) => `
     <div class="gr ${t.locked ? "locked" : ""}" data-i="${i}">
       <input value="${esc(t.ja)}" data-k="ja" placeholder="日文"><input value="${esc(t.zh)}" data-k="zh" placeholder="中文">
       <select data-k="kind">${["brand", "shop", "place", "person", "column", "product", "other"].map(k => `<option ${k === t.kind ? "selected" : ""}>${k}</option>`).join("")}</select>
       <button type="button" data-del="${i}">×</button>
-    </div>` : "").join("") || `<div class="empty">还没有术语。翻译几页后会自动出现。</div>`;
+    </div>`).join("");
+  const more = hits.length > GLOSS_LIMIT ? `<div class="empty">仅显示前 ${GLOSS_LIMIT} / ${hits.length} 条，输入关键词筛选</div>` : "";
+  $("#gloss-table").innerHTML = rows ? rows + more : `<div class="empty">${gloss.length ? "没有匹配的术语。" : "还没有术语。翻译几页后会自动出现。"}</div>`;
 }
 $("#gloss-filter").oninput = drawGloss;
 $("#gloss-table").oninput = e => { const row = e.target.closest(".gr"); const t = gloss[row.dataset.i]; t[e.target.dataset.k] = e.target.value; t.locked = 1; };
@@ -1689,7 +1865,7 @@ async function uapi(p, method = "GET", body, headers = {}) {
     body: body ? JSON.stringify(body) : undefined });
   const j = await r.json().catch(() => ({}));
   // logged out (not a wrong old password, which is a 401 too)
-  if (r.status === 401 && j.detail === "login required") { location.href = "/login.html"; throw new Error("login required"); }
+  if (r.status === 401 && j.detail === "login required") { location.href = "/"; throw new Error("login required"); }
   if (!r.ok) throw new Error(typeof j.detail === "string" ? j.detail : `出错了（${r.status}）`);
   return j;
 }
@@ -1725,7 +1901,14 @@ $("#me-logout").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- progress + magazine switcher
-const P = { last: null };
+const P = { last: null, timer: 0 };
+function scheduleProgress(ms) {
+  clearTimeout(P.timer);
+  P.timer = setTimeout(() => { if (!document.hidden) pollProgress(); }, ms);
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && isAdmin() && P.last) scheduleProgress(500);
+});
 const cardLine = m => `${seriesName(m)} · ` + (isAdmin()
   ? (!m.available ? `已翻译 ${m.done}/${m.pages}` : `${m.pages} 页`) + (m.cost ? ` · $${m.cost.toFixed(2)}` : "")
   : (m.available ? `${m.pages} 页` : "即将上线"));
@@ -1793,18 +1976,26 @@ $("#magsel").onchange = e => { location.hash = `#/m/${e.target.value}`; };
 $("#magsel").addEventListener("blur", () => { if (S.mag && !$("#reader").hidden) fillMagSelect(); });  // skipped while focused
 
 async function pollProgress() {
+  clearTimeout(P.timer);
+  // Readers only need the issue list once (for the reader switcher); shelf already seeds P.last from /api/library.
+  if (!isAdmin() && P.last) {
+    $("#progress").hidden = true; document.documentElement.classList.remove("has-progress");
+    if (S.mag && !$("#reader").hidden && document.activeElement?.id !== "magsel") fillMagSelect();
+    return;
+  }
   let p;
   try { p = await api("/api/progress"); }
   catch {
     // no list of issues yet: at least name the open one (plain text) instead of leaving the bar blank
     if (!P.last && !P.failed) { P.failed = true; if (S.mag && !$("#reader").hidden) fillMagSelect(); }
-    return setTimeout(pollProgress, 10000);
+    if (isAdmin()) scheduleProgress(10000);
+    return;
   }
   const prev = P.last; P.last = p;
   if (!isAdmin()) {
     $("#progress").hidden = true; document.documentElement.classList.remove("has-progress");
     if (S.mag && !$("#reader").hidden && document.activeElement?.id !== "magsel") fillMagSelect();
-    return setTimeout(pollProgress, 60000);
+    return;
   }
   const r = p.runner, live = r && ["running", "paused", "starting"].includes(r.state) &&
     Date.now() / 1000 - (r.updated || 0) < 1800;
@@ -1824,8 +2015,9 @@ async function pollProgress() {
     }
     if (live && r.state === "paused") {
       const t = r.resume_at * 1000 > Date.now() ? new Date(r.resume_at * 1000).toLocaleTimeString().slice(0, 5) : "";
+      const cliName = r.cli === "agy" ? "Antigravity (agy login)" : "Claude Code";
       parts.push(r.pause_reason === "login"
-        ? `<span class="paused">已暂停：Claude Code 登录过期，重新登录后自动继续</span>`
+        ? `<span class="paused">已暂停：${cliName} 登录过期，重新登录后自动继续</span>`
         : `<span class="paused">已暂停（额度或限流）${t ? `，${t} 自动重试` : ""}</span>`);
     } else if (live && r.eta_sec != null) parts.push(`预计还要 ${fmtDur(r.eta_sec)}`);
     else if (r && r.state === "done") parts.push("批处理已完成");
@@ -1853,18 +2045,21 @@ async function pollProgress() {
       } catch {}
     }
   }
-  setTimeout(pollProgress, live ? 4000 : 15000);
+  scheduleProgress(live ? 4000 : 15000);
 }
 
 (async () => {
   try { const me = await api("/api/me"); if (me.auth && !me.user) { location.href = "/login.html"; return; } setUser(me.user, me.auth, me.model); ME.signup = !!me.signup_all; } catch {}
   route();
-  pollProgress();
+  if (isAdmin() || location.hash.startsWith("#/m/")) pollProgress();
 })();
 
 // ---------------------------------------------------------------- tokyo dispatch ("日潮速报")
 const NEWS = { req: 0, issues: [], current: null, gallery: [], lbIdx: -1, lbStep: 1, filter: "all",
                imgWait: 0, imgLater: new Set(), imgTimer: 0, imgRounds: 0 };   // pictures that did not load: newsPhotoFailed
+function clearNewsRetry() {
+  clearTimeout(NEWS.imgTimer); NEWS.imgTimer = 0; NEWS.imgLater.clear(); NEWS.imgRounds = 0;
+}
 const NEWS_EN = {
   quiet_craft: "URBAN MINIMAL & QUIET CRAFT",
   city_boy: "CITY BOY & URBAN",
@@ -1941,6 +2136,8 @@ async function openNews(reqDate) {
   $("#bar").classList.remove("reading");
   $("#status").textContent = "";
   setTopNav("news");
+  clearPolls();
+  clearNewsRetry();
   flushPos();
   dwellEnd();
   closeNewsLightbox();
@@ -1987,7 +2184,7 @@ async function openNews(reqDate) {
 
 function renderNewsIssue(issue, issues) {
   NEWS.gallery = [];
-  NEWS.imgLater.clear(); NEWS.imgRounds = 0;   // what was waiting to be asked about belonged to the issue before
+  clearNewsRetry();   // what was waiting to be asked about belonged to the issue before
   const date = issue.date;
   // `shown`: it has a frame on the page (the others are only reached in the full-screen view)
   const regImg = (name, item, shown = false) => {
@@ -2194,6 +2391,11 @@ function openNewsLightbox(idx, step = 1) {
     lb.hidden = false;
     $("#nlb-close").focus({ preventScroll: true });
   }
+  if (!one && typeof Image !== "undefined") {
+    let nxt = (idx + step + n) % n;
+    while (all[nxt].gone && nxt !== idx) nxt = (nxt + step + n) % n;
+    if (nxt !== idx && all[nxt]?.src) { const pre = new Image(); pre.src = all[nxt].src; }
+  }
 }
 // follow: the wardrobe's page moves to the picture last seen (the reader closed the view: close button, Escape, the
 // backdrop). A route change closing it leaves the page alone.
@@ -2202,6 +2404,7 @@ function closeNewsLightbox(follow = false) {
   const seen = follow === true && lb && !lb.hidden && NEWS.lbWardrobe ? WD.lbAll?.[NEWS.lbIdx]?.board : undefined;   // (wardrobeLightbox)
   NEWS.lbBack = null;
   if (lb) lb.hidden = true;
+  $("#nlb-img")?.removeAttribute("src");
   if (back?.isConnected) back.focus({ preventScroll: true });
   NEWS.lbIdx = -1;
   NEWS.lbWardrobe = false;
@@ -2264,6 +2467,7 @@ function newsAskLater(idx) {
     NEWS.imgTimer = 0;
     const again = [...NEWS.imgLater];
     NEWS.imgLater.clear();
+    if ($("#news").hidden) return;
     for (const i of again) newsPhotoFailed(i);
   }, Math.max(0, NEWS.imgWait - Date.now()) + 500);
 }
@@ -2341,8 +2545,9 @@ function dropNewsPhoto(idx) {
   }
   if (newsLbShows(idx)) openNewsLightbox(idx + NEWS.lbStep, NEWS.lbStep);   // on, the way the reader was going
   else if (!$("#news-lb").hidden && !NEWS.lbWardrobe && all[NEWS.lbIdx]) {  // one fewer to count while another is on show
-    const shown = all.filter(x => !x.gone);
-    $("#nlb-count").textContent = `${shown.indexOf(all[NEWS.lbIdx]) + 1} / ${shown.length}`;
+    const shown = all.filter(x => !x.gone), one = shown.length < 2;
+    $("#nlb-prev").hidden = $("#nlb-next").hidden = one;
+    $("#nlb-count").textContent = one ? "" : `${shown.indexOf(all[NEWS.lbIdx]) + 1} / ${shown.length}`;
   }
 }
 $("#news-body").addEventListener("error", e => {   // error does not bubble: caught on the way down
@@ -2367,18 +2572,23 @@ document.addEventListener("keydown", e => {
     return;
   }
   if (e.key === "Escape") closeNewsLightbox(true);
-  else if (e.key === "ArrowLeft") openNewsLightbox(NEWS.lbIdx - 1, -1);
-  else if (e.key === "ArrowRight") openNewsLightbox(NEWS.lbIdx + 1);
+  else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "ArrowLeft") { e.preventDefault(); openNewsLightbox(NEWS.lbIdx - 1, -1); }
+  else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key === "ArrowRight") { e.preventDefault(); openNewsLightbox(NEWS.lbIdx + 1); }
 });
 // Touch swipe inside lightbox on phones
 (() => {
   const lb = $("#news-lb");
-  let x0 = null;
-  lb.addEventListener("touchstart", e => { if (e.touches.length === 1) x0 = e.touches[0].clientX; }, { passive: true });
+  let t0 = null;
+  lb.addEventListener("touchstart", e => {
+    t0 = e.touches.length === 1 && !pinched() ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  lb.addEventListener("touchmove", e => { if (e.touches.length > 1) t0 = null; }, { passive: true });
+  lb.addEventListener("touchcancel", () => { t0 = null; }, { passive: true });
   lb.addEventListener("touchend", e => {
-    if (x0 === null || !e.changedTouches.length) return;
-    const dx = e.changedTouches[0].clientX - x0; x0 = null;
-    if (Math.abs(dx) > 48) openNewsLightbox(NEWS.lbIdx + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
+    if (!t0 || !e.changedTouches.length || pinched()) { t0 = null; return; }
+    const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y;
+    t0 = null;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > 1.5 * Math.abs(dy)) openNewsLightbox(NEWS.lbIdx + (dx < 0 ? 1 : -1), dx < 0 ? 1 : -1);
   }, { passive: true });
 })();
 
@@ -2399,6 +2609,8 @@ async function openWardrobe(reqSlug) {
   $("#bar").classList.remove("reading");
   $("#status").textContent = "";
   setTopNav("wardrobe");
+  clearPolls();
+  clearNewsRetry();
   flushPos();
   dwellEnd();
   closeNewsLightbox();
@@ -2576,7 +2788,7 @@ function wdShortIn(names) {
   const firsts = names.map(wdShort);
   return name => firsts.filter(f => f === wdShort(name)).length > 1 ? name : wdShort(name);
 }
-const wdScroll = () => matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+const wdScroll = () => REDUCED_MOTION_MQ.matches ? "auto" : "smooth";
 
 // The page reads top down: what the film is about, who the people are, then their clothes poster by poster.
 function renderWardrobeEpisode(ep, episodes) {
@@ -2863,10 +3075,11 @@ function renderWardrobePanel(ep, fade = false) {
   if (pick) pick.innerHTML = pickHere ? card : "";
   const moreHtml = under ? story + htw : "", moreNew = !!more && WD.moreHtml !== moreHtml;
   if (moreNew) more.innerHTML = WD.moreHtml = moreHtml;   // unchanged: not rewritten, not read out again
+  const animate = fade && !REDUCED_MOTION_MQ.matches;
   for (const el of [host, moreNew ? more : null, pickHere ? pick : null]) {
     if (!el) continue;
-    el.classList.toggle("wp-fade", fade);
-    if (fade) el.addEventListener("animationend", () => el.classList.remove("wp-fade"), { once: true });
+    el.classList.toggle("wp-fade", animate);
+    if (animate) el.addEventListener("animationend", () => el.classList.remove("wp-fade"), { once: true });
   }
   wardrobeStick();
 }
@@ -2972,6 +3185,9 @@ function wardrobeLightbox(idx) {
       url: name === b.poster ? b.source || "" : "", item: {}, gone: false, board: i,
     })));
     at = WD.lbAll.findIndex(g => g.board === WD.pi) + idx;   // (the stage's gallery: its poster, then its drawing)
+  } else if (WD.gallery[idx]) {
+    WD.lbAll = [WD.gallery[idx]];
+    at = 0;
   }
   NEWS.lbWardrobe = true;
   $("#news-lb")?.classList.add("w-lb");
@@ -3066,15 +3282,23 @@ $("#w-body").addEventListener("keydown", e => {
 // the browser then cancels the gesture.
 let wdDrag = null;
 $("#w-body").addEventListener("pointerdown", e => {
+  if (wdDrag && e.pointerId !== wdDrag.id) { wdDrag = null; return; }  // second finger: pinch, not drag
   const f = e.target.closest("#wp-frame");
-  if (!f || e.button > 0 || e.target.closest(".w-pin, .wp-zoom")) return;
+  if (!f || e.button > 0 || pinched() || e.target.closest(".w-pin, .wp-zoom")) return;
   const compare = f.classList.contains("both");
   if (!compare && e.pointerType === "mouse") return;
-  wdDrag = { id: e.pointerId, f, compare, moved: false, x0: e.clientX, y0: e.clientY };
+  wdDrag = { id: e.pointerId, type: e.pointerType, f, compare, moved: false, locked: e.pointerType === "mouse", x0: e.clientX, y0: e.clientY };
   if (compare && e.pointerType === "mouse") { e.preventDefault(); wardrobeSplitAt(f, e.clientX); }
 });
 addEventListener("pointermove", e => {
   if (!wdDrag || e.pointerId !== wdDrag.id) return;
+  if (pinched() || (wdDrag.type === "mouse" && e.buttons === 0)) { wdDrag = null; return; }
+  const dx = e.clientX - wdDrag.x0, dy = e.clientY - wdDrag.y0;
+  if (!wdDrag.locked) {
+    if (Math.hypot(dx, dy) < 10) return;
+    if (Math.abs(dy) >= Math.abs(dx)) { wdDrag = null; return; }  // vertical scroll intent: leave split line alone
+    wdDrag.locked = true;
+  }
   wdDrag.moved = true;
   if (wdDrag.compare) wardrobeSplitAt(wdDrag.f, e.clientX);
 });
@@ -3082,10 +3306,12 @@ addEventListener("pointerup", e => {
   if (!wdDrag || e.pointerId !== wdDrag.id) return;
   const d = wdDrag, dx = e.clientX - d.x0, dy = e.clientY - d.y0;
   wdDrag = null;
+  if (pinched()) return;
   if (d.compare) { if (!d.moved) wardrobeSplitAt(d.f, e.clientX); return; }   // a tap moves the line there
   if (Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5) wardrobeShowPoster(WD.pi + (dx < 0 ? 1 : -1));
 });
 addEventListener("pointercancel", () => { wdDrag = null; });
+addEventListener("blur", () => { wdDrag = null; });
 
 // ---------------------------------------------------------------- home screen
 // An installed iOS app has its own cookie jar, so a new tab (Safari) would not be logged in: export in place.

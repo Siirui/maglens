@@ -62,8 +62,8 @@ window.addEventListener("hashchange", route);
 
 // ================================================================ 用户
 // U.act: per account, from the access log (slower, fetched once): last_seen, views (this week), joined
-const U = { list: [], act: {}, actOk: false, mags: [], invites: [], me: "", loaded: false, open: null, confirm: null, shown: 100,
-  editWhen: null, when: null };   // the invite code whose 改有效期 form is open, and what is typed in it
+const U = { list: [], act: {}, actOk: false, actErr: "", mags: [], invites: [], me: "", loaded: false, open: new Set(), confirm: null, shown: 100,
+  editWhen: null, when: null, linkFor: "" };   // the invite code whose 改有效期 form is open, and what is typed in it
 const ROLE_ZH = { reader: "读者", admin: "管理员" };
 const PAGE = 100;   // rows drawn at a time
 
@@ -74,8 +74,8 @@ async function loadUsers() {
     U.me = me.user?.name || "";
     setUsers(await api("/api/users"));
   } catch (e) { U.loaded = false; $("#u-list").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-  try { U.act = (await api("/api/users/activity")).users || {}; U.actOk = true; drawUsers(); }
-  catch (e) { U.actOk = false; drawUsers(); $("#u-sum").textContent += ` · 活动数据没取到（${e.message}），最近来过和这周的数先不显示`; }
+  try { U.act = (await api("/api/users/activity")).users || {}; U.actOk = true; U.actErr = ""; drawUsers(); }
+  catch (e) { U.actOk = false; U.actErr = e.message || "未知错误"; drawUsers(); }
 }
 function setUsers(j) {
   U.list = j.users || [];
@@ -134,7 +134,8 @@ function visibleUsers() {
 function drawSummary() {
   const n = U.list.length, seen = U.list.filter(u => weekViews(u)).length, pend = U.list.filter(u => u.pending).length;
   $("#u-sum").textContent = `共 ${n} 个账号` + (Object.keys(U.act).length ? ` · 这周来读过 ${seen} 人` : "")
-    + (pend ? ` · ${pend} 个还没设密码` : "");
+    + (pend ? ` · ${pend} 个还没设密码` : "")
+    + (U.actErr ? ` · 活动数据没取到（${U.actErr}），最近来过和这周的数先不显示` : "");
 }
 function drawUsers() {
   drawSummary(); drawFilter();
@@ -156,7 +157,7 @@ function userRow(u) {
     : `<p class="u-pend">还没设密码，链接已经过期：点「重新生成链接」再发一次。</p>`;
   const resetLabel = c === `reset:${u.name}` ? (u.pending ? "确认：旧链接作废" : "确认：旧密码作废，对方退出")
     : u.pending ? "重新生成链接" : "重置密码";
-  return `<details class="ur${u.pending ? " pending" : ""}" data-name="${esc(u.name)}"${U.open === u.name ? " open" : ""}>
+  return `<details class="ur${u.pending ? " pending" : ""}" data-name="${esc(u.name)}"${U.open.has(u.name) ? " open" : ""}>
     <summary>
       <span class="u-name"><b>${esc(u.name)}</b>${tags}</span>
       <span class="u-scope">${esc(scopeText(u))}</span>
@@ -201,7 +202,7 @@ $("#u-more").onclick = () => { U.shown += PAGE; drawUsers(); };
 $("#u-list").addEventListener("toggle", e => {
   const d = e.target.closest?.("details.ur");
   if (!d) return;
-  if (d.open) U.open = d.dataset.name; else if (U.open === d.dataset.name) U.open = null;
+  if (d.open) U.open.add(d.dataset.name); else U.open.delete(d.dataset.name);
 }, true);
 $("#u-list").addEventListener("change", async e => {
   const what = e.target.dataset.act, name = e.target.closest(".ur")?.dataset.name, v = e.target.value;
@@ -222,7 +223,7 @@ $("#u-list").addEventListener("change", async e => {
 });
 $("#u-list").addEventListener("click", async e => {
   const b = e.target.closest("button[data-act]"), name = b?.closest(".ur")?.dataset.name;
-  if (!b || !name) return;
+  if (!b || !name || b.disabled) return;
   const key = `${b.dataset.act}:${name}`;
   if (U.confirm !== key) {   // every reset and delete takes a second click
     U.confirm = key; redraw();
@@ -233,16 +234,21 @@ $("#u-list").addEventListener("click", async e => {
     return;
   }
   U.confirm = null;
+  b.disabled = true;
   try {
     if (b.dataset.act === "reset") {
       const pending = U.list.find(u => u.name === name)?.pending;
       const j = await api(`${userPath(name)}/password`, "POST");
       setUsers(j); say($("#u-msg"), ""); showLink(j.link, pending ? "again" : "reset");
     } else if (b.dataset.act === "del") {
-      setUsers(await api(userPath(name), "DELETE"));
+      const j = await api(userPath(name), "DELETE");
+      U.open.delete(name);
+      if (U.linkFor === name) { $("#u-link").hidden = true; $("#u-link").innerHTML = ""; U.linkFor = ""; }
+      setUsers(j);
       say($("#u-msg"), `已删除 ${name}`);
     }
   } catch (err) { redraw(); say($("#u-msg"), err.message, true); }
+  finally { b.disabled = false; }
 });
 
 // the one-time link: shown once, here, and gone once dismissed (auth.json keeps only its hash)
@@ -251,6 +257,7 @@ function showLink(link, how) {
   const url = `${location.origin}/login.html#setup=${encodeURIComponent(link.token)}`;
   const text = `MagLens 账号\n用户名：${link.name}\n打开这个链接设置密码（${link.days} 天内有效，只能用一次）：\n${url}`;
   const card = $("#u-link");
+  U.linkFor = link.name;
   card.innerHTML = `
     <span class="u-link-tag">只显示这一次</span>
     <h2>${{ new: "已建好", reset: "已重置", again: "新链接" }[how]}：${esc(link.name)}</h2>
@@ -262,7 +269,7 @@ function showLink(link, how) {
   card.hidden = false;
   card.onclick = async e => {
     const what = e.target.dataset.do;
-    if (what === "done") { card.hidden = true; card.innerHTML = ""; return; }
+    if (what === "done") { card.hidden = true; card.innerHTML = ""; U.linkFor = ""; return; }
     if (what !== "copy") return;
     try { await navigator.clipboard.writeText(text); e.target.textContent = "已复制"; }
     catch { getSelection().selectAllChildren($(".u-url", card)); e.target.textContent = "复制不了，已选中链接，请手动复制"; }
@@ -273,7 +280,12 @@ function showLink(link, how) {
 // new account: a name and what it may open; no password field at all
 $("#u-new-open").onclick = () => { $("#u-new").hidden = false; $("#un-name").focus(); };
 $("#un-cancel").onclick = () => { $("#u-new").hidden = true; say($("#un-msg"), ""); };
-$("#un-role").onchange = () => { $("#un-scope").disabled = $("#un-shared").disabled = $("#un-role").value === "admin"; unHint(); };
+$("#un-role").onchange = () => {
+  const adm = $("#un-role").value === "admin";
+  $("#un-scope").disabled = $("#un-shared").disabled = adm;
+  if (adm) $("#un-shared").checked = false;
+  unHint();
+};
 // picking 试读 / one issue: if the password is going to be posted, it should be a 公用 account
 function unHint() {
   const limited = $("#un-role").value === "reader" && $("#un-scope").value !== "";
@@ -292,7 +304,7 @@ $("#un-add").onclick = async () => {
     $("#un-name").value = ""; $("#un-shared").checked = false; unHint();
     say($("#un-msg"), ""); $("#u-new").hidden = true;
     // the new row is drawn and open: not filtered out, and not past the rows drawn so far
-    U.open = name; U.list = j.users;
+    U.open.add(name); U.list = j.users;
     if (!visibleUsers().some(u => u.name === name)) { $("#u-q").value = ""; $("#u-filter").value = "all"; }
     U.shown = Math.max(U.shown, visibleUsers().findIndex(u => u.name === name) + 1);
     setUsers(j); showLink(j.link, "new");
@@ -351,6 +363,9 @@ function whenForm(i) {
     <small>名额和已经注册的人都不变</small></span>`;
 }
 $("#inv-add").onclick = async () => {
+  const btn = $("#inv-add");
+  if (btn.disabled) return;
+  btn.disabled = true;
   try {
     const j = await api("/api/invites", "POST", { max: parseInt($("#inv-max").value, 10) || 0,
       days: $("#inv-forever").checked ? null : parseInt($("#inv-days").value, 10) || 0, note: $("#inv-note").value,
@@ -359,6 +374,7 @@ $("#inv-add").onclick = async () => {
     $("#inv-note").value = $("#inv-code").value = "";
     say($("#inv-msg"), `已生成邀请码 ${j.new}，现在就能用它注册`);
   } catch (err) { say($("#inv-msg"), err.message, true); }
+  finally { btn.disabled = false; }
 };
 // 不限期 greys the days box out; also at load (a browser may bring the tick back on reload without a change event)
 $("#inv-forever").onchange = () => { $("#inv-days").disabled = $("#inv-forever").checked; };
@@ -381,7 +397,7 @@ for (const id of ["#inv-max", "#inv-days", "#inv-code", "#inv-note"])
   };
 $("#inv-list").onclick = async e => {
   const b = e.target.closest("button[data-act]"), code = b?.closest(".inv-row")?.dataset.code;
-  if (!b || !code) return;
+  if (!b || !code || b.disabled) return;
   const what = b.dataset.act, inv = U.invites.find(i => i.code === code);
   if (what === "code" || what === "link") {
     const text = what === "code" ? code : inviteLink(code), label = what === "code" ? "邀请码" : "链接";
@@ -395,6 +411,7 @@ $("#inv-list").onclick = async e => {
   }
   if (what === "when-save") {
     const row = b.closest(".inv-row"), forever = $("[data-in=forever]", row).checked;
+    b.disabled = true;
     try {
       setUsers(await api(`/api/invites/${encodeURIComponent(code)}/expiry`, "POST",
         { days: forever ? null : parseInt($("[data-in=days]", row).value, 10) || 0 }));
@@ -403,6 +420,7 @@ $("#inv-list").onclick = async e => {
       say($("#inv-msg"), forever ? `${code} 现在不限期：名额用完或者停用才失效`
         : inv2?.expires ? `${code} 现在到 ${day(inv2.expires * 1000)} 为止` : `${code} 的有效期改好了`);
     } catch (err) { say($("#inv-msg"), err.message, true); }
+    finally { b.disabled = false; }
     return;
   }
   if (what === "who") {
@@ -416,6 +434,7 @@ $("#inv-list").onclick = async e => {
     return;
   }
   if (U.confirm) { U.confirm = null; drawUsers(); }
+  b.disabled = true;
   try {
     if (what === "scope") {
       const j = await api(`/api/invites/${encodeURIComponent(code)}/scope`, "POST", { trial: !inv.trial });
@@ -428,6 +447,7 @@ $("#inv-list").onclick = async e => {
       say($("#inv-msg"), what === "disable" ? `已停用 ${code}，已经注册的账号不受影响` : `已启用 ${code}`);
     }
   } catch (err) { redraw(); say($("#inv-msg"), err.message, true); }
+  finally { b.disabled = false; }
 };
 
 // ================================================================ 数据
@@ -475,16 +495,21 @@ function overview(s, b) {
 }
 // sign-ups per Beijing day over the range, oldest on the left
 function signupBars(days) {
-  const n = Math.round(D.hours / 24), today = Date.now() + 8 * 3600e3, list = [];
-  for (let i = n - 1; i >= 0; i--) {
-    const d = new Date(today - i * 86400e3).toISOString().slice(0, 10);
+  const BJ = 8 * 3600e3, nowBj = Date.now() + BJ;
+  const todayKey = new Date(nowBj).toISOString().slice(0, 10);
+  const startKey = new Date(nowBj - D.hours * 3600e3).toISOString().slice(0, 10);
+  const n = Math.round(D.hours / 24), list = [];
+  const firstI = days[startKey] ? n : n - 1;  // rolling window can overlap n+1 Beijing calendar days
+  for (let i = firstI; i >= 0; i--) {
+    const d = new Date(nowBj - i * 86400e3).toISOString().slice(0, 10);
+    if (d > todayKey) continue;
     list.push([d, days[d] || 0]);
   }
-  const top = Math.max(1, ...list.map(x => x[1]));
+  const len = list.length, top = Math.max(1, ...list.map(x => x[1]));
   return `<section class="d-sec"><h2>每天注册</h2>
-    <div class="d-bars" role="img" aria-label="每天注册的人数">${list.map(([d, c], i) => `<div class="d-bar" style="--h:${Math.round(100 * c / top)}%" title="${esc(d)}：${c} 人">
+    <div class="d-bars${len > 14 ? " dense" : ""}" role="img" aria-label="每天注册的人数">${list.map(([d, c], i) => `<div class="d-bar" style="--h:${Math.round(100 * c / top)}%" title="${esc(d)}：${c} 人">
       <i></i><em>${c || ""}</em>
-      <span>${(n - 1 - i) % Math.ceil(n / 7) === 0 ? esc(`${+d.slice(5, 7)}/${+d.slice(8)}`) : ""}</span></div>`).join("")}</div></section>`;
+      <span>${(len - 1 - i) % Math.ceil(len / 7) === 0 ? esc(`${+d.slice(5, 7)}/${+d.slice(8)}`) : ""}</span></div>`).join("")}</div></section>`;
 }
 // 行为 (maglens/analytics.py): where people drop off, how long they read, which features they use
 function behaviour(b) {

@@ -8,8 +8,8 @@ const f = $id("f"), err = $id("err");
 // me.signup: there is an invite code that can still be used, so the way to sign up is shown.
 fetch("/api/me").then(r => r.json()).then(me => {
   const u = me.user, handedAround = !!(u && u.shared);
-  if (setupToken) {   // a set-your-password link works whoever is logged in here: say whose place it takes
-    if (u && !u.guest) $id("setup-hint").textContent += `（这台设备现在登录的是 ${u.name}，设好后会换成新账号。）`;
+  if (startedSetup) {   // a set-your-password link works whoever is logged in here: say whose place it takes
+    if (setupToken && u && !u.guest) $id("setup-hint").textContent += `（这台设备现在登录的是 ${u.name}，设好后会换成新账号。）`;
     return;
   }
   if (u && !u.guest && !(signup && handedAround)) return location.replace(home());
@@ -17,7 +17,7 @@ fetch("/api/me").then(r => r.json()).then(me => {
 }).catch(() => {});
 // guest mode (switched on by the admin): come in without an account, with trial rights
 let guestOpen = false;
-fetch("/api/guest").then(r => r.json()).then(g => { guestOpen = g.enabled; $id("guest").hidden = !guestOpen || signup || !!setupToken; }).catch(() => {});
+fetch("/api/guest").then(r => r.json()).then(g => { guestOpen = g.enabled; $id("guest").hidden = !guestOpen || signup || startedSetup; }).catch(() => {});
 $id("guest-go").onclick = async e => {
   err.textContent = ""; e.target.disabled = true;
   try {
@@ -51,6 +51,7 @@ const home = () => hash.get("next") === "admin" ? "/admin.html" : "/";
 // password here (nobody else ever sees it). The token is after "#", so it never goes to the server in a page
 // request or into a log; it goes in the POST body, with the header that says it comes from this page.
 let setupToken = hash.get("setup") || "";
+const startedSetup = !!setupToken;
 const SETUP_HEADERS = { "Content-Type": "application/json", "X-MagLens": "setup" };
 if (setupToken) {
   $id("setup-hint").hidden = false; $id("mode").hidden = true;

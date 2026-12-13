@@ -24,7 +24,8 @@
     background-image: radial-gradient(var(--dot) 1.3px, transparent 1.3px); background-size: 14px 14px; }
   main { max-width: 760px; margin: 0 auto;
     padding: calc(28px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) calc(40px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); }
-  .logo { display: flex; align-items: center; gap: 12px; margin: 0; }
+  .logo { display: flex; align-items: center; margin: 0; }
+  .logo > * + * { margin-left: 12px; }
   .logo svg { width: 44px; height: 44px; flex: none; }
   .logo .wordmark { font-family: var(--display); font-weight: 400; font-size: 30px; line-height: 1; color: var(--ink);
     text-shadow: 3px 3px 0 var(--yellow); }
