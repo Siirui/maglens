@@ -269,8 +269,9 @@ def _towards(box: list[float], near: list[dict], mine: list[dict], whole: list[d
     return (far and moved(near + far)) or moved(near)
 
 
-def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[float]], dict]:
+def fix_boxes(blocks: list[dict], lines: list[dict], tall: bool = False) -> tuple[dict[str, list[float]], dict]:
     """-> ({block id: corrected box} for the boxes that move, what was found out about the page)
+    `tall`: the page's vertical lines are among `lines` (see apply).
 
     Five things move a box, each only on evidence that is hard to get by accident:
     0. the boxes of the page were given with the two axes exchanged: see _turned;
@@ -291,15 +292,18 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
     spare = _spare(lines, found)
     drawn, whole = _drawn, _whole
     sure = {}                   # where a block is, by lines that can be nothing else: (box, share of its text,
-    for b in blocks:            # whether that is as good as all of it, whether they are columns)
+    for b in blocks:            # whether that is as good as all of it, whether they are columns side by side)
         fs = [f for f in found.get(b["id"], []) if f["sure"]]
         if fs and _cover(fs, b) >= 0.8:
-            sure[b["id"]] = (_union(fs), _cover(fs, b), _all(fs, b), all(f["v"] for f in fs))
+            sure[b["id"]] = (_union(fs), _cover(fs, b), _all(fs, b), len(fs) > 1 and all(f["v"] for f in fs))
     mid = lambda bb: (bb[1] + bb[3]) / 2        # noqa: E731
-    # How far down the page a block is and how far down it was said to be: by its middle. Vertical text by
-    # its top and its bottom, each for itself: a block is as tall as its columns however many of them were
-    # read, and a box that is simply taller than its text (half a shift, by its middle) then gives one that
-    # is in place and one that is not, where a page that is off gives two that are off alike.
+    # How far down the page a block is and how far down it was said to be: by its middle. Columns that
+    # stand side by side by their top and their bottom, each for itself: a block is as tall as its columns
+    # however many of them were read, and a box that is simply taller than its text (half a shift, by its
+    # middle) then gives one that is in place and one that is not, where a page that is off gives two that
+    # are off alike. One column by itself (a heading, which the helper reads with the rest of the page) is
+    # a line like any other, by its middle: read in part it is as tall as the part, and by its two ends it
+    # would be of another kind than every line beside it, with none to bear it out (see below).
     pts, kinds = [], []
     for b in blocks:
         if b["id"] in sure and not drawn(b) and not whole(b):
@@ -317,8 +321,12 @@ def fix_boxes(blocks: list[dict], lines: list[dict]) -> tuple[dict[str, list[flo
     close = [(k, m) for (m, _), k, v in zip(pts, kinds, left) if v < 0.006]
     apart = any(max(ms) - min(ms) >= 0.2 for ms in ([m for k, m in close if k == kind] for kind in set(kinds)) if ms)
     agree = apart and sum(v < 0.012 for v in left) >= 0.6 * len(left)
-    # (pages come out stretched by as much as a quarter; beyond 0.7 and 1.3 it is something else)
-    ok = bool(agree and before > 0.01 and after < 0.5 * before and 0.7 < a < 1.3)
+    # Pages come out stretched by as much as a quarter (beyond 0.7 and 1.3 it is something else). That
+    # much is believed once the page's vertical text has been read: a few blocks that are far out and a
+    # few that are in place fit a page squeezed by a quarter as well, and what that does to the text nobody
+    # has read yet (boxes that were right, moved off their columns) is seen only when it has been.
+    lo, hi = (0.7, 1.3) if tall else (0.8, 1.2)
+    ok = bool(agree and before > 0.01 and after < 0.5 * before and lo < a < hi)
 
     def borne_out(a, c):        # by all the lines given to blocks: (how many lie in their block's box, how
         inside, out = 0, 0.0    # far out the others are)
@@ -429,7 +437,7 @@ def apply(data: dict, lines: list[dict], tall: bool = False) -> dict:
     ids = sorted({str(b.get("id")) for b in cut}, key=len, reverse=True)
     of = {str(b.get("id")): next((i for i in ids if str(b.get("id")) == i or str(b.get("id")).startswith(i + ".")), None)
           for b in blocks} if cut else {}
-    fixed, stats = fix_boxes(cut + [b for b in blocks if of[str(b.get("id"))] is None] if cut else blocks, lines)
+    fixed, stats = fix_boxes(cut + [b for b in blocks if of[str(b.get("id"))] is None] if cut else blocks, lines, tall)
     fixed = {str(k): v for k, v in fixed.items()}                                       # (as JSON keeps keys)
     meta["boxfix"] = VERSION
     if tall:
@@ -694,12 +702,12 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
             known = _known(r["data"].get("blocks"))
             todo[n] = ([ln["bbox"] for ln in lines[n] if isinstance(ln, dict) and _is_box(ln.get("bbox"))
                         and known(ln.get("text"))], known, r["updated"])
-        fresh = {}
+        fresh, partly = {}, set()
         if todo and not stuck:
             if say and len(todo) >= 20:
                 say(f"{m['title'].strip()}：读 {len(todo)} 页的竖排文字，每页一两秒……")
             try:
-                fresh = vertical.read_pages(exe, m, todo, pages_dir, vcache)
+                fresh = vertical.read_pages(exe, m, todo, pages_dir, vcache, partly=partly)
             except vertical.Stuck as e:
                 fresh, stuck = e.lines, True
             upright.update(fresh)
@@ -728,6 +736,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         if say:
             say(f"{m['title'].strip()}：查了 {checked} 页，{stretched} 页整页偏了，挪了 {moved} 页上的 {boxes} 个框"
                 + (f"；{unread} 页的图没读出来，下次再试" if unread else "")
+                + (f"；{len(partly)} 页的竖排没读全（--redo 再试）" if partly else "")
                 + (f"；{odd} 页的数据不对，没动" if odd else ""))
         if stuck:
             if say:

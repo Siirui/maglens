@@ -45,9 +45,17 @@ def test_a_stretched_page_is_put_back():
     assert off(data) < 0.006                    # the vertical block too, which no line was found for
     assert data["meta"]["boxfix"] == boxfix.VERSION and len(data["meta"]["bbox_model"]) == 6
     data = page(0.8)                            # a quarter too far up: pages are off by as much as that
-    st = boxfix.apply(data, lines())
+    st = boxfix.apply(data, lines(), tall=True)
     assert st["y"]["applied"] and abs(st["y"]["a"] - 1.25) < 0.01 and off(data) < 0.006
-    assert not boxfix.apply(page(0.6), lines())["y"]["applied"]     # ... and not by more
+    assert not boxfix.apply(page(0.6), lines(), tall=True)["y"]["applied"]      # ... and not by more
+    # A quarter is taken on the word of all the page's text: before its vertical text has been read, a few
+    # blocks that are far out say the same, and the columns nobody has looked at would go where they say.
+    # The blocks that were read go to their lines, each for itself; the one that was not stays.
+    data = page(0.8)
+    assert not boxfix.apply(data, lines())["y"]["applied"]
+    now = {b["id"]: b["bbox"] for b in data["blocks"]}
+    assert now["v1"] == [0.7, 0.16, 0.8, 0.496]
+    assert all(abs(a - b) < 0.006 for i in TRUE if i != "v1" for a, b in zip(now[i], TRUE[i]))
 
 
 def test_a_page_that_is_right_keeps_its_boxes():
@@ -421,6 +429,25 @@ def test_vertical_boxes_taller_than_their_columns_are_not_a_page_that_is_off():
         assert all(abs(now[i][1] - (bb[1] - 0.04)) < 0.006 for i, bb in low.items())     # each found by its own line
     found = boxfix.match(blocks, bare)
     assert all(f["v"] for f in found["t0"]) and not any(f["v"] for f in found["b0"])
+
+
+def test_a_column_by_itself_is_a_witness_as_a_line_is():
+    """A heading set from top to bottom high on the page, and captions near its foot: on a page that is off
+    they are the two that are well apart, as two lines would be. By its top and its bottom the column would
+    be two of a kind that no caption is, and the page would stay as it is: the block nobody read with it."""
+    true = {"h0": [0.86, 0.1, 0.9, 0.4], "b2": [0.1, 0.7, 0.5, 0.73], "b3": [0.1, 0.76, 0.5, 0.79], "b4": [0.1, 0.82, 0.5, 0.85],
+            "u0": [0.1, 0.3, 0.6, 0.5]}
+    text = {"h0": TIERS[0], "u0": "読めなかった手書きの説明", **{f"b{k}": HEADS[k] for k in (2, 3, 4)}}
+    blocks = [{"id": i, "type": "body", "ja": text[i], "zh": "译文", "bbox": [bb[0], round(bb[1] / 0.9, 4), bb[2], round(bb[3] / 0.9, 4)]}
+              for i, bb in true.items()]
+    for mark in ({}, {"v": 1}):                 # read with the rest of the page, or by maglens.vertical
+        read = [{"text": text[i], "conf": 1.0, "bbox": true[i], **(mark if i == "h0" else {})} for i in true if i != "u0"]
+        data = {"blocks": copy.deepcopy(blocks)}
+        st = boxfix.apply(data, read)
+        assert st["anchors"] == 4 and st["y"]["applied"] and abs(st["y"]["a"] - 0.9) < 0.005
+        now = {b["id"]: b["bbox"] for b in data["blocks"]}
+        assert abs(now["u0"][1] - 0.3) < 0.006 and abs(now["u0"][3] - 0.5) < 0.006
+    assert all(f["v"] for f in boxfix.match(blocks, read)["h0"])
 
 
 def test_columns_side_by_side_do_not_say_the_page_is_squeezed():
