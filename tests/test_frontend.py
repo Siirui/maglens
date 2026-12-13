@@ -973,4 +973,11 @@ console.log(JSON.stringify(titles.map(t => [issueKey(t), issueNo(t)])));
     got_issues = json.loads(subprocess.run(["node", "-e", issue_js, str(APP)], capture_output=True, text=True, check=True).stdout)
     assert got_issues == [[202612, 0], [0, 99], [0, 0], [0, 1061], [0, 0]]
 
+    # 8. Safari < 15 fallback keeps .wcat-card as block (avoiding flex-column % padding-top collapse),
+    #    news <=720px uses CSS Grid gap (supported since Safari 10.1), and setUser() recovers admin polling.
+    assert ".wcat-card { display: block; }" in css
+    assert ".ncols, .nbrief-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }" in css
+    assert "if (isAdmin() && typeof P !== \"undefined\" && !P.started && !P.timer) scheduleProgress(0);" in app
+
+
 

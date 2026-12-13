@@ -1011,8 +1011,8 @@ a.nsrc:hover { border-color: var(--ink2); color: var(--ink); }
   .ncard.no-media h3, .nmedia.no-media h3, .nshop.no-media h3, .nbrief.no-media h3 { font-size: 19px; }
   .ndrop-lead.no-media .nbody, .ncard.no-media .nbody, .nmedia.no-media .nbody, .nbrief.no-media .nbody,
   .nshop.no-media .nbody { font-size: 15px; line-height: 1.85; }
-  /* one column: the columns dissolve and the cards stack in their own order */
-  .ncols, .nbrief-grid { display: flex; flex-direction: column; align-items: stretch; gap: 16px; }
+  /* one column: the columns dissolve and the cards stack in their own order (grid gap works in Safari 10.1+) */
+  .ncols, .nbrief-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .ncols > * + *, .ncol > * + * { margin: 0; }
   .ncol { display: contents; }
   .nshop { grid-template-columns: 1fr; }
@@ -1586,9 +1586,13 @@ a.wcat-card:hover .wcat-art { transform: translate(-2px, -2px); box-shadow: 7px 
 /* Safari / iPadOS < 15 lacks CSS aspect-ratio: keep poster frames, catalog cards and shelf covers from collapsing */
 @supports not (aspect-ratio: 1) {
   .wp-frame { height: 0; padding-top: calc(100% / var(--wp-r, 0.6667)); }
-  .wcat-art { height: 0; padding-top: 133.333%; }
+  /* Safari < 15 resolves % padding-top on a flex-column child against auto height (0), collapsing the box. */
+  .wcat-card { display: block; }
+  .wcat-art { display: block; height: 0; padding-top: 133.333%; }
   .wcat-art img { position: absolute; top: 0; left: 0; }
-  .wcat-soon .wcat-art { height: auto; min-height: 220px; padding-top: 0; }
+  .wcat-t, .wcat-en, .wcat-s { display: block; }
+  .wcat-en, .wcat-s { margin-top: 4px; }
+  .wcat-soon .wcat-art { display: flex; height: auto; min-height: 220px; padding-top: 0; }
   .card img, .card.soon .ph, .card.more .ph { height: 210px; }
   .cont img { height: 90px; }
   .ndisp img { height: 72px; }

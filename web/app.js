@@ -32,6 +32,8 @@ function setUser(user, auth, model = ME.model) {
   if ($("#btn-fb")) $("#btn-fb").onclick = openFeedback;
   // guests: just 「游客」, their session id never goes into screenshots
   setWatermark(auth && user ? `${user.guest ? "游客" : user.name} · ${location.host}` : "");
+  // If startup /api/me transiently failed and a later call (e.g. showShelf) restores admin state, start progress polling.
+  if (isAdmin() && typeof P !== "undefined" && !P.started && !P.timer) scheduleProgress(0);
 }
 // Faint diagonal "account · host" tiled over the page images: discourages reposting screenshots (not DRM).
 // White glyphs with a dark outline at low opacity read on both light and dark pages, with no blend mode
@@ -1903,10 +1905,10 @@ $("#me-logout").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- progress + magazine switcher
-const P = { last: null, timer: 0 };
+const P = { last: null, timer: 0, started: false };
 function scheduleProgress(ms) {
   clearTimeout(P.timer);
-  P.timer = setTimeout(() => { if (!document.hidden) pollProgress(); }, ms);
+  P.timer = setTimeout(() => { P.timer = 0; if (!document.hidden) pollProgress(); }, ms);
 }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && isAdmin()) scheduleProgress(500);
@@ -1978,7 +1980,7 @@ $("#magsel").onchange = e => { location.hash = `#/m/${e.target.value}`; };
 $("#magsel").addEventListener("blur", () => { if (S.mag && !$("#reader").hidden) fillMagSelect(); });  // skipped while focused
 
 async function pollProgress() {
-  clearTimeout(P.timer);
+  clearTimeout(P.timer); P.timer = 0; if (isAdmin()) P.started = true;
   // Readers only need the issue list once (for the reader switcher); shelf already seeds P.last from /api/library.
   if (!isAdmin() && P.last) {
     $("#progress").hidden = true; document.documentElement.classList.remove("has-progress");

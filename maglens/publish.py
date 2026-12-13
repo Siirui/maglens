@@ -42,6 +42,7 @@ def render_webp(pdf: Path, n: int, w: int, out: Path):
     os.close(fd)
     try:
         im.save(tmp, "WEBP", quality=WEBP_QUALITY[w], method=4)
+        os.chmod(tmp, 0o644)
         os.replace(tmp, out)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -68,6 +69,7 @@ def render_page_webps(pdf: Path, n: int, out_dir: Path) -> int:
         os.close(fd)
         try:
             im.save(tmp, "WEBP", quality=WEBP_QUALITY[w], method=4)
+            os.chmod(tmp, 0o644)
             os.replace(tmp, out)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
@@ -135,6 +137,7 @@ def build_db(src: Store, mags: list[dict], dest: Path, catalog: list[dict] = ())
         tmp.unlink(missing_ok=True)
         raise
     db.close()
+    os.chmod(tmp, 0o644)
     tmp.replace(dest)
 
 

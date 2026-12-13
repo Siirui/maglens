@@ -250,6 +250,9 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
             # "/about/../app.js" would pass a prefix check below and then be served as /app.js: refuse
             return finish(PlainTextResponse("not found", status_code=404), allow_intro=False)
         auth.refresh()  # accounts edited from the CLI apply at once, including the very first one
+        # matched with empty segments dropped: the static files would serve "//admin.html" and "/admin.html/" as
+        # /admin.html (dot segments were refused above)
+        bare = "/" + "/".join(seg for seg in path.split("/") if seg)
         new_guest = None  # a guest session handed out on this request (guest mode, first visit)
         if not auth.enabled:
             # No accounts yet: only direct local access is trusted. Anything coming through a reverse
@@ -276,15 +279,11 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
                     request.state.user = auth.read_token(new_guest)
             if request.state.user is None and path not in PUBLIC and not path.startswith("/fonts/") \
                     and not is_intro(path):
-                if path.startswith("/api/"):
+                if bare.startswith("/api/"):
                     return finish(JSONResponse({"detail": "login required"}, status_code=401))
-                bare = "/" + "/".join(seg for seg in path.split("/") if seg)
                 back = "#next=admin" if re.fullmatch(r"(?i)/admin\.html", bare) else ""  # login.js goes back there
                 return finish(RedirectResponse("/login.html" + back, status_code=303))
         user = request.state.user
-        # matched with empty segments dropped: the static files would serve "//admin.html" and "/admin.html/" as
-        # /admin.html (dot segments were refused above)
-        bare = "/" + "/".join(seg for seg in path.split("/") if seg)
         if user and user["role"] != "admin" and any(
                 request.method == m and re.fullmatch(p, bare) for m, p in ADMIN_ONLY):
             if not bare.startswith("/api/"):  # a reader who followed a link to an admin page: the shelf
@@ -1184,7 +1183,20 @@ def create_app(cfg: Config, engine=None) -> FastAPI:
     @app.put("/api/glossary/{series}")
     def put_glossary(series: str, request: Request, terms: list[dict] = Body(..., embed=True)):
         require_admin(request)
-        store.replace_glossary(series, terms)
+        cleaned = []
+        for t in terms:
+            ja, zh, kind = t.get("ja", ""), t.get("zh", ""), t.get("kind", "")
+            locked = t.get("locked", 1)
+            if any(v is not None and not isinstance(v, str) for v in (ja, zh, kind)):
+                raise HTTPException(400, "术语格式不对")
+            if isinstance(locked, bool):
+                locked = int(locked)
+            elif isinstance(locked, int):
+                locked = 1 if locked else 0
+            else:
+                raise HTTPException(400, "术语格式不对")
+            cleaned.append({"ja": ja or "", "zh": zh or "", "kind": kind or "", "locked": locked})
+        store.replace_glossary(series, cleaned)
         return {"ok": True}
 
     @app.get("/api/mag/{mag_id}/export.md", response_class=PlainTextResponse)

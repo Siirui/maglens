@@ -597,7 +597,7 @@ deploy/sync.sh ubuntu@服务器IP
    - **前端阅读器、Safari 14、移动端与管理后台（`web/*`）**：
      - `index.html` 默认带 `role-reader`；`app.js` 补齐路由竞态守卫 `routeSeq`、切页关闭所有弹窗/定时器、并行拉取杂志与阅读进度、错误恢复与手机出错自动展抽屉；修复 Retina 首次渲染双下页图与 Safari < 15.4 缩略图 429 风暴（`data-src` + `IntersectionObserver`，手机端不构建 `#thumbs`）；移除读者端 60s 无限轮询 `/api/progress`；修复公用账号本地进度隔离、词库弹窗 200 条渲染上限、键盘快捷键修饰键保护、`#pageinput` 非法输入、`pagehide` 上报、新闻灯箱手势/清 `src`、衣橱贴纸单独放大与对比滑块竖滑误触；同步 `app.js`/`admin.js` 的 `issueKey`/`issueNo`（无 JS lookbehind，兼容 Safari < 16.4）。
      - `style.css`/`login.html`/`about.html`/`admin.*`：补齐 `@supports not (aspect-ratio: 1)` 与 Flex 间距兜底、修复 667×375 / 720×360 横屏手机错误堆叠回左右分栏、修复 360px 手机游客顶栏溢出、修复登录页深色模式与垂直居中、移动端输入框 16px 防 iOS 自动缩放；`admin.js` 修复滚动窗口 `signupBars` 少算首日导致柱子总和与总数不符、防连点重复提交、多行 `<details>` 展开状态与删除账号时同步清理一次性链接卡。
-   - **验证**：313 个自动化测试全过（新增 6 组回归测试），pyflakes / swiftc / bash / node 检查零警告，Playwright 22 项多端实测（桌面 Retina / 跨页 / 360px 游客顶栏 / 375px 深色 + Safari 14 弹窗模拟 / 667×375 与 720×360 横屏手机 / iPad 768 & 1024 / 管理页 / 登录页居中）全部 0 报错通过，经两轮独立 code review 修复全部 10 项细节至零遗留。
+   - **验证**：313 个自动化测试全过（新增 6 组回归测试），pyflakes / swiftc / bash / node 检查零警告，Playwright 22 项多端实测（桌面 Retina / 跨页 / 360px 游客顶栏 / 375px 深色 + Safari 14 弹窗模拟 / 667×375 与 720×360 横屏手机 / iPad 768 & 1024 / 管理页 / 登录页居中）全部 0 报错通过，经三轮独立 code review 修复全部 17 项细节（含 Safari < 15 电影衣橱目录卡纵向 flex 塌陷与日潮速报 `≤720px` 卡片间距改用 CSS Grid `gap`、`//api/...` 未登录 401 统一、`PUT /api/glossary/{series}` 入参校验、`publish.py` 导出产物 `0644` 权限与管理员首屏 `/api/me` 瞬断后恢复进度轮询）至零遗留。
 
 ## 已知问题
 - 电影衣橱（第 71、72 条以后还在的）：目录卡的 VOL 贴纸盖住海报一角；两栏时竖版海报右边空一块（为了 ‹ › 不动，图靠左）。手机横屏、键盘操作时，点一个靠上的圆点，单品卡可能在屏幕下面（先保证圆点在屏幕里）。中文 Windows 上的标题字体没有真机看过；iOS 15.4 以前（不认识 `:focus-visible`）用外接键盘、网又慢时，焦点可能停在还没显示的圆点上（第三轮 code review 提的，只差图下载完的那一会儿，没改）。阅读页的译文标题（`.t-title .zh`，700 粗）在没有宋体以外衬线字的 Windows 上还是宋体模拟加粗，这一轮没动阅读页，要改得单页、跨页两种布局都看。
@@ -657,7 +657,7 @@ deploy/sync.sh ubuntu@服务器IP
 
 **2026-12-12：全库深度审计与修复已完成（第 82 条，已合并进 `main`，等用户确认后上线）**
 - 本次改动涉及 `maglens/auth.py` 与 `deploy/*`：上线前先运行 `deploy/backup.sh admin@<服务器IP>` 备份线上 `auth.json` 与数据，再经用户确认后执行 `deploy/sync.sh admin@<服务器IP>`。
-- 服务器配置变更（需用户确认后手动同步）：同步 `deploy/Caddyfile` → `/etc/caddy/Caddyfile`（`caddy reload`）消除重复 `X-Robots-Tag`，同步 `deploy/maglens.service` → `/etc/systemd/system/maglens.service`（`systemctl daemon-reload && systemctl restart maglens`）启用 systemd 沙箱；白名单 rsync 在下次 `sync.sh --delete` 时会自动清掉线上旧传上去的 `/opt/maglens/app/docs` 与 `.claude`。
+- 服务器配置与一次性清理（需用户单独确认后手动执行）：同步 `deploy/Caddyfile` → `/etc/caddy/Caddyfile`（`caddy reload`）消除重复 `X-Robots-Tag`，同步 `deploy/maglens.service` → `/etc/systemd/system/maglens.service`（`systemctl daemon-reload && systemctl restart maglens`）启用 systemd 沙箱；另因 `sync.sh` 的 `--exclude='*'` 会保护被排除目录（防止误删 `.venv/`），不会自动删掉线上历史遗留的 `/opt/maglens/app/docs`、`.claude`、`tests`，需要确认后经 SSH 手动删除一次。
 
 **2026-12-07：电影衣橱三期都已上线（第 70 条）；第二轮设计 review 改完 12 条（第 71 条），等用户看过对照再上线**
 - 用户还没点名的内容上的几条（副标题里的人名、第一期两个可能暗示结局的标签、暗剧照的小图、平板人物卡、衣橱大图翻页）见第 71 条「没改的和原因」。

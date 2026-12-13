@@ -3357,3 +3357,9 @@ def test_security_audit_fixes(libdir, tmp_path):
     assert boss.get("/admin.html/", follow_redirects=False).status_code == 302
     r_double = amy.get("http://testserver//api/users", follow_redirects=False)
     assert r_double.status_code == 403 and r_double.json()["detail"] == "admin only"
+    r_double_anon = anon.get("http://testserver//api/users", follow_redirects=False)
+    assert r_double_anon.status_code == 401 and r_double_anon.json()["detail"] == "login required"
+    # Invalid glossary payload returns 400 instead of 500
+    assert boss.put("/api/glossary/sample", json={"terms": [{"ja": "x", "zh": "y", "locked": "bad"}]}).status_code == 400
+    assert boss.put("/api/glossary/sample", json={"terms": [{"ja": 123, "zh": "y", "locked": 1}]}).status_code == 400
+    assert boss.put("/api/glossary/sample", json={"terms": [{"ja": "ok", "zh": "好", "locked": 1}]}).status_code == 200

@@ -514,6 +514,11 @@ def test_pipeline_audit_fixes(tmp_path, pdf):
     # publish.main with non-matching --only still succeeds if existing dist is complete (rebuilds DB only)
     publish.main(["--out", str(out_dir), "--dir", str(lib_dir), "--data-dir", str(data_dir), "--only", "NO_MATCH"])
     assert (out_dir / "maglens.sqlite3").exists()
+    # Exported DB and WebP files keep standard 0644 permissions (not mkstemp 0600)
+    assert ((out_dir / "maglens.sqlite3").stat().st_mode & 0o777) == 0o644
+    webp_out = tmp_path / "perm.webp"
+    assert publish.render_webp(lib_dir / "POPEYE 2026.12.pdf", 0, 360, webp_out)
+    assert (webp_out.stat().st_mode & 0o777) == 0o644
 
     # 6. news: transparent palette PNG composites onto white, bracketed headline parses, empty re-import raises
     pal = Image.new("P", (20, 20), 0)
