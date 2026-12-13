@@ -336,20 +336,43 @@ def test_body_text_that_holds_its_lines_either_way_round_says_nothing_about_the_
     now = {b["id"]: b["bbox"] for b in data["blocks"]}
     assert all(max(abs(a - b) for a, b in zip(now[i], TRUE[i])) < 0.006 for i in TRUE)
 
-    # ... but blocks like that are no witnesses: three that each hold one line more turned than as given,
-    # and three lines either way, do not make a page that was given the other way round
-    blocks, read = [], []
+    # ... but blocks like that are not what a page is turned for: three that each hold one line more
+    # turned than as given, and three lines either way, do not make a page that was given the other way
+    # round. Not with a caption or two that were (and whose boxes, turned, are the very size of their
+    # lines) either: it takes three blocks that hold lines only when they are turned
     texts = [["春の公園を散歩する人たちの写真", "桜の木の下でお弁当を食べる家族", "川沿いの道を自転車で走る少年", "ベンチで本を読む老人の横顔"],
              ["夏の海辺に並ぶ色とりどりのパラソル", "かき氷を手にした子どもたちの笑顔", "夕暮れの浜辺で花火をする若者", "灯台へ続く坂道に咲く向日葵"],
              ["秋の山小屋で飲む温かい珈琲の湯気", "紅葉した谷を渡る吊り橋の眺め", "焚き火を囲んで語り合う登山仲間", "朝霧の中に浮かぶ遠くの稜線"]]
-    for i, words in enumerate(texts):
-        d = 0.02 * i
-        blocks.append({"id": f"q{i}", "type": "body", "ja": "".join(words), "zh": "译文",
-                       "bbox": [0.1 + d, 0.05 + d, 0.5 + d, 0.45 + d]})
-        read += [{"text": t, "conf": 1.0, "bbox": [0.15 + d, y + d, 0.4 + d, y + d + 0.02]}
-                 for t, y in zip(words, (0.15, 0.25, 0.35, 0.475))]     # the last one under the box, in it when turned
-    data = {"blocks": blocks, "meta": {"usage": []}}
-    assert boxfix.apply(data, read)["turned"] == 0
+    more = ["高円寺の純喫茶で過ごす日曜日の午後", "井の頭公園のボート乗り場と売店の話", "三軒茶屋の小さな映画館について書く"]
+    where = [[0.6, 0.6 + 0.1 * i, 0.95, 0.63 + 0.1 * i] for i in range(3)]
+    for n, turned in ((0, 0), (1, 0), (2, 0), (3, 6)):
+        blocks, read = [], []
+        for i, words in enumerate(texts):
+            d = 0.02 * i
+            blocks.append({"id": f"q{i}", "type": "body", "ja": "".join(words), "zh": "译文",
+                           "bbox": [0.1 + d, 0.05 + d, 0.5 + d, 0.45 + d]})
+            read += [{"text": t, "conf": 1.0, "bbox": [0.15 + d, y + d, 0.4 + d, y + d + 0.02]}
+                     for t, y in zip(words, (0.15, 0.25, 0.35, 0.475))]     # the last one under the box, in it when turned
+        blocks += [{"id": f"k{i}", "type": "caption", "ja": more[i], "zh": "译文", "bbox": turn(where[i])} for i in range(n)]
+        read += [{"text": more[i], "conf": 1.0, "bbox": where[i]} for i in range(n)]
+        assert boxfix.apply({"blocks": blocks, "meta": {"usage": []}}, read)["turned"] == turned
+
+
+def test_a_page_is_not_turned_on_the_word_of_boxes_far_bigger_than_their_lines():
+    """Boxes in the wrong places: big ones over a page full of text hold a few of their lines wherever
+    they lie, turned too. One of the blocks that say so has to be a witness: its box, turned, is the size
+    of its lines."""
+    words = ["編集部の質問に答える一行目の文章", "吉村さんが語る重ね着の考え方の話", "最後に靴と鞄の合わせ方を聞いた"]
+
+    def made(*widths):          # three blocks: each one's line is in its box turned, and this wide
+        blocks = [{"id": f"m{i}", "type": "body", "ja": t + "と、その先に続く読めなかった長い本文", "zh": "译文",
+                   "bbox": [0.62, 0.04 + 0.2 * i, 0.9, 0.22 + 0.2 * i]} for i, t in enumerate(words)]
+        read = [{"text": t, "conf": 1.0, "bbox": [0.05 + 0.2 * i, 0.7, 0.05 + 0.2 * i + w, 0.72]}
+                for i, (t, w) in enumerate(zip(words, widths))]
+        data = {"blocks": blocks, "meta": {"usage": []}}
+        return boxfix.apply(data, read)["turned"]
+    assert made(0.06, 0.06, 0.06) == 0          # in boxes 0.18 wide when turned: they could be anybody's
+    assert made(0.06, 0.06, 0.15) == 3          # one that is as long as its box, and the page is turned
 
 
 def test_some_blocks_of_a_page_given_with_their_axes_exchanged_are_turned():

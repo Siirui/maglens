@@ -197,29 +197,34 @@ def _turned(blocks: list[dict], lines: list[dict]) -> set:
     and falls back into now and then: for a whole page, or for some of its blocks). Only when the page's
     lines say so.
 
-    The page: at least three blocks hold lines of their own with the two axes exchanged and none as given,
-    three times as many blocks hold more of their lines that way as hold fewer, and those gain more than
-    twice the lines the others lose. Gained and lost block by block: a block that holds as many either
-    way says nothing (body text nearly as wide as it is tall lies over most of itself when it is turned,
-    and counted line by line it would outweigh every caption of the page). Then every block is turned but
-    those that hold more of their lines as they were given (answers put together from two passes). One
-    that holds as many either way lies across the page's diagonal, where a box and the same box turned
-    have a corner in common: it goes with the page, as a block without lines does (of the 74 such blocks
-    in the library none was given another way than its page, as far as their lines tell). Unless those
-    lines are of a size with the box as given and twice as wide, or as tall, as the box turned: that one
-    was given the right way round. How wide and how tall, not where: a box that is a line off its text,
-    turned, lies beside the line, and the same box as it was given, the wrong way round, across it.
+    A witness is a block that holds lines of its own with the two axes exchanged and none as given, in a
+    box that is then the size of those lines: none of them wider or taller than it, and one as long as it
+    is, the way a line runs. The size, because a box that is in the wrong place altogether holds lines of
+    its block by accident when it is turned (paragraphs given one and the same band across the page:
+    turned, it is a strip down the page that catches a few of their columns; big boxes laid anyhow over
+    columns of body text).
+
+    The page: at least three blocks hold lines of their own that way and none as given, one of them a
+    witness; three times as many blocks hold more of their lines that way as hold fewer; and those gain
+    more than twice the lines the others lose. Gained and lost block by block: a block that holds as many
+    either way says nothing (body text nearly as wide as it is tall lies over most of itself when it is
+    turned, and counted line by line it would outweigh every caption of the page). Then every block is
+    turned but those that hold more of their lines as they were given (answers put together from two
+    passes). One that holds as many either way lies across the page's diagonal, where a box and the same
+    box turned have a corner in common: it goes with the page, as a block without lines does (of the 74
+    such blocks in the library none was given another way than its page, as far as their lines tell).
+    Unless those lines are of a size with the box as given and twice as wide, or as tall, as the box
+    turned: that one was given the right way round. How wide and how tall, not where: a box that is a
+    line off its text, turned, lies beside the line, and the same box as it was given, the wrong way
+    round, across it.
 
     Some of its blocks, on a page that does not pass as a whole (as many blocks given one way as the
-    other): at least five blocks hold lines of their own that way and none as given, and the box turned is
-    the size of those lines: none of them wider or taller than it, and one as long as it is, the way a
-    line runs. Then the blocks that hold more of their lines that way, none wider or taller than the box
-    turned, are turned and the others stay as they were given, those nobody read a line of too: there is
-    no telling which way round they are. The size, because a box that is in the wrong place altogether
-    holds lines of its block by accident when it is turned (paragraphs given one and the same band across
-    the page: turned, it is a strip down the page that catches a few of their columns). Of the ten
-    thousand pages of the model that never exchanges the axes, read by their horizontal lines, two have
-    two such blocks and none has three; the pages that are partly turned have six and more."""
+    other): five witnesses. Then the blocks that hold more of their lines that way, none wider or taller
+    than the box turned, are turned and the others stay as they were given, those nobody read a line of
+    too: there is no telling which way round they are.
+
+    The pages of the model that never exchanges the axes are the control: see docs/DEVLOG.md, item 83,
+    for what they say about each of these numbers."""
     cand = [b for b in blocks if not _drawn(b) and not _whole(b)]
     if len(cand) < 3:
         return set()
@@ -240,13 +245,6 @@ def _turned(blocks: list[dict], lines: list[dict]) -> set:
     yes, no = sum(n > 0 for n in more.values()), sum(n < 0 for n in more.values())
     gain, loss = sum(n for n in more.values() if n > 0), -sum(n for n in more.values() if n < 0)
     only = [b for b in cand if other[b["id"]] and not given[b["id"]]]       # lines that way and none as given
-    if len(only) >= 3 and yes >= 3 * no and gain >= 2 * loss + 3:           # the page
-        def right(b) -> bool:   # as many either way, and they are of the size of the box as given
-            w, h = size(given[b["id"]] + other[b["id"]])
-            bw, bh = b["bbox"][2] - b["bbox"][0], b["bbox"][3] - b["bbox"][1]
-            return w <= 1.2 * bw and h <= 1.2 * bh and (w > 2 * bh or h > 2 * bw)
-        return {b["id"] for b in cand
-                if more[b["id"]] > 0 or (more[b["id"]] == 0 and not (given[b["id"]] and right(b)))}
 
     def fits(b) -> bool:        # the lines its box holds turned are no wider and no taller than it is then
         w, h = size(other[b["id"]])
@@ -255,7 +253,15 @@ def _turned(blocks: list[dict], lines: list[dict]) -> set:
     def long(b) -> bool:        # ... and one of them is as long as it is then, the way the line runs
         return any(f["bbox"][3] - f["bbox"][1] >= 0.6 * (b["bbox"][2] - b["bbox"][0]) if f["v"]
                    else f["bbox"][2] - f["bbox"][0] >= 0.6 * (b["bbox"][3] - b["bbox"][1]) for f in other[b["id"]])
-    if sum(fits(b) and long(b) for b in only) < 5:
+    witnesses = sum(fits(b) and long(b) for b in only)
+    if len(only) >= 3 and witnesses and yes >= 3 * no and gain >= 2 * loss + 3:      # the page
+        def right(b) -> bool:   # as many either way, and they are of the size of the box as given
+            w, h = size(given[b["id"]] + other[b["id"]])
+            bw, bh = b["bbox"][2] - b["bbox"][0], b["bbox"][3] - b["bbox"][1]
+            return w <= 1.2 * bw and h <= 1.2 * bh and (w > 2 * bh or h > 2 * bw)
+        return {b["id"] for b in cand
+                if more[b["id"]] > 0 or (more[b["id"]] == 0 and not (given[b["id"]] and right(b)))}
+    if witnesses < 5:
         return set()
     return {b["id"] for b in cand if more[b["id"]] > 0 and fits(b)}         # some of its blocks
 
