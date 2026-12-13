@@ -655,9 +655,9 @@ deploy/sync.sh ubuntu@服务器IP
 
 ## 下一步
 
-**2026-12-12：全库深度审计与修复已完成（第 82 条，已合并进 `main`，等用户确认后上线）**
-- 本次改动涉及 `maglens/auth.py` 与 `deploy/*`：上线前先运行 `deploy/backup.sh admin@<服务器IP>` 备份线上 `auth.json` 与数据，再经用户确认后执行 `deploy/sync.sh admin@<服务器IP>`。
-- 服务器配置与一次性清理（需用户单独确认后手动执行）：同步 `deploy/Caddyfile` → `/etc/caddy/Caddyfile`（`caddy reload`）消除重复 `X-Robots-Tag`，同步 `deploy/maglens.service` → `/etc/systemd/system/maglens.service`（`systemctl daemon-reload && systemctl restart maglens`）启用 systemd 沙箱；另因 `sync.sh` 的 `--exclude='*'` 会保护被排除目录（防止误删 `.venv/`），不会自动删掉线上历史遗留的 `/opt/maglens/app/docs`、`.claude`、`tests`，需要确认后经 SSH 手动删除一次。
+**2026-12-12：全库深度审计与三轮 review 修复已上线（第 82 条，`c569466`）**
+- 上线前已运行 `deploy/backup.sh admin@<服务器IP>` 将线上 `auth.json`、`feedback.jsonl`、`access.jsonl`、`events.jsonl`、`reading.json` 与 44 份游客进度备份到本机 `~/.maglens/server-backup/maglens-20261212-195916.tgz`；随后经用户同意执行 `deploy/sync.sh` 同步上线（81 期、速报 4 期、电影衣橱 3 期，无清理项），服务 `active`，日志零报错，线上代码与精简数据库 SHA256 与本机完全一致，`auth.json`（`0600`）未动、`maglens.sqlite3`（`0644`）。未登录在线实测：`/api/me` 200（`auth=true, model=false`）、`/api/users` 与 `//api/users` 均 401 JSON、`/admin.html` 及 `/admin.html/` 均 303 到 `/login.html#next=admin`、`/login.html/` 302、`/login.html` 与 `/about.html` 已带 `?v=` 缓存参数、`nosniff`/`HSTS`/`CSP`/`X-Robots-Tag: noindex` 正常。
+- 仍需单独确认的 3 项服务器一次性运维（未在本次同步中改动）：同步 `deploy/Caddyfile` → `/etc/caddy/Caddyfile`（`caddy reload`）消除重复 `X-Robots-Tag`，同步 `deploy/maglens.service` → `/etc/systemd/system/maglens.service`（`systemctl daemon-reload && systemctl restart maglens`）启用 systemd 沙箱，以及手动删除线上历史遗留目录 `/opt/maglens/app/docs` 与 `/opt/maglens/app/.claude`（`tests` 已不存在）。
 
 **2026-12-07：电影衣橱三期都已上线（第 70 条）；第二轮设计 review 改完 12 条（第 71 条），等用户看过对照再上线**
 - 用户还没点名的内容上的几条（副标题里的人名、第一期两个可能暗示结局的标签、暗剧照的小图、平板人物卡、衣橱大图翻页）见第 71 条「没改的和原因」。
