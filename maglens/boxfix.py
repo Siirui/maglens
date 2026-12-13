@@ -581,9 +581,10 @@ def _records(cache: Path, at: dict | None):
             yield page, r
 
 
-def partly_read(cache: Path, at: dict) -> set[int]:
-    """The pages whose vertical lines (cached_lines, with the same `at`) are written down as not read to the
-    end: what was read of them is used, and boxfix --redo has them tried again."""
+def skipped(cache: Path, at: dict | None = None) -> set[int]:
+    """The pages whose lines (cached_lines, with the same `at`) are written down with "skip": the helper
+    could make nothing of the page as it is (its own lines), or the page's vertical text was not read to
+    the end (what was read of it is used). boxfix --redo has them tried again."""
     out: set[int] = set()
     for page, r in _records(cache, at):
         (out.add if r.get("skip") else out.discard)(page)
@@ -748,9 +749,14 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
     whichever it is: a page checked without them, or with others, is checked again once they are there
     (meta[TALL] says which it was checked with), so a run that was stopped between reading a page and
     correcting it loses nothing.
+    A page whose vertical text was read for another saving of it (translated again; a block drawn by hand
+    added to it) is read again whichever it is: those lines are of no use for it as it is now.
     A page whose vertical text was to be read now and could not be is corrected by the lines that were
     read, as it would have been without: one that has never been checked is not marked as checked then, so
-    that the next run reads it (an export reads only what has never been checked).
+    that the next run reads it (an export reads only what has never been checked). When reading vertical
+    text comes to nothing three pages in a row (vertical.Stuck), no more of it is read in this run, and the
+    issues that are left are gone through all the same, by the lines there are. A page the helper could
+    not read as it is has no lines at all, and is not shown to it again column by column.
 
     `redo`: pages that were checked are checked again, and those the helper could not read are tried
     again. The ones whose vertical text was not read to the end only where it is read again now ("all",
@@ -766,7 +772,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         except ImportError:
             if say:
                 say("本机没装 numpy，竖排文字这次不读（横排照常校正）")
-    total = 0
+    total, weary = 0, False     # weary: reading vertical text came to nothing, and is left for another run
     for m in mags:
         cache, vcache = lines_file(data_dir, m["id"]), lines_file(data_dir, m["id"], tall=True)
         reads = bool(vertical) and tall == "all"
@@ -775,10 +781,12 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         pages = [r for r in store.all_pages(m["id"]) if isinstance(r["data"], dict)]
         at = {r["page"]: r["updated"] for r in pages}
         upright = cached_lines(vcache, at)
-        again = partly_read(vcache, at) if redo and reads else set()        # not read to the end: tried again
+        again = skipped(vcache, at) if redo and reads else set()            # not read to the end: tried again
+        # read for another saving of the page (a block drawn by hand since, say): read again
+        stale = {page for page, _ in _records(vcache, None)} - upright.keys() if vertical else set()
         rows = [r for r in pages if redo or _mark(r["data"]) not in (VERSION, OFF)
                 or (_mark(r["data"]) == VERSION and (_tall(r["data"]) != _stamp(upright[r["page"]])
-                                                     if r["page"] in upright else reads))]
+                                                     if r["page"] in upright else reads or r["page"] in stale))]
         if not rows:
             continue
         stuck = False
@@ -786,23 +794,28 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
             lines = read_lines(exe, m, [r["page"] for r in rows], pages_dir, cache)
         except Stuck as e:      # use what was read, then stop: it would be the same with every issue
             lines, stuck = e.lines, True
+        # the helper makes nothing of these as they are: they are not shown to it again column by column
+        unreadable = skipped(cache) if vertical else set()
         todo = {}               # the pages whose vertical text is to be read now
         for r in rows if vertical else []:
             n = r["page"]
-            if (n in upright and n not in again) or n not in lines or not (reads or _mark(r["data"]) is None):
+            if (n in upright and n not in again) or n not in lines or n in unreadable \
+                    or not (reads or _mark(r["data"]) is None or n in stale):
                 continue
             known = _known(r["data"].get("blocks"))
             todo[n] = ([ln["bbox"] for ln in lines[n] if isinstance(ln, dict) and _is_box(ln.get("bbox"))
                         and known(ln.get("text"))], known, r["updated"])
         fresh, partly = {}, set()
-        if todo and not stuck:
+        if todo and not stuck and not weary:
             if say and len(todo) >= 20:
                 say(f"{m['title'].strip()}：读 {len(todo)} 页的竖排文字，每页一两秒……")
             try:
                 fresh = vertical.read_pages(exe, m, todo, pages_dir, vcache, partly=partly,
                                             had={n: upright[n] for n in again & todo.keys()})
-            except vertical.Stuck as e:
-                fresh, stuck = e.lines, True
+            except vertical.Stuck as e:     # the rest is corrected by the lines there are, and read another time
+                fresh, weary = e.lines, True
+                if say:
+                    say("读竖排文字时文字识别没有反应（或者放不下临时图），这一次不再读竖排，各页先按已有的行校正")
             upright.update(fresh)
         checked = moved = boxes = stretched = odd = unread = later = 0
         for r in rows:

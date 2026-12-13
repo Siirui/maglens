@@ -396,6 +396,11 @@ def read_columns(exe: Path, page: Image.Image, taken, known) -> tuple[list[dict]
     return out, whole and not left
 
 
+def _letters(lines) -> int:
+    """How much of a page these lines are: the letters that were read."""
+    return sum(len(str(ln.get("text") or "")) for ln in lines)
+
+
 def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]], pages_dir: Path, cache: Path,
                partly: set | None = None, had: dict[int, list[dict]] | None = None) -> dict[int, list[dict]]:
     """Read the vertical lines of these pages and write them down -> {page: lines} for the pages read now.
@@ -414,8 +419,9 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]
     raise Stuck (what was read so far in .lines): so it would be with every page.
 
     `had`: {page: lines}: what is written down of pages that were not read to the end and are tried again
-    (boxfix --redo). Where less of such a page is read this time, and again not to the end, what was read
-    of it before stands: nothing is written down, and those lines are given back."""
+    (boxfix --redo). Where less of such a page is read this time (fewer letters: a column that was seen
+    and not read is a line too), and again not to the end, what was read of it before stands: nothing is
+    written down, and those lines are given back."""
     out: dict[int, list[dict]] = {}
     if not todo:
         return out
@@ -457,7 +463,7 @@ def read_pages(exe: Path, mag: dict, todo: dict[int, tuple[list, object, object]
             silent = 0
             if not done and partly is not None:
                 partly.add(n)
-            if not done and len(lines) < len((had or {}).get(n, ())):
+            if not done and _letters(lines) < _letters((had or {}).get(n, ())):
                 out[n] = had[n]         # less of it than was read before: that stands, as it is written down
                 continue
             out[n] = lines
