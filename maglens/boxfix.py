@@ -32,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+import zlib
 from pathlib import Path
 
 from . import library, render
@@ -40,7 +41,7 @@ from .store import Store
 
 VERSION = 3                     # of the rules below; pages checked with another version are checked again
 OFF = "off"                     # meta["boxfix"] of a page whose model boxes were put back on purpose
-TALL = "boxfix_tall"            # meta[TALL]: the page was checked by its vertical lines too (see run)
+TALL = "boxfix_tall"            # meta[TALL]: the page was checked by its vertical lines too, and by which (see run)
 SOURCE = Path(__file__).with_name("ocr.swift")
 OCR_WIDTH = 2400                # the page image the lines are read from (the largest one published)
 
@@ -476,10 +477,11 @@ def restore(data: dict) -> bool:
     return bool(model)
 
 
-def apply(data: dict, lines: list[dict], tall: bool = False) -> dict:
+def apply(data: dict, lines: list[dict], tall: str | bool = False) -> dict:
     """Correct the boxes of one page in place, from the model's own boxes whatever was done to them before.
     `tall`: the page's vertical lines are among `lines` (it has been read for them, whether it has any, and
-    whether it was read to the end): written down with the page, which is then not checked again for them.
+    whether it was read to the end), and which they are (_stamp): written down with the page, which is
+    then not checked again for them.
     -> what was found out about the page (see fix_boxes)"""
     restore(data)
     blocks = [b for b in data.get("blocks") or [] if isinstance(b, dict)]
@@ -497,7 +499,7 @@ def apply(data: dict, lines: list[dict], tall: bool = False) -> dict:
     fixed = {str(k): v for k, v in fixed.items()}                                       # (as JSON keeps keys)
     meta["boxfix"] = VERSION
     if tall:
-        meta[TALL] = 1
+        meta[TALL] = tall if isinstance(tall, str) else 1
     moved = [b for b in blocks if (of.get(str(b.get("id"))) or str(b.get("id"))) in fixed]
     if moved:
         meta["bbox_model"] = {str(b["id"]): b["bbox"] for b in moved}
@@ -704,10 +706,18 @@ def _known(blocks) -> object:
     return known
 
 
-def _tall(data: dict) -> bool:
-    """Whether the page's boxes were worked out with its vertical lines."""
+def _stamp(lines: list[dict]) -> str:
+    """Which vertical lines these are: how many, and a checksum of what they say and where they lie. Kept
+    with the page whose boxes were worked out from them (meta[TALL])."""
+    rows = sorted((str(ln.get("text") or ""), *(round(float(v), 4) for v in ln["bbox"]))
+                  for ln in lines if isinstance(ln, dict) and _is_box(ln.get("bbox")))
+    return f"{len(rows)}:{zlib.crc32(repr(rows).encode('utf-8')):08x}"
+
+
+def _tall(data: dict):
+    """Which vertical lines the page's boxes were worked out with (_stamp). None: without any."""
     meta = data.get("meta")
-    return bool(meta.get(TALL)) if isinstance(meta, dict) else False
+    return (meta.get(TALL) or None) if isinstance(meta, dict) else None
 
 
 def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: bool = True, redo: bool = False,
@@ -719,9 +729,12 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
     numpy): "new", pages that have never been checked (what an export does for a new issue); "all", every
     page whose vertical text has not been read yet, checked before or not (run by hand: hours for a library
     the first time, and it goes on where it stopped); "", none. Vertical lines read before are used
-    whichever it is: a page checked without them is checked again once they are there (meta[TALL] says
-    which it was), so a run that was stopped between reading a page and correcting it loses nothing.
-    A page whose vertical text was to be read now and could not be is left as it is, for the next run.
+    whichever it is: a page checked without them, or with others, is checked again once they are there
+    (meta[TALL] says which it was checked with), so a run that was stopped between reading a page and
+    correcting it loses nothing.
+    A page whose vertical text was to be read now and could not be is corrected by the lines that were
+    read, as it would have been without: one that has never been checked is not marked as checked then, so
+    that the next run reads it (an export reads only what has never been checked).
 
     `redo`: pages that were checked are checked again, and those the helper could not read are tried
     again. The ones whose vertical text was not read to the end only where it is read again now ("all",
@@ -747,7 +760,8 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         pages = [r for r in store.all_pages(m["id"]) if isinstance(r["data"], dict)]
         upright = cached_lines(vcache, {r["page"]: r["updated"] for r in pages})
         rows = [r for r in pages if redo or _mark(r["data"]) not in (VERSION, OFF)
-                or (_mark(r["data"]) == VERSION and (not _tall(r["data"]) if r["page"] in upright else reads))]
+                or (_mark(r["data"]) == VERSION and (_tall(r["data"]) != _stamp(upright[r["page"]])
+                                                     if r["page"] in upright else reads))]
         if not rows:
             continue
         stuck = False
@@ -772,18 +786,22 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
             except vertical.Stuck as e:
                 fresh, stuck = e.lines, True
             upright.update(fresh)
-        checked = moved = boxes = stretched = odd = unread = 0
+        checked = moved = boxes = stretched = odd = unread = later = 0
         for r in rows:
             n = r["page"]
-            if n not in lines or (n in todo and n not in upright):
+            if n not in lines:
                 unread += 1     # no image, or it could not be read: try again next time
                 continue
-            if (_mark(r["data"]) == VERSION and not redo
-                    and not (n in upright and (n in fresh or not _tall(r["data"])))):
+            wait = n in todo and n not in upright       # its vertical text was to be read now, and could not be
+            later += wait
+            stamp = _stamp(upright[n]) if n in upright else False
+            if _mark(r["data"]) == VERSION and not redo and not (stamp and _tall(r["data"]) != stamp):
                 continue        # checked, and there is nothing new to check it by
             was = Store.marks(r["data"])
             try:
-                st = apply(r["data"], lines[n] + upright.get(n, []), tall=n in upright)
+                st = apply(r["data"], lines[n] + upright.get(n, []), tall=stamp)
+                if wait and was[0] is None:
+                    del r["data"]["meta"]["boxfix"]     # not checked yet: the next run reads it, and checks it
             except Exception:   # noqa: BLE001 - a page that is not what it should be: that page only
                 odd += 1
                 continue
@@ -797,6 +815,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         if say:
             say(f"{m['title'].strip()}：查了 {checked} 页，{stretched} 页整页偏了，挪了 {moved} 页上的 {boxes} 个框"
                 + (f"；{unread} 页的图没读出来，下次再试" if unread else "")
+                + (f"；{later} 页的竖排这次没读成，先按横排的行校正，下次再读" if later else "")
                 + (f"；{len(partly)} 页的竖排没读全（--redo 再试）" if partly else "")
                 + (f"；{odd} 页的数据不对，没动" if odd else ""))
         if stuck:

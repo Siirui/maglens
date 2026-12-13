@@ -428,7 +428,8 @@ def test_an_export_reads_new_pages_and_a_run_by_hand_the_rest(tmp_path, monkeypa
 
     assert run() == 1                                   # as an export does
     assert asked == [[0, 2]] and box(0) == AT and box(1) == box(2) == FAR
-    assert store.page("x", 0)["data"]["meta"][boxfix.TALL] == 1 and boxfix.TALL not in store.page("x", 1)["data"]["meta"]
+    assert store.page("x", 0)["data"]["meta"][boxfix.TALL].startswith("1:")        # checked by one vertical line
+    assert boxfix.TALL not in store.page("x", 1)["data"]["meta"]
     assert mark(2) is None                              # could not be read this time: not checked, so not forgotten
     assert run() == 0 and asked == [[0, 2], [2]]        # ... and tried again by the next export; the others not
     assert run(tall="all") == 1                         # by hand: the page an earlier export checked without them
@@ -461,6 +462,60 @@ def test_a_run_that_was_stopped_goes_on_where_it_stopped(tmp_path, monkeypatch):
     assert run(tall="all") == 0 and asked[1:] == [[2]]
 
 
+def test_lines_read_again_are_used_though_the_run_stopped_before_it_used_them(tmp_path, monkeypatch):
+    """A page corrected by its vertical lines says which they were. When others are written down for it
+    (read to the end after --redo, or because the file was lost) and the run stops before it gets to the
+    page, the next run sees that the page was worked out from other lines."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    assert run() == 2 and box(1) == AT
+    cache = boxfix.lines_file(tmp_path, "x", tall=True)
+    rows = [boxfix.json.loads(ln) for ln in cache.read_text().splitlines()]
+    rows[1]["lines"][0]["bbox"] = [0.5, 0.2, 0.52, 0.6]            # the column is found elsewhere this time
+    cache.write_text("".join(boxfix.json.dumps(r) + "\n" for r in rows))
+    assert run() == 1 and asked == [[0, 1]]                         # an export will do: nothing is read
+    assert box(0) == AT and box(1) == [0.496, 0.197, 0.524, 0.603]
+    assert run() == 0 and run(tall="all") == 0 and asked == [[0, 1]]
+
+
+def test_a_new_page_whose_vertical_text_could_not_be_read_is_corrected_by_the_rest(tmp_path, monkeypatch):
+    """... by the lines that were read from left to right, as it always was: the boxes are no worse for
+    the vertical text being asked for. It is not marked as checked, and its vertical text is read by the
+    next run."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None], no_picture=[1])
+    flat = {"text": WORDS, "conf": 1.0, "bbox": [0.21, 0.3, 0.29, 0.32]}       # (as if it were printed in its box)
+    monkeypatch.setattr(boxfix, "read_lines", lambda exe, mag, pages, pages_dir, cache: {n: [flat] for n in pages})
+    meta = lambda n: store.page("x", n)["data"]["meta"]            # noqa: E731
+    said = []
+    boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, say=said.append)
+    assert "1 页的竖排这次没读成" in said[-1] and "图没读出来" not in said[-1]
+    assert box(1) == [0.206, 0.297, 0.294, 0.323] and meta(1)["bbox_model"] == {"v1": FAR}
+    assert "boxfix" not in meta(1) and boxfix.TALL not in meta(1)
+    boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False)
+    assert asked == [[0, 1], [1]] and "boxfix" not in meta(1)      # tried again by the next export
+    assert boxfix.restore_all(store, [mag]) == 2 and box(1) == FAR  # ... and it can be put back like any other
+
+    # A page that was checked before (by older rules here) is checked by these, and marked: a run by hand
+    # reads the vertical text of every page that has none written down, checked or not
+    (tmp_path / "2").mkdir()
+    store, mag, asked, box = issue(tmp_path / "2", monkeypatch, [1], no_picture=[0])
+    monkeypatch.setattr(boxfix, "read_lines", lambda exe, mag, pages, pages_dir, cache: {n: [flat] for n in pages})
+    assert boxfix.run(tmp_path / "2", store, [mag], tmp_path / "pages", build=False, tall="all") == 1
+    assert box(0) == [0.206, 0.297, 0.294, 0.323] and boxfix._mark(store.page("x", 0)["data"]) == boxfix.VERSION
+    assert boxfix.run(tmp_path / "2", store, [mag], tmp_path / "pages", build=False, tall="all") == 0 and asked == [[0], [0]]
+
+
+def test_the_stamp_of_a_page_s_vertical_lines():
+    """How many, what they say and where they lie; not the order they were read in."""
+    a = {"text": "縦書きの一行目", "conf": 1.0, "bbox": [0.7, 0.2, 0.72, 0.6], "v": 1}
+    b = {"text": "縦書きの二行目", "conf": 0.5, "bbox": (0.66, 0.2, 0.68, 0.6), "v": 1}
+    one = boxfix._stamp([a, b])
+    assert one.startswith("2:") and boxfix._stamp([]).startswith("0:") and boxfix._stamp([]) != boxfix._stamp([a])
+    assert one == boxfix._stamp([b, a]) == boxfix._stamp(boxfix.json.loads(boxfix.json.dumps([a, b])))
+    assert one != boxfix._stamp([a, dict(b, text="縦書きの三行目")]) != boxfix._stamp([a, dict(b, bbox=[0.66, 0.2, 0.68, 0.5])])
+    assert len({one, boxfix._stamp([a, dict(b, text="縦書きの三行目")]), boxfix._stamp([a, dict(b, bbox=[0.66, 0.2, 0.68, 0.5])])}) == 3
+
+
 def test_a_page_translated_again_is_read_again(tmp_path, monkeypatch):
     """A column is kept where it reads as words of the page: of the page as it was translated then."""
     store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
@@ -489,7 +544,7 @@ def test_a_page_whose_vertical_text_could_not_be_read_is_left_for_the_next_run(t
     monkeypatch.setattr(vertical, "read_pages", stuck)
     said = []
     assert run(say=said.append) == 1
-    assert "没有反应" in said[-1] and "2 页的图没读出来" in said[-2]
+    assert "没有反应" in said[-1] and "2 页的竖排这次没读成" in said[-2]
     assert box(0) == AT and box(1) == box(2) == FAR and mark(1) is mark(2) is None
     monkeypatch.setattr(vertical, "read_pages", reads)
     assert run() == 2 and asked[1:] == [[1, 2]] and box(1) == box(2) == AT
