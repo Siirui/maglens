@@ -37,7 +37,7 @@ tests/              test_access.py（权限）、test_pipeline.py（流程）；
 docs/               DEVLOG.md（开发记录）、DEPLOY.md、LOCAL_RUN.md
 .claude/skills/     项目 skill：wardrobe-episode（电影衣橱做新的一期 / 更新一期）、maglens-design-review（设计 review）
 ```
-数据不在仓库里：杂志 PDF 在 `~/Magazines/2026`，数据库和缓存在 `~/.maglens`，部署包在 `~/.maglens/dist`。
+数据不在仓库里：杂志 PDF 在 `~/Magazines/2026`，数据库和缓存在 `~/.maglens`，部署包在 `~/.maglens/dist`。`~/.maglens/ocr/vert_*.jsonl`（读出来的竖排文字）重读一遍要几个小时，不要当缓存清掉。
 
 ## 常用命令
 ```bash

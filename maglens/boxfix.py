@@ -797,12 +797,17 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
     correcting it loses nothing.
     A page whose vertical text was read for another saving of it (translated again; a block drawn by hand
     added to it) is read again whichever it is: those lines are of no use for it as it is now.
-    A page whose vertical text was to be read now and could not be is corrected by the lines that were
-    read, as it would have been without: one that has never been checked is not marked as checked then, so
-    that the next run reads it (an export reads only what has never been checked). When reading vertical
-    text comes to nothing three pages in a row (vertical.Stuck), no more of it is read in this run, and the
-    issues that are left are gone through all the same, by the lines there are. A page the helper could
-    not read as it is has no lines at all, and is not shown to it again column by column.
+    A page whose vertical text was to be read now and could not be (there is no numpy here; reading came
+    to nothing; its picture is not at hand) is corrected by the lines that were read, as it would have been
+    without: one that has never been checked is not marked as checked then, so that the next run reads it
+    (an export reads only what has never been checked). When reading vertical text comes to nothing three
+    pages in a row (vertical.Stuck), no more of it is read in this run, and the issues that are left are
+    gone through all the same, by the lines there are. A page the helper could not read as it is has no
+    lines at all, and is not shown to it again column by column.
+    A page whose boxes were worked out with vertical lines (meta[TALL]) is not corrected again without
+    any: where there are none for it as it is now (they are for another saving of it and it could not be
+    read again; their file is gone, and this run does not read the page), it is left as it is until it
+    has been read. Corrected by the other lines alone, its vertical text would lose what they did for it.
 
     `redo`: pages that were checked are checked again, and those the helper could not read are tried
     again. The ones whose vertical text was not read to the end only where it is read again now ("all",
@@ -829,7 +834,7 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         upright = cached_lines(vcache, at)
         again = skipped(vcache, at) if redo and reads else set()            # not read to the end: tried again
         # read for another saving of the page (a block drawn by hand since, say): read again
-        stale = {page for page, _ in _records(vcache, None)} - upright.keys() if vertical else set()
+        stale = {page for page, _ in _records(vcache, None)} - upright.keys() if tall else set()
         rows = [r for r in pages if redo or _mark(r["data"]) not in (VERSION, OFF)
                 or (_mark(r["data"]) == VERSION and (_tall(r["data"]) != _stamp(upright[r["page"]])
                                                      if r["page"] in upright else reads or r["page"] in stale))]
@@ -841,16 +846,18 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         except Stuck as e:      # use what was read, then stop: it would be the same with every issue
             lines, stuck = e.lines, True
         # the helper makes nothing of these as they are: they are not shown to it again column by column
-        unreadable = skipped(cache) if vertical else set()
-        todo = {}               # the pages whose vertical text is to be read now
-        for r in rows if vertical else []:
+        unreadable = skipped(cache) if tall else set()
+        want, todo = set(), {}  # the pages whose vertical text is to be read now; what the reader is told of each
+        for r in rows if tall else []:
             n = r["page"]
             if (n in upright and n not in again) or n not in lines or n in unreadable \
                     or not (reads or _mark(r["data"]) is None or n in stale):
                 continue
-            known = _known(r["data"].get("blocks"))
-            todo[n] = ([ln["bbox"] for ln in lines[n] if isinstance(ln, dict) and _is_box(ln.get("bbox"))
-                        and known(ln.get("text"))], known, r["updated"])
+            want.add(n)
+            if vertical:        # (without numpy there is no reading them here: they are for a run that can)
+                known = _known(r["data"].get("blocks"))
+                todo[n] = ([ln["bbox"] for ln in lines[n] if isinstance(ln, dict) and _is_box(ln.get("bbox"))
+                            and known(ln.get("text"))], known, r["updated"])
         fresh, partly = {}, set()
         if todo and not stuck and not weary:
             if say and len(todo) >= 20:
@@ -863,17 +870,21 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
                 if say:
                     say("读竖排文字时文字识别没有反应（或者内存、磁盘出了问题），这一次不再读竖排，各页先按已有的行校正")
             upright.update(fresh)
-        checked = moved = boxes = stretched = odd = unread = later = 0
+        checked = moved = boxes = stretched = odd = unread = later = kept = 0
         for r in rows:
             n = r["page"]
             if n not in lines:
                 unread += 1     # no image, or it could not be read: try again next time
                 continue
-            wait = n in todo and n not in upright       # its vertical text was to be read now, and could not be
+            wait = n in want and n not in upright       # its vertical text was to be read now, and could not be
             later += wait
             stamp = _stamp(upright[n]) if n in upright else False
             if _mark(r["data"]) == VERSION and not redo and not (stamp and _tall(r["data"]) != stamp):
                 continue        # checked, and there is nothing new to check it by
+            if _tall(r["data"]) and n not in upright:
+                kept += not wait        # worked out with vertical lines, and there are none for the page as it is
+                continue                # now (a block drawn by hand since; their file is gone): left as it is
+                                        # until it has been read again
             was = Store.marks(r["data"])
             try:
                 st = apply(r["data"], lines[n] + upright.get(n, []), tall=stamp)
@@ -892,7 +903,8 @@ def run(data_dir: Path, store: Store, mags: list[dict], pages_dir: Path, build: 
         if say:
             say(f"{m['title'].strip()}：查了 {checked} 页，{stretched} 页整页偏了，挪了 {moved} 页上的 {boxes} 个框"
                 + (f"；{unread} 页的图没读出来，下次再试" if unread else "")
-                + (f"；{later} 页的竖排这次没读成，先按横排的行校正，下次再读" if later else "")
+                + (f"；{later} 页的竖排这次没读成，下次再读（还没校正过的先按横排的行校正）" if later else "")
+                + (f"；{kept} 页按竖排校正过、现在没有它的竖排行，先不动（python -m maglens.boxfix 会重读）" if kept else "")
                 + (f"；{len(partly)} 页的竖排没读全（--redo 再试）" if partly else "")
                 + (f"；{odd} 页的数据不对，没动" if odd else ""))
         if stuck:

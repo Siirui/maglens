@@ -795,18 +795,22 @@ def test_a_page_the_helper_cannot_read_is_not_shown_to_it_again_column_by_column
     assert run(tall="all", redo=True) == 3 and asked == [[0, 2], [1]]       # --redo: tried again, and then read
 
 
+def draw(store, n):
+    """A block drawn by hand on page `n` of the issue "x", as server.region adds it: the page is saved again,
+    as checked as it was."""
+    data = store.page("x", n)["data"]
+    data["blocks"].append({"id": "r1", "type": "other", "bbox": [0.1, 0.8, 0.3, 0.9], "ja": "手で囲んだところ",
+                           "zh": "手画的一块", "supplement": True})
+    store.save_page("x", n, data, 0.0, "m", "v1", add_cost=True)
+
+
 def test_a_page_saved_again_since_its_vertical_text_was_read_is_read_again(tmp_path, monkeypatch):
     """A block drawn by hand is added to a page: the page is saved, as checked as it was, and the vertical
     lines written down for it are no longer its own (they go with one saving of the page). An export reads
     them again though the page has been checked: else the next rules would correct it without them."""
     store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
     run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
-
-    def draw(n):                # (as server.region does)
-        data = store.page("x", n)["data"]
-        data["blocks"].append({"id": "r1", "type": "other", "bbox": [0.1, 0.8, 0.3, 0.9], "ja": "手で囲んだところ",
-                               "zh": "手画的一块", "supplement": True})
-        store.save_page("x", n, data, 0.0, "m", "v1", add_cost=True)
+    draw = lambda n: globals()["draw"](store, n)                    # noqa: E731
     assert run() == 2 and asked == [[0, 1]]
     draw(1)
     assert boxfix._mark(store.page("x", 1)["data"]) == boxfix.VERSION and box(1) == AT
@@ -830,5 +834,127 @@ def test_on_a_machine_without_numpy_what_was_read_is_still_used(tmp_path, monkey
     said = []
     assert run(tall="all", redo=True, say=said.append) == 1 and asked == [[0, 1]]
     assert "numpy" in said[0] and box(0) == AT
-    assert boxfix._mark(store.page("x", 1)["data"]) == boxfix.VERSION       # checked, by what can be read here
-    assert boxfix.TALL not in store.page("x", 1)["data"]["meta"]            # ... to be read where it can be
+    # The page that has never been checked is corrected by what can be read here, and is not marked: the
+    # next run that can read its vertical text does, an export too (which reads nothing that is marked).
+    assert boxfix._mark(store.page("x", 1)["data"]) is None and "1 页的竖排这次没读成" in said[-1]
+    assert run() == 0 and boxfix._mark(store.page("x", 1)["data"]) is None and asked == [[0, 1]]
+    monkeypatch.setattr(maglens, "vertical", vertical, raising=False)
+    monkeypatch.setitem(sys.modules, "maglens.vertical", vertical)
+    assert run() == 0 and asked == [[0, 1], [1]] and box(1) == AT
+    assert boxfix._mark(store.page("x", 1)["data"]) == boxfix.VERSION and store.page("x", 1)["data"]["meta"][boxfix.TALL]
+
+
+def test_a_page_whose_vertical_lines_are_gone_is_left_as_it_is_until_it_is_read_again(tmp_path, monkeypatch):
+    """The file of an issue's vertical lines is deleted (it lies among what looks like a cache). Its pages
+    stay as they are. When the rules change, an export does not read old pages, and by the other lines alone
+    every box of vertical text would go back to where the model put it, with the page marked as up to date:
+    they are left as they are, and said, until a run by hand has read them again."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    page = lambda n: store.page("x", n)["data"]                     # noqa: E731
+    assert run() == 2 and box(0) == box(1) == AT
+    boxfix.lines_file(tmp_path, "x", tall=True).unlink()
+    was = [page(0), page(1)]
+    assert run() == 0 and [page(0), page(1)] == was                 # nothing to do: nothing is said, or read
+    monkeypatch.setattr(boxfix, "VERSION", boxfix.VERSION + 1)
+    said = []
+    assert run(say=said.append) == 0 and [page(0), page(1)] == was and asked == [[0, 1]]
+    assert "查了 0 页" in said[-1] and "2 页按竖排校正过、现在没有它的竖排行，先不动" in said[-1] and "没读成" not in said[-1]
+    import maglens
+    with monkeypatch.context() as mp:                               # by hand, on a machine without numpy
+        mp.delattr(maglens, "vertical")
+        mp.setitem(sys.modules, "maglens.vertical", None)
+        assert run(tall="all", redo=True) == 0 and [page(0), page(1)] == was
+    assert run(tall="") == 0 and [page(0), page(1)] == was          # (and where no vertical text is read at all)
+    said = []
+    assert run(tall="all", say=said.append) == 2 and asked == [[0, 1], [0, 1]] and box(0) == box(1) == AT
+    assert all(boxfix._mark(page(n)) == boxfix.VERSION and page(n)["meta"][boxfix.TALL] for n in (0, 1))
+    assert "查了 2 页" in said[-1] and "先不动" not in said[-1]
+    # A page that was corrected without vertical lines has none to lose: it is corrected by the new rules
+    # with the lines there are, whether its vertical text has been read or not.
+    data = page(0)
+    del data["meta"][boxfix.TALL]
+    assert store.set_page_data("x", 0, data, store.all_pages("x")[0]["updated"], Store.marks(data))
+    boxfix.lines_file(tmp_path, "x", tall=True).unlink()
+    monkeypatch.setattr(boxfix, "VERSION", boxfix.VERSION + 1)
+    said = []
+    run(say=said.append)
+    assert boxfix._mark(page(0)) == boxfix.VERSION and box(0) == FAR and "查了 1 页" in said[-1] and "1 页按竖排" in said[-1]
+    assert boxfix._mark(page(1)) == boxfix.VERSION - 1 and box(1) == AT
+
+
+def test_without_numpy_only_pages_that_could_be_read_wait_for_it(tmp_path, monkeypatch):
+    """A new page stays unmarked on a machine without numpy, for a run that can read its vertical text. Not one
+    the helper cannot read as it is: there is nothing to read column by column either, here or anywhere."""
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None])
+    cache = boxfix.lines_file(tmp_path, "x")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(boxfix.json.dumps({"page": 1, "lines": [], "skip": True}) + "\n")
+    import maglens
+    monkeypatch.delattr(maglens, "vertical")
+    monkeypatch.setitem(sys.modules, "maglens.vertical", None)
+    said = []
+    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, say=said.append) == 0 and asked == []
+    assert [boxfix._mark(store.page("x", n)["data"]) for n in (0, 1)] == [None, boxfix.VERSION]
+    assert "numpy" in said[0] and "1 页的竖排这次没读成" in said[-1]
+
+
+def test_a_page_saved_again_is_left_as_it_is_until_its_vertical_text_is_read_again(tmp_path, monkeypatch):
+    """A block drawn by hand since the page's vertical text was read: the lines that are written down are for
+    the earlier saving, and its boxes were worked out with them. Where it is to be corrected again (--redo,
+    new rules) and cannot be read again (reading comes to nothing, its picture is not at hand, there is no
+    numpy), it is left as it is: corrected without them, its vertical text would go back to where the model
+    put it, and stay there until a later run read the page."""
+    gone = set()
+    store, mag, asked, box = issue(tmp_path, monkeypatch, [None, None], no_picture=gone)
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, **how)      # noqa: E731
+    page = lambda n: store.page("x", n)["data"]                     # noqa: E731
+    assert run() == 2
+    draw(store, 1)
+    as_it_was = page(1)
+    assert box(1) == AT and as_it_was["meta"][boxfix.TALL] and boxfix._mark(as_it_was) == boxfix.VERSION
+    reads = vertical.read_pages
+
+    def stuck(exe, mag, todo, pages_dir, cache, partly=None, had=None):
+        asked.append(sorted(todo))
+        e = vertical.Stuck()
+        e.lines = {}
+        raise e
+    monkeypatch.setattr(vertical, "read_pages", stuck)
+    said = []
+    run(tall="all", redo=True, say=said.append)                     # reading comes to nothing
+    assert asked[-1] == [1] and page(1) == as_it_was and "1 页的竖排这次没读成" in said[-1] and "先不动" not in said[-1]
+    assert box(0) == AT                                             # (the other page has its lines, and is done again)
+    monkeypatch.setattr(vertical, "read_pages", reads)
+    gone.add(1)
+    monkeypatch.setattr(boxfix, "VERSION", boxfix.VERSION + 1)       # new rules, and no picture of the page
+    assert run() == 1 and asked[-1] == [1] and page(1) == as_it_was
+    assert boxfix._mark(page(0)) == boxfix.VERSION and box(0) == AT
+    import maglens
+    monkeypatch.delattr(maglens, "vertical")                        # no numpy
+    monkeypatch.setitem(sys.modules, "maglens.vertical", None)
+    n, said = len(asked), []
+    run(tall="all", redo=True, say=said.append)
+    assert page(1) == as_it_was and len(asked) == n
+    assert "1 页的竖排这次没读成" in said[-1] and "先不动" not in said[-1]       # (it waits to be read, as it does above)
+    said = []
+    assert run(say=said.append) == 0 and "查了 0 页" in said[-1] and "1 页的竖排这次没读成" in said[-1]      # an export too
+    # ... and corrected by the new rules as soon as it has been read
+    monkeypatch.setattr(maglens, "vertical", vertical, raising=False)
+    monkeypatch.setitem(sys.modules, "maglens.vertical", vertical)
+    gone.clear()
+    assert run() == 1 and asked[-1] == [1] and box(1) == AT
+    assert boxfix._mark(page(1)) == boxfix.VERSION and page(1)["meta"][boxfix.TALL] and len(page(1)["blocks"]) == 2
+    # A page that was corrected without vertical lines has nothing to lose: it is corrected again by the
+    # lines there are, as any other.
+    draw(store, 0)
+    data = page(0)
+    del data["meta"][boxfix.TALL]
+    data["blocks"][0]["bbox"] = data["meta"].pop("bbox_model")["v1"]
+    store.save_page("x", 0, data, 0.0, "m", "v1", add_cost=True)
+    gone.add(0)
+    monkeypatch.setattr(boxfix, "VERSION", boxfix.VERSION + 1)
+    flat = {"text": WORDS, "conf": 1.0, "bbox": [0.21, 0.3, 0.29, 0.32]}        # (as if it were printed in its box)
+    monkeypatch.setattr(boxfix, "read_lines", lambda exe, mag, pages, pages_dir, cache: {n: [flat] for n in pages})
+    run()
+    assert boxfix._mark(page(0)) == boxfix.VERSION and box(0) == [0.206, 0.297, 0.294, 0.323]

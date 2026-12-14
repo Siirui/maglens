@@ -9,7 +9,6 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
-from PIL import Image  # noqa: E402
 
 from maglens import boxfix, publish  # noqa: E402
 from maglens.store import Store  # noqa: E402
@@ -832,23 +831,24 @@ def test_pages_in_the_store_and_what_is_published(tmp_path, monkeypatch):
     exe = tmp_path / "bin" / "ocr"
     exe.parent.mkdir()
     exe.write_text("")
-    (tmp_path / "pages" / "x").mkdir(parents=True)      # (where numpy is, the page is looked at for vertical text:
-    Image.new("L", (600, 800), 255).save(tmp_path / "pages" / "x" / f"0000_{boxfix.OCR_WIDTH}.webp")    # it has none)
     read = []
 
     def fake_lines(exe, mag, pages, pages_dir, cache):
         read.append(pages)
         return {0: lines()}                     # page 1: no image to read
     monkeypatch.setattr(boxfix, "read_lines", fake_lines)
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False) == 1
+    # (No vertical text here: that is tests/test_vertical.py. A new page whose vertical text is to be read
+    # and cannot be, as on a machine without numpy, is not marked as checked.)
+    run = lambda **how: boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, tall="", **how)     # noqa: E731
+    assert run() == 1
     assert off(store.page("x", 0)["data"]) < 0.006 and off(store.page("x", 1)["data"]) > 0.07
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False) == 0
+    assert run() == 0
     assert read == [[0, 1], [1]]                # a page is checked once; the one without an image again
 
     # put back on purpose: stays put back (publish runs this every time), until asked to do it again
     assert boxfix.restore_all(store, [mag]) == 1 and off(store.page("x", 0)["data"]) > 0.07
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False) == 0 and read == [[0, 1], [1]]
-    assert boxfix.run(tmp_path, store, [mag], tmp_path / "pages", build=False, redo=True) == 1
+    assert run() == 0 and read == [[0, 1], [1]]
+    assert run(redo=True) == 1
     assert off(store.page("x", 0)["data"]) < 0.006
 
     # a page translated again after it was read is not overwritten with the old translation
